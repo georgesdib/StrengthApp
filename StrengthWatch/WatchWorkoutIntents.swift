@@ -51,6 +51,8 @@ struct ActionButtonStartWorkoutIntent: StartWorkoutIntent {
             return IntentAnswer.text("Starting your workout.")
         case .alreadyRunning:
             return IntentAnswer.text("A workout is already running.")
+        case .startInProgress:
+            return IntentAnswer.text("The workout is still starting.")
         case .failed(let reason):
             return IntentAnswer.text("The workout did not start. " + reason)
         }

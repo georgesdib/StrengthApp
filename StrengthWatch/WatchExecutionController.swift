@@ -8,6 +8,8 @@ import StrengthCore
 enum WatchStartOutcome: Equatable, Sendable {
     case started
     case alreadyRunning
+    /// A start call is still running. It is neither a failure nor proof that the workout began.
+    case startInProgress
     case failed(String)
 }
 
@@ -86,6 +88,10 @@ final class WatchExecutionController: ObservableObject {
     private var draftTask: Task<Void, Never>?
     private var draftLoad: Double?
     private var draftReps: Int?
+    /// True between the first start call and its completion. `start` suspends at authorisation,
+    /// the server clock and HealthKit; without this a second press could start a parallel attempt
+    /// or end the liveness anchor the first attempt just claimed.
+    private var startInFlight = false
 
     init(
         store: WatchCredentialStore = WatchCredentialStore(),
@@ -271,6 +277,11 @@ final class WatchExecutionController: ObservableObject {
         if engine.phase == .active || engine.phase == .finishing {
             return .alreadyRunning
         }
+        // Set the guard before the first suspension point below. The UI also disables the button
+        // while isWorking, but Siri and a second press can race the same async call.
+        guard !startInFlight else { return .startInProgress }
+        startInFlight = true
+        defer { startInFlight = false }
         guard let session = currentSession() else {
             credentialsMissing()
             return .failed("Open Strength on your iPhone and pair this watch first.")

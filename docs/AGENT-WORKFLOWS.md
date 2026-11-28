@@ -107,14 +107,25 @@ Release compile:
       -configuration Release -destination 'platform=iOS Simulator,id=<simulator-id>' \
       -derivedDataPath <derived> build CODE_SIGNING_ALLOWED=NO
 
+**Warnings are defects.** Both schemes must build with zero compiler warnings. Confirm with a
+clean build of each scheme, or rely on `scripts/ci.sh`, which passes
+`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES` and `GCC_TREAT_WARNINGS_AS_ERRORS=YES` to the watch build,
+the app build and the test build. Fix the cause; never suppress it with `@preconcurrency`,
+`-suppress-warnings` or an unused import added only to quiet a tool.
+
+The single allowed notice is not a compiler warning: `appintentsmetadataprocessor` prints
+"Metadata extraction skipped, no AppIntents.framework dependency found" for
+`StrengthAppUITests` because that bundle links no AppIntents. It is expected (see
+`private/quirks/app-intents.md`); do not link a framework the target does not use to hide it.
+
 Run only the tests the change requires unless the owner asks for a full run. Do not repeat
 the full suite to watch it. Live UI tests use docs/AGENT-LIVE-TESTS.md.
 
 ## 4. Completion checks
 
 1. The narrowest relevant unit/UI tests pass.
-2. The app and the watch target build under the current minimums, and the app contains
-   Watch/StrengthWatch.app.
+2. The app and the watch target build under the current minimums, the app contains
+   Watch/StrengthWatch.app, and both schemes build with zero compiler warnings.
 3. LiveConfig.swift is disabled and git status is clean.
 4. UI changes are checked in portrait and landscape where relevant.
 5. User-visible changes update README/USER-GUIDE or relevant contract docs.

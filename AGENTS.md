@@ -31,13 +31,28 @@ progression and scoring. The client displays and records; it must not invent pla
 - Keep notification/live behaviour honest: simulator success is not physical-device proof.
 - Do not add a Watch app or change scientific training rules without explicit approval.
 
+## Build warnings
+
+- **Zero compiler warnings.** A build of `StrengthApp` or `StrengthWatch` that prints a
+  `warning:` from our Swift/C sources is a failing build. Fix the cause; never suppress it
+  (`@preconcurrency`, `-suppress-warnings`, `SWIFT_TREAT_WARNINGS_AS_ERRORS=NO`, or an unused
+  import added only to silence a tool).
+- Verify with a clean build of both schemes. `scripts/ci.sh` compiles with
+  `SWIFT_TREAT_WARNINGS_AS_ERRORS=YES` and `GCC_TREAT_WARNINGS_AS_ERRORS=YES`, so a new warning
+  fails CI.
+- One known **non-compiler** notice is allowed: Xcode's `appintentsmetadataprocessor` prints
+  "Metadata extraction skipped, no AppIntents.framework dependency found" for the
+  `StrengthAppUITests` bundle. It is tool output because the UI-test bundle links no AppIntents;
+  do not link a framework the target does not use, or add a fake import, to hide it.
+
 ## Definition of done — short form
 
 1. Narrowest relevant tests pass.
-2. scripts/ci.sh stays the single CI entry point; LiveConfig remains disabled.
-3. UI changes are checked in portrait and landscape where relevant.
-4. Documentation is updated for user-visible behaviour.
-5. Report only task, files, decisions, test status, risks and next action.
+2. Both schemes build with zero compiler warnings (see Build warnings).
+3. scripts/ci.sh stays the single CI entry point; LiveConfig remains disabled.
+4. UI changes are checked in portrait and landscape where relevant.
+5. Documentation is updated for user-visible behaviour.
+6. Report only task, files, decisions, test status, risks and next action.
 
 Detailed commands and CI rules are in docs/AGENT-WORKFLOWS.md. Live-test setup is in
 `docs/AGENT-LIVE-TESTS.md`.

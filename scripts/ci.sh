@@ -45,13 +45,18 @@ done
 echo "Xcode: $(xcodebuild -version | paste -sd ' ' -)"
 echo "Watch simulator: $WATCH_DESTINATION"
 
+# A compiler warning is a defect, not a note: fail the build instead of letting warnings
+# accumulate. The AppIntents metadata notice for StrengthAppUITests is tool output, not a
+# compiler warning, and is unaffected by these settings.
+WARNING_FLAGS=(SWIFT_TREAT_WARNINGS_AS_ERRORS=YES GCC_TREAT_WARNINGS_AS_ERRORS=YES)
+
 xcodebuild -project StrengthApp.xcodeproj -scheme StrengthWatch \
   -destination "$WATCH_DESTINATION" -derivedDataPath "$WATCH_DERIVED_DATA" \
-  build
+  "${WARNING_FLAGS[@]}" build
 
 xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \
   -destination "$DESTINATION" -derivedDataPath "$DERIVED_DATA" \
-  build
+  "${WARNING_FLAGS[@]}" build
 
 embedded_watch=$(find "$DERIVED_DATA/Build/Products" -type d \
   -path '*/StrengthApp.app/Watch/StrengthWatch.app' -print -quit)
@@ -79,4 +84,5 @@ args=(test -only-testing:"$ONLY_TESTING" -project StrengthApp.xcodeproj -scheme 
 if [[ -n "${RESULT_BUNDLE:-}" ]]; then
   args+=(-resultBundlePath "$RESULT_BUNDLE")
 fi
+args+=("${WARNING_FLAGS[@]}")
 xcodebuild "${args[@]}"

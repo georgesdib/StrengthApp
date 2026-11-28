@@ -253,9 +253,9 @@ enum Fixtures {
         "status": "ready",
         "score": 0.82,
         "basis": "weighted subjective core",
-        "overrides": {},
         "context_flags": []
-      }
+      },
+      "override": null
     }
     """#
 
@@ -333,7 +333,7 @@ enum Fixtures {
         "status": "ready",
         "score": 0.82,
         "basis": "weighted subjective core",
-        "overrides": {},
+        "override": null,
         "context_flags": []
       },
       "warnings": []

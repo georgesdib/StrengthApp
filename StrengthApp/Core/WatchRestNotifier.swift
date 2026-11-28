@@ -26,6 +26,15 @@ final class WatchRestNotifier {
     )
     /// Set when the person taps the notification, and consumed when the app is foreground.
     private var tapped = false
+    /// Bumped by every notify() and cancel(). An in-flight posting task compares its captured
+    /// value after each await, so it cannot add a notification that a cancel already superseded.
+    private var generation = 0
+    /// The newest generation created by notify(), so a stale add can tell a newer rest request
+    /// from a cancel.
+    private var latestNotifyGeneration = 0
+    /// The generation whose request last reached the notification center. A stale add consults it
+    /// so its cleanup never removes a newer notification that reused the identifier.
+    private var postedGeneration = 0
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -36,6 +45,9 @@ final class WatchRestNotifier {
     /// in the background, and the explicit watch-pairing prompt owns the first request.
     func notify(_ snapshot: WatchRestSnapshot) {
         guard let endsAt = snapshot.endsAt, endsAt > Date() else { return }
+        generation += 1
+        let token = generation
+        latestNotifyGeneration = token
         savePending(snapshot)
         let content = UNMutableNotificationContent()
         content.title = "Rest on Apple Watch"
@@ -45,32 +57,53 @@ final class WatchRestNotifier {
         content.interruptionLevel = .timeSensitive
         content.threadIdentifier = Self.categoryIdentifier
         content.userInfo = ["kind": "watch_rest"]
-        center.removePendingNotificationRequests(withIdentifiers: [Self.requestIdentifier])
-        center.removeDeliveredNotifications(withIdentifiers: [Self.requestIdentifier])
+        removeRequest()
         let request = UNNotificationRequest(
             identifier: Self.requestIdentifier,
             content: content,
             trigger: nil
         )
-        Task { @MainActor [authorizer, center, log] in
-            let status = await authorizer.status()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let status = await self.authorizer.status()
+            // Authorization can suspend; a cancel may have landed while it was being read.
+            guard token == self.generation else { return }
             switch status {
             case .authorized, .provisional, .ephemeral:
+                // Re-check immediately before adding, the last suspension point before the add.
+                guard token == self.generation else { return }
                 do {
-                    try await center.add(request)
+                    try await self.center.add(request)
                 } catch {
-                    log.error("Could not post the watch rest notification: \(error.localizedDescription, privacy: .public)")
+                    self.log.error("Could not post the watch rest notification: \(error.localizedDescription, privacy: .public)")
+                    return
                 }
+                guard token == self.generation else {
+                    // A newer event landed while add was in flight. The request can already be
+                    // pending or delivered, so remove it: a cancel always wins, and a newer
+                    // notify only keeps its own request when that add already replaced this one.
+                    let cancelled = self.generation != self.latestNotifyGeneration
+                    if cancelled || self.postedGeneration <= token {
+                        self.removeRequest()
+                    }
+                    return
+                }
+                self.postedGeneration = token
             default:
-                log.error("Watch rest notification skipped: notifications are not authorized")
+                self.log.error("Watch rest notification skipped: notifications are not authorized")
             }
         }
     }
 
     func cancel() {
+        generation += 1
+        removeRequest()
+        defaults.removeObject(forKey: Self.pendingKey)
+    }
+
+    private func removeRequest() {
         center.removePendingNotificationRequests(withIdentifiers: [Self.requestIdentifier])
         center.removeDeliveredNotifications(withIdentifiers: [Self.requestIdentifier])
-        defaults.removeObject(forKey: Self.pendingKey)
     }
 
     /// Drops a stored rest whose interval has already elapsed, so an old notification prompt

@@ -3,6 +3,14 @@ import Foundation
 import Network
 import StrengthCore
 
+/// The real result of a start request. The Action button reports this instead of assuming the
+/// workout began.
+enum WatchStartOutcome: Equatable, Sendable {
+    case started
+    case alreadyRunning
+    case failed(String)
+}
+
 /// Wires the tested execution engine to the watch UI, HealthKit liveness and the credential
 /// store. All rule-bearing logic stays in StrengthCore; this class only sequences calls, maps
 /// failures to UI state and schedules retries.
@@ -254,10 +262,18 @@ final class WatchExecutionController: ObservableObject {
         engine.cachedPlan = cache
     }
 
-    func start(issuedPlanID: String) async {
+    /// Starts the issued plan and reports what actually happened, so the Action button never
+    /// announces a start the watch refused.
+    @discardableResult
+    func start(issuedPlanID: String) async -> WatchStartOutcome {
+        // A session that is already running is not a failure. The intent pre-checks phase, but a
+        // press can race another start, so report it rather than claiming a second workout began.
+        if engine.phase == .active || engine.phase == .finishing {
+            return .alreadyRunning
+        }
         guard let session = currentSession() else {
             credentialsMissing()
-            return
+            return .failed("Open Strength on your iPhone and pair this watch first.")
         }
         isWorking = true
         defer { isWorking = false }
@@ -274,8 +290,7 @@ final class WatchExecutionController: ObservableObject {
             let status = await anchor.requestAuthorization()
             authorization = status
             guard status == .authorized else {
-                lastError = "Enable Health access on the watch to log here, or log this workout on the iPhone."
-                return
+                return failStart("Enable Health access on the watch to log here, or log this workout on the iPhone.")
             }
             // Start HealthKit in the session's clock domain: one bootstrap call before the start
             // gate. With a cached plan and no server, the local clock is the only clock there is;
@@ -288,33 +303,48 @@ final class WatchExecutionController: ObservableObject {
                 if (error as? APIError)?.isTransport == true, engine.cachedPlan != nil {
                     collectionStart = Date()
                 } else {
-                    lastError = "Could not confirm the server clock, so the session was not started."
-                    return
+                    return failStart("Could not confirm the server clock, so the session was not started.")
                 }
             }
             do {
                 try await anchor.begin(at: collectionStart)
                 liveness.started()
             } catch {
-                liveness.failed((error as? LocalizedError)?.errorDescription)
-                lastError = (error as? LocalizedError)?.errorDescription
+                let reason = (error as? LocalizedError)?.errorDescription
                     ?? LivenessError.unavailable.errorDescription
-                return
+                    ?? "The watch could not keep this workout running."
+                liveness.failed((error as? LocalizedError)?.errorDescription)
+                return failStart(reason)
             }
         }
         let started = await engine.start(issuedPlanID: issuedPlanID, session: session)
-        if !started {
-            await endLiveness()
-        } else if let sessionID = engine.sessionRecord?.sessionUUID {
-            if let outcome = await WatchSceneAutomation.shared.run(
-                event: "started", sessionID: sessionID
-            ), !outcome.succeeded {
-                sceneNotice = outcome.detail
+        if started {
+            if let sessionID = engine.sessionRecord?.sessionUUID {
+                if let outcome = await WatchSceneAutomation.shared.run(
+                    event: "started", sessionID: sessionID
+                ), !outcome.succeeded {
+                    sceneNotice = outcome.detail
+                }
+                // The Action button's next press should bring the session forward for sRPE.
+                _ = try? await ActionButtonOpenFinishIntent().donate()
             }
-            // The Action button's next press should bring the session forward for sRPE.
-            _ = try? await ActionButtonOpenFinishIntent().donate()
+            sync()
+            return .started
         }
+        await endLiveness()
         sync()
+        // The engine normally resets to .ready on a refusal, but a start that won a race with
+        // this one leaves the session running; that is not a failure to report.
+        if engine.phase == .active || engine.phase == .finishing {
+            return .alreadyRunning
+        }
+        return .failed(lastError ?? "The workout could not be started on the watch.")
+    }
+
+    /// Records the reason where the screen already shows it and hands the same text to the caller.
+    private func failStart(_ message: String) -> WatchStartOutcome {
+        lastError = message
+        return .failed(message)
     }
 
     // MARK: - Sets and rest

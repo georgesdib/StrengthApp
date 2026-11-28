@@ -1,6 +1,7 @@
 import XCTest
 @testable import StrengthApp
 import StrengthCore
+import os
 
 private struct FakeDeepSeek: DeepSeekCompleting {
     var content: String?
@@ -15,8 +16,9 @@ private struct FakeDeepSeek: DeepSeekCompleting {
 private final class CountingGenerator: TodaySummaryGenerating, @unchecked Sendable {
     private let availabilityValue: NarrativeAvailability
     private let summary: TodaySummary?
-    private let lock = NSLock()
-    private var count = 0
+    // Scoped async-safe locking: NSLock's lock()/unlock() are unavailable from an async context
+    // and are an error in the Swift 6 language mode.
+    private let count = OSAllocatedUnfairLock(initialState: 0)
 
     init(availability: NarrativeAvailability = .available, summary: TodaySummary? = nil) {
         self.availabilityValue = availability
@@ -24,14 +26,13 @@ private final class CountingGenerator: TodaySummaryGenerating, @unchecked Sendab
     }
 
     var calls: Int {
-        lock.lock(); defer { lock.unlock() }
-        return count
+        count.withLock { $0 }
     }
 
     func availability() -> NarrativeAvailability { availabilityValue }
 
     func generate(facts: TodaySummaryFacts) async throws -> TodaySummary {
-        lock.lock(); count += 1; lock.unlock()
+        count.withLock { $0 += 1 }
         guard let summary else { throw NarrativeError.failed("No summary.") }
         return summary
     }

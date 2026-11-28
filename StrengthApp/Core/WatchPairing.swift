@@ -300,7 +300,7 @@ final class WatchPairingCoordinator: ObservableObject {
 
     /// Whether this phone could still be missing the watch's events for a workout.
     func watchMayHavePendingWork(for workoutId: String) -> Bool {
-        guard link?.revoked != true, let watchDeviceID else { return false }
+        guard link?.revoked != true, watchDeviceID != nil else { return false }
         if let status = watchStatus {
             return status.hasPendingWork(for: workoutId)
         }

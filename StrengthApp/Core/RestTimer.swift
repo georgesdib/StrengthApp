@@ -136,7 +136,7 @@ final class RestTimerModel: ObservableObject {
             source: .phone,
             endDate: end,
             exerciseLabel: WorkoutLiveActivityController.label(forExerciseId: exerciseId),
-            workoutId: workoutId ?? ""
+            workoutId: workoutId
         )
         startTicker()
         return nil

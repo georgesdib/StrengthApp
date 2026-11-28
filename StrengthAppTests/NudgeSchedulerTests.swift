@@ -305,7 +305,6 @@ final class NudgeSchedulerTests: XCTestCase {
     }
 
     func testOverlongCopyIsRejected() throws {
-        let facts = self.facts()
         let long = NudgeMessage(
             title: "Squat day",
             body: String(repeating: "5 ", count: 100),

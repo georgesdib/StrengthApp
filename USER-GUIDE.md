@@ -80,8 +80,8 @@ raw 100.x address.
 
 1. Open **Today** and review readiness and the prescription. A **Review** card may show one
    coaching nudge at a time (for example a scheduled deload or an active competition window);
-   **Snooze 14 days** or **Dismiss** records the decision on the server, and the card returns when
-   the underlying state changes. The read-only **Programme** card
+   **Snooze 14 days** or **Dismiss** changes notification visibility only, not the underlying
+   training decision. The card returns when its nudge rule allows it. The read-only **Programme** card
    shows the trained week, the DUP cycle, the deload status with its calendar week, and the
    competition date/countdown. Trained week and deload week are different definitions: trained
    weeks count only weeks with a session, while the deload calendar counts every week since the
@@ -94,8 +94,10 @@ raw 100.x address.
    startable. **Technique throttle (main work)** asks the server to lighten main-work loads for
    this session only; the issued plan marks the affected exercises and explains why. The server
    owns eligibility and every load. If the server asks about a scheduled deload, choose **Accept**,
-   **Proceed without**, or **Postpone scheduled deload** and select a future date. That date starts
-   a one-week deload window and shifts the future schedule; reactive deloads remain automatic.
+   **Defer one prescription**, or **Dismiss for this block**. Acceptance takes the deload from
+   this plan for the rest of that deload week. Deferral skips the current plan and asks again at
+   the next eligible prescription; dismissal closes only that scheduled block. Reactive deloads
+   remain automatic and take precedence.
 3. When the plan is ready, open **Review workout** to see every exercise, target set, rep range,
    load, RIR, any velocity target, rest and any warnings. Plans with multiple target groups show
    each group separately and in order. **Start workout** is on that screen, so the plan is always

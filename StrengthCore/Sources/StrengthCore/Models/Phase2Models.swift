@@ -783,36 +783,48 @@ public struct ReadinessWriteRequest: Encodable, Equatable {
 public struct IssuePrescriptionRequest: Encodable {
     public let readinessAck: Bool
     public let confirmations: [String: Bool]?
+    public let scheduledDeloadDecision: ScheduledDeloadDecisionRequest?
     public let settings: PlanSettings?
 
     public init(
         readinessAck: Bool,
         confirmations: [String: Bool]?,
-        settings: PlanSettings?
+        settings: PlanSettings?,
+        scheduledDeloadDecision: ScheduledDeloadDecisionRequest? = nil
     ) {
         self.readinessAck = readinessAck
         self.confirmations = confirmations
         self.settings = settings
+        self.scheduledDeloadDecision = scheduledDeloadDecision
     }
 }
 
-public struct PostponeScheduledDeloadRequest: Encodable {
-    public let postponedUntil: String
-    public let operationId: String
+public struct ScheduledDeloadDecisionRequest: Encodable, Equatable, Sendable {
+    public let eventId: String
+    public let decision: String
+    public let expectedDecisionId: Int?
 
-    public init(postponedUntil: String, operationId: String) {
-        self.postponedUntil = postponedUntil
-        self.operationId = operationId
+    public init(eventId: String, decision: String, expectedDecisionId: Int?) {
+        self.eventId = eventId
+        self.decision = decision
+        self.expectedDecisionId = expectedDecisionId
     }
-}
 
-public struct PostponedScheduledDeloadAck: Decodable, Equatable {
-    public let postponedUntil: String
-    public let windowEndsOn: String
+    private enum CodingKeys: String, CodingKey {
+        case eventId
+        case decision
+        case expectedDecisionId
+    }
 
-    public init(postponedUntil: String, windowEndsOn: String) {
-        self.postponedUntil = postponedUntil
-        self.windowEndsOn = windowEndsOn
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(eventId, forKey: .eventId)
+        try container.encode(decision, forKey: .decision)
+        if let expectedDecisionId {
+            try container.encode(expectedDecisionId, forKey: .expectedDecisionId)
+        } else {
+            try container.encodeNil(forKey: .expectedDecisionId)
+        }
     }
 }
 

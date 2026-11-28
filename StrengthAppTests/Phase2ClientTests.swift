@@ -189,7 +189,7 @@ final class Phase2ClientTests: XCTestCase {
         let ack = try await client.issuePrescription(
             IssuePrescriptionRequest(
                 readinessAck: true,
-                confirmations: ["deload": false],
+                confirmations: ["drop": false],
                 settings: PlanSettings(
                     sessionType: "squat",
                     minimumSession: true,
@@ -209,7 +209,7 @@ final class Phase2ClientTests: XCTestCase {
         let json = body(issueRequest)
         XCTAssertEqual(json["readiness_ack"] as? Bool, true)
         let confirmations = json["confirmations"] as? [String: Bool]
-        XCTAssertEqual(confirmations?["deload"], false)
+        XCTAssertEqual(confirmations?["drop"], false)
         let settings = json["settings"] as? [String: Any]
         XCTAssertEqual(settings?["session_type"] as? String, "squat")
         XCTAssertEqual(settings?["minimum_session"] as? Bool, true)
@@ -1223,7 +1223,9 @@ final class Phase2AppModelTests: XCTestCase {
             },
             "deload": {
               "calendar_week": 3, "status": "none",
-              "trigger": null, "reason": null
+              "trigger": null, "reason": null,
+              "event_id": "scheduled:2026-01-01:2026-02-05",
+              "decision": "deferred"
             },
             "competition": {
               "date": "2027-01-16", "days_until": 58, "window": "peak"
@@ -1237,6 +1239,11 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(today.programmeHeader?.trainedWeek, 3)
         XCTAssertEqual(today.programmeHeader?.dup?.cycleWeek, 3)
         XCTAssertEqual(today.programmeHeader?.deload?.calendarWeek, 3)
+        XCTAssertEqual(
+            today.programmeHeader?.deload?.eventId,
+            "scheduled:2026-01-01:2026-02-05"
+        )
+        XCTAssertEqual(today.programmeHeader?.deload?.decision, "deferred")
         XCTAssertEqual(today.programmeHeader?.competition?.daysUntil, 58)
     }
 

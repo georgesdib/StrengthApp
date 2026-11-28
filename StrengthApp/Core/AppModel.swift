@@ -2251,6 +2251,7 @@ final class AppModel: ObservableObject {
     func issuePrescription(
         readinessAck: Bool,
         confirmations: [String: Bool]? = nil,
+        scheduledDeloadDecision: ScheduledDeloadDecisionRequest? = nil,
         settings: PlanSettings? = nil,
         idempotencyKey: String
     ) async {
@@ -2276,7 +2277,8 @@ final class AppModel: ObservableObject {
                 IssuePrescriptionRequest(
                     readinessAck: readinessAck,
                     confirmations: confirmations,
-                    settings: settings
+                    settings: settings,
+                    scheduledDeloadDecision: scheduledDeloadDecision
                 ),
                 session: session,
                 idempotencyKey: idempotencyKey
@@ -2313,46 +2315,6 @@ final class AppModel: ObservableObject {
         } catch {
             handleMutation(error)
             prescriptionState = .failed(message(for: error))
-        }
-    }
-
-    func postponeScheduledDeload(
-        until date: String,
-        operationId: String,
-        idempotencyKey: String
-    ) async -> Bool {
-        guard !isSaving, let session else {
-            mutationError = "A deload postponement is already in progress, or this device is not paired."
-            return false
-        }
-        guard !hasPendingOfflineCapture else {
-            mutationError = "Resolve or discard the pending offline capture before postponing a deload."
-            return false
-        }
-        guard permitsMutation(kind: .prescription, operationId: idempotencyKey) else {
-            return false
-        }
-        isSaving = true
-        mutationFailureAmbiguous = false
-        defer {
-            isSaving = false
-            refreshPendingMutations()
-        }
-        mutationError = nil
-        do {
-            _ = try await client.postponeScheduledDeload(
-                PostponeScheduledDeloadRequest(
-                    postponedUntil: date,
-                    operationId: operationId
-                ),
-                session: session,
-                idempotencyKey: idempotencyKey
-            )
-            mutationError = nil
-            return true
-        } catch {
-            handleMutation(error)
-            return false
         }
     }
 

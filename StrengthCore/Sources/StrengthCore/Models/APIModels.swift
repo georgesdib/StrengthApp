@@ -87,6 +87,8 @@ public struct ProgrammeHeaderDeload: Decodable, Equatable, Sendable {
     public let status: String?
     public let trigger: String?
     public let reason: String?
+    public let eventId: String?
+    public let decision: String?
 }
 
 public struct ProgrammeHeaderCompetition: Decodable, Equatable, Sendable {

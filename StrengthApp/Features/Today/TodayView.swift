@@ -8,11 +8,12 @@ struct TodayView: View {
     @State private var lastIssueKey: String?
     @State private var lastIssueAck = false
     @State private var lastIssueConfirmations: [String: Bool]?
+    @State private var lastIssueScheduledDeloadDecision: ScheduledDeloadDecisionRequest?
     @State private var lastIssueSettings = PlanSettings()
-    @State private var showingDeloadPostponement = false
-    @State private var postponedDeloadDate = Date()
-    @State private var pendingPostponementDate: String?
-    @State private var pendingPostponementOperationId: String?
+    @State private var selectedScheduledDeloadDecision: String?
+    @State private var selectedDropConfirmation: Bool?
+    /// Set while a decision sheet is submitting, so its dismissal cannot clear the new request.
+    @State private var confirmationSubmitted = false
     @State private var draftSettings = PlanSettings()
     @State private var showingPlanSettings = false
     @State private var showingWorkout = false
@@ -389,59 +390,68 @@ struct TodayView: View {
             } message: {
                 Text(readinessPromptText)
             }
-            .confirmationDialog(
-                "Confirm the server's training decision",
-                isPresented: showingConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Accept") { issueConfirmation(accept: true) }
-                Button("Proceed without") { issueConfirmation(accept: false) }
-                if case .confirmationRequired(let details) = model.prescriptionState,
-                   details["deload"] != nil {
-                    Button("Postpone scheduled deload…") {
-                        prepareDeloadPostponement()
-                    }
-                }
-                Button("Cancel", role: .cancel) { model.clearPrescription() }
-            } message: {
-                Text("The server needs a deload or drop decision before issuing the plan.")
-            }
-            .sheet(isPresented: $showingDeloadPostponement) {
+            .sheet(isPresented: showingConfirmation) {
                 NavigationStack {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Text("The selected date starts a one-week deload window and shifts the future schedule.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        DatePicker(
-                            "Window starts",
-                            selection: $postponedDeloadDate,
-                            in: minimumPostponementDate...,
-                            displayedComponents: .date
-                        )
-                        .datePickerStyle(.graphical)
-                        if let error = model.mutationError {
-                            Label(error, systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.red)
-                                .font(.footnote)
+                    Form {
+                        if let scheduled = scheduledDeloadConfirmation {
+                            Section("Scheduled deload") {
+                                Text(scheduled["reason"]?.stringValue
+                                     ?? "A scheduled deload is due.")
+                                Text("Defer skips this prescription only. The deload will be offered again at the next eligible prescription. Dismiss skips this scheduled block.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                decisionButton(
+                                    "Accept deload",
+                                    selected: selectedScheduledDeloadDecision == "accept"
+                                ) {
+                                    chooseScheduledDeloadDecision("accept")
+                                }
+                                decisionButton(
+                                    "Defer one prescription",
+                                    selected: selectedScheduledDeloadDecision == "defer"
+                                ) {
+                                    chooseScheduledDeloadDecision("defer")
+                                }
+                                decisionButton(
+                                    "Dismiss for this block",
+                                    selected: selectedScheduledDeloadDecision == "dismiss"
+                                ) {
+                                    chooseScheduledDeloadDecision("dismiss")
+                                }
+                            }
                         }
-                        Spacer(minLength: 0)
+                        if hasDropConfirmation {
+                            Section("Volume drop") {
+                                Text("Choose independently whether to apply the suggested volume drop.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                decisionButton(
+                                    "Apply volume drop",
+                                    selected: selectedDropConfirmation == true
+                                ) {
+                                    chooseDropConfirmation(true)
+                                }
+                                decisionButton(
+                                    "Proceed without volume drop",
+                                    selected: selectedDropConfirmation == false
+                                ) {
+                                    chooseDropConfirmation(false)
+                                }
+                            }
+                        }
                     }
-                    .padding()
-                    .navigationTitle("Postpone deload")
+                    .navigationTitle("Training decisions")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("Cancel") {
-                                showingDeloadPostponement = false
+                                selectedScheduledDeloadDecision = nil
+                                selectedDropConfirmation = nil
+                                model.clearPrescription()
                             }
-                        }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Postpone") {
-                                submitDeloadPostponement()
-                            }
-                            .disabled(model.isSaving)
                         }
                     }
+                    .onAppear { confirmationSubmitted = false }
                 }
             }
         }
@@ -577,7 +587,7 @@ struct TodayView: View {
                 return false
             },
             set: { presented in
-                if !presented { model.clearPrescription() }
+                if !presented && !confirmationSubmitted { model.clearPrescription() }
             }
         )
     }
@@ -640,6 +650,9 @@ struct TodayView: View {
         pendingReadinessAck = false
         lastIssueAck = false
         lastIssueConfirmations = nil
+        lastIssueScheduledDeloadDecision = nil
+        selectedScheduledDeloadDecision = nil
+        selectedDropConfirmation = nil
         lastIssueSettings = settings
         lastIssueKey = UUID().uuidString.lowercased()
         guard let key = lastIssueKey else { return }
@@ -656,6 +669,9 @@ struct TodayView: View {
         pendingReadinessAck = acknowledge
         lastIssueAck = acknowledge
         lastIssueConfirmations = nil
+        lastIssueScheduledDeloadDecision = nil
+        selectedScheduledDeloadDecision = nil
+        selectedDropConfirmation = nil
         lastIssueKey = UUID().uuidString.lowercased()
         guard let key = lastIssueKey else { return }
         Task {
@@ -667,92 +683,84 @@ struct TodayView: View {
         }
     }
 
-    private func issueConfirmation(accept: Bool) {
+    private var confirmationDetails: [String: JSONValue]? {
         guard case .confirmationRequired(let details) = model.prescriptionState else {
-            return
+            return nil
         }
-        let keys = details.keys.filter { $0 == "deload" || $0 == "drop" }
-        let confirmations = Dictionary(
-            uniqueKeysWithValues: keys.map { ($0, accept) }
-        )
+        return details
+    }
+
+    private var scheduledDeloadConfirmation: [String: JSONValue]? {
+        confirmationDetails?["scheduled_deload"]?.objectValue
+    }
+
+    private var hasDropConfirmation: Bool {
+        confirmationDetails?["drop"] != nil
+    }
+
+    @ViewBuilder
+    private func decisionButton(
+        _ title: String,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func chooseScheduledDeloadDecision(_ decision: String) {
+        selectedScheduledDeloadDecision = decision
+        submitConfirmationIfComplete()
+    }
+
+    private func chooseDropConfirmation(_ apply: Bool) {
+        selectedDropConfirmation = apply
+        submitConfirmationIfComplete()
+    }
+
+    private func submitConfirmationIfComplete() {
+        guard let details = confirmationDetails else { return }
+        let scheduledDetails = details["scheduled_deload"]?.objectValue
+        if scheduledDetails != nil && selectedScheduledDeloadDecision == nil { return }
+        if details["drop"] != nil && selectedDropConfirmation == nil { return }
+
+        var scheduledRequest: ScheduledDeloadDecisionRequest?
+        if let scheduledDetails {
+            guard let eventId = scheduledDetails["event_id"]?.stringValue,
+                  let choice = selectedScheduledDeloadDecision else { return }
+            let expectedValue = scheduledDetails["decision_id"]?.doubleValue
+            let expectedId = expectedValue.flatMap { value in
+                value.rounded() == value ? Int(exactly: value) : nil
+            }
+            scheduledRequest = ScheduledDeloadDecisionRequest(
+                eventId: eventId,
+                decision: choice,
+                expectedDecisionId: expectedId
+            )
+        }
+        let confirmations = hasDropConfirmation
+            ? ["drop": selectedDropConfirmation ?? false]
+            : nil
         lastIssueConfirmations = confirmations
+        lastIssueScheduledDeloadDecision = scheduledRequest
         lastIssueAck = pendingReadinessAck
         lastIssueKey = UUID().uuidString.lowercased()
         guard let key = lastIssueKey else { return }
+        confirmationSubmitted = true
+        model.clearPrescription()
         Task {
             await model.issuePrescription(
                 readinessAck: pendingReadinessAck,
                 confirmations: confirmations,
-                settings: lastIssueSettings,
-                idempotencyKey: key
-            )
-        }
-    }
-
-    private var minimumPostponementDate: Date {
-        let calendar = Calendar.current
-        let today = model.today.flatMap { response in
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.calendar = calendar
-            formatter.timeZone = .current
-            formatter.dateFormat = "yyyy-MM-dd"
-            return formatter.date(from: response.date)
-        } ?? Date()
-        let start = calendar.startOfDay(for: today)
-        return calendar.date(byAdding: .day, value: 1, to: start)
-            ?? start.addingTimeInterval(86_400)
-    }
-
-    private func prepareDeloadPostponement() {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar.current
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyy-MM-dd"
-        postponedDeloadDate = pendingPostponementDate.flatMap {
-            formatter.date(from: $0)
-        } ?? minimumPostponementDate
-        model.clearMutationError()
-        showingDeloadPostponement = true
-    }
-
-    private func submitDeloadPostponement() {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar.current
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyy-MM-dd"
-        let target = formatter.string(from: postponedDeloadDate)
-        if pendingPostponementDate != target || pendingPostponementOperationId == nil {
-            pendingPostponementDate = target
-            pendingPostponementOperationId = UUID().uuidString.lowercased()
-        }
-        guard let operationId = pendingPostponementOperationId else { return }
-        Task {
-            let postponed = await model.postponeScheduledDeload(
-                until: target,
-                operationId: operationId,
-                idempotencyKey: operationId
-            )
-            guard postponed else { return }
-            showingDeloadPostponement = false
-            pendingPostponementDate = nil
-            pendingPostponementOperationId = nil
-            issueAfterDeloadPostponement()
-        }
-    }
-
-    private func issueAfterDeloadPostponement() {
-        let confirmations = ["deload": false]
-        lastIssueConfirmations = confirmations
-        lastIssueAck = pendingReadinessAck
-        lastIssueKey = UUID().uuidString.lowercased()
-        guard let key = lastIssueKey else { return }
-        Task {
-            await model.issuePrescription(
-                readinessAck: pendingReadinessAck,
-                confirmations: confirmations,
+                scheduledDeloadDecision: scheduledRequest,
                 settings: lastIssueSettings,
                 idempotencyKey: key
             )
@@ -765,6 +773,7 @@ struct TodayView: View {
             await model.issuePrescription(
                 readinessAck: lastIssueAck,
                 confirmations: lastIssueConfirmations,
+                scheduledDeloadDecision: lastIssueScheduledDeloadDecision,
                 settings: lastIssueSettings,
                 idempotencyKey: key
             )
@@ -1123,6 +1132,7 @@ private struct ProgrammeHeaderSection: View {
             || header.dup != nil
             || header.competition != nil
             || header.deload?.calendarWeek != nil
+            || header.deload?.decision != nil
             || (header.deload?.status != nil && header.deload?.status != "none")
     }
 
@@ -1145,6 +1155,12 @@ private struct ProgrammeHeaderSection: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                }
+                if let decision = header.deload?.decision {
+                    LabeledContent(
+                        "Scheduled deload decision",
+                        value: scheduledDecisionLabel(decision)
+                    )
                 }
                 if let competition = header.competition {
                     LabeledContent("Competition", value: competitionLabel(competition))
@@ -1176,6 +1192,15 @@ private struct ProgrammeHeaderSection: View {
         case "suggested": return "Suggested"
         case "none": return "None"
         default: return status
+        }
+    }
+
+    private func scheduledDecisionLabel(_ decision: String) -> String {
+        switch decision {
+        case "accepted": return "Accepted"
+        case "deferred": return "Deferred; ask again next prescription"
+        case "dismissed": return "Dismissed for this block"
+        default: return decision.capitalized
         }
     }
 

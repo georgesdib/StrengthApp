@@ -82,39 +82,41 @@ final class IOSAPIClientTests: XCTestCase {
         XCTAssertEqual(transport.requests.count, 1)
     }
 
-    func testPostponeScheduledDeloadPostsIdempotentDateAndDecodesWindow() async throws {
+    func testScheduledDeloadDecisionUsesExplicitPrescriptionContract() async throws {
         let (client, transport) = makeClient { request in
-            XCTAssertEqual(request.url?.path, "/api/ios/v1/deload/postpone")
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/prescriptions")
             XCTAssertEqual(request.httpMethod, "POST")
             XCTAssertEqual(
                 request.value(forHTTPHeaderField: "Idempotency-Key"),
-                "postpone-1"
+                "decision-1"
             )
             let object = request.httpBody.flatMap {
                 try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
             }
-            XCTAssertEqual(object?["postponed_until"] as? String, "2026-12-01")
-            XCTAssertEqual(object?["operation_id"] as? String, "postpone-1")
-            return (200, Data("""
-            {"postponed_until":"2026-12-01","window_ends_on":"2026-12-07"}
+            let decision = object?["scheduled_deload_decision"] as? [String: Any]
+            XCTAssertEqual(decision?["event_id"] as? String, "scheduled:2026-01-01:2026-02-05")
+            XCTAssertEqual(decision?["decision"] as? String, "defer")
+            XCTAssertEqual(decision?["expected_decision_id"] as? Int, 4)
+            XCTAssertNil(object?["deload"])
+            return (202, Data("""
+            {"issued_plan_id":"plan-1","execution_id":"exec-1","status":"queued",
+             "for_date":"2026-02-05","request_expires_at":"2026-02-05T12:00:00Z"}
             """.utf8))
         }
 
-        let ack = try await client.postponeScheduledDeload(
-            PostponeScheduledDeloadRequest(
-                postponedUntil: "2026-12-01",
-                operationId: "postpone-1"
+        _ = try await client.issuePrescription(
+            IssuePrescriptionRequest(
+                readinessAck: false,
+                confirmations: nil,
+                settings: nil,
+                scheduledDeloadDecision: ScheduledDeloadDecisionRequest(
+                    eventId: "scheduled:2026-01-01:2026-02-05",
+                    decision: "defer",
+                    expectedDecisionId: 4
+                )
             ),
             session: session,
-            idempotencyKey: "postpone-1"
-        )
-
-        XCTAssertEqual(
-            ack,
-            PostponedScheduledDeloadAck(
-                postponedUntil: "2026-12-01",
-                windowEndsOn: "2026-12-07"
-            )
+            idempotencyKey: "decision-1"
         )
         XCTAssertEqual(transport.requests.count, 1)
     }

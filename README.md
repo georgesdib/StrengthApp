@@ -272,8 +272,12 @@ ignored); set `IPHONE_UDID` to override. It is the phone counterpart of
 `scripts/install-watch.sh`, which builds the phone app and installs its embedded watch app on the
 paired watch.
 
-Three failure modes that are environmental rather than code:
+Four failure modes that are environmental rather than code:
 
+- **The iPhone's Watch app spins and returns to "Install"** for the watch app, with no error. The
+  watch bundle is fine: a CoreDevice install of the phone can leave that handoff broken. Push the
+  watch app with `./scripts/install-watch.sh`, which prints the real result, or install the phone
+  from Xcode (Product > Run) when you want the Watch app path to work.
 - **"Test crashed with signal kill before establishing connection"** means the simulator session
   is wedged, usually after a test run was killed. `xcrun simctl shutdown all` then boot the device
   again, or run on a different simulator. A clean device always works.

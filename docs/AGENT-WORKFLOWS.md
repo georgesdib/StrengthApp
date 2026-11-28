@@ -61,6 +61,16 @@ Install the watch app on a paired physical watch:
 
 It builds the phone app and its embedded Watch/StrengthWatch.app, then pushes that bundle straight to the watch with devicectl. Use it when the iPhone's Watch app spins and silently returns to "Install": that handoff gives up quietly when the watch is asleep or off its charger, while this prints the actual result. Override with WATCH_UDID, IPHONE_UDID or APP_PATH.
 
+**A phone installed through `install-iphone.sh` can break that handoff.** Reproduced on
+2026-11-28, with the watch app fully uninstalled first so the version, arch, provisioning and
+existing-install explanations could all be excluded: after a CoreDevice install, the iPhone's
+Watch app spins and returns to "Install" for the embedded watch app, with no error on either
+side. The bundle is not the problem — the same embedded `StrengthWatch.app` installs in seconds
+with `xcrun devicectl device install app` and launches cleanly. Installing the phone through
+Xcode (Product > Run) does not produce the symptom, which points at the companion registration
+CoreDevice installs skip. Recovery: push the watch app with `install-watch.sh`, or reinstall the
+phone app from Xcode.
+
 It refuses to install a bundle older than the watch sources (StrengthWatch, StrengthCore,
 WatchInfo.plist, the project) unless FORCE=1 is set: an install that silently pushed a stale bundle looks exactly like "the fix did not work".
 

@@ -47,7 +47,9 @@ for argument in "$@"; do
     --launch) LAUNCH=1 ;;
     --dry-run) DRY_RUN=1 ;;
     -h|--help)
-      sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+      # Print the header and stop at the first non-comment line. A fixed line range drifted
+      # past the header and printed the start of the script body.
+      awk 'NR > 1 && $0 !~ /^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"
       exit 0
       ;;
     *)
@@ -250,3 +252,15 @@ if [[ -n "$CLEAN_WORKTREE" && "$KEEP_WORKTREE" != "1" ]]; then
 fi
 
 echo "done: StrengthApp ${built_stamp:-unknown} is installed on the iPhone"
+
+# Observed on 2026-11-28, reproduced with the watch app fully uninstalled first: after a
+# CoreDevice install the iPhone's Watch app can spin and drop back to "Install" for the embedded
+# watch app, with no error on either side. The phone bundle itself is fine — the same embedded
+# StrengthWatch.app installs in seconds over `devicectl device install app`. Printing this here
+# so the next person does not debug the watch bundle for an hour.
+echo
+echo "note: this installs the phone through CoreDevice, which can leave the iPhone's Watch app"
+echo "      spinning and returning to \"Install\" for the embedded watch app with no error."
+echo "      That is the watch handoff, not the bundle: push it directly with"
+echo "        ./scripts/install-watch.sh"
+echo "      or run StrengthApp once from Xcode (Product > Run), which registers the companion."

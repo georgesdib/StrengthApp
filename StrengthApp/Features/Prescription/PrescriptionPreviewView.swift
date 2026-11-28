@@ -152,6 +152,27 @@ struct PrescriptionPreviewView: View {
                 }
             }
 
+            // A stored constraint is why Start is refused; name the items and the reason, not
+            // just "cannot start".
+            if issued.plan.blockedByConstraintVeto {
+                Section("Blocked by a recorded constraint") {
+                    ForEach(issued.plan.constraintVetoes, id: \.self) { exerciseID in
+                        Label(Self.humanize(exerciseID), systemImage: "hand.raised")
+                            .font(.footnote)
+                    }
+                    Text("This plan was issued before the constraint was recorded. Resolve or retire it, then request again.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } else if let issues = issued.plan.issues, !issues.isEmpty {
+                Section("Issues") {
+                    ForEach(issues, id: \.self) { issue in
+                        Label(issue, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                    }
+                }
+            }
+
             let warnings = issued.warnings + (issued.plan.warnings ?? [])
             if !warnings.isEmpty {
                 Section("Warnings") {
@@ -187,8 +208,13 @@ struct PrescriptionPreviewView: View {
                     model.isSaving
                         || model.hasPendingOfflineCapture
                         || (model.isOffline && issued.executionID == nil)
+                        || issued.plan.blockedByConstraintVeto
                 )
-                if model.hasPendingOfflineCapture {
+                if issued.plan.blockedByConstraintVeto {
+                    Text("Starting is refused: a constraint recorded since this plan was issued forbids part of it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if model.hasPendingOfflineCapture {
                     Text("Resolve the pending capture before starting.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -203,6 +229,11 @@ struct PrescriptionPreviewView: View {
                 }
             }
         }
+    }
+
+    /// `trap_bar_deadlift` reads better as "trap bar deadlift" than as an id.
+    private static func humanize(_ exerciseID: String) -> String {
+        exerciseID.replacingOccurrences(of: "_", with: " ")
     }
 
     private func start() {

@@ -119,6 +119,9 @@ public struct PrescriptionPlan: Codable, Sendable {
     public let issues: [String]?
     /// Frozen top-set outcome; nil for plans issued before the tri-state.
     public let topSet: TopSetStatus?
+    /// Server verdict that every load is real and no check failed. Optional: payloads issued
+    /// before the field have no value, so the client must not read absence as "executable".
+    public let executable: Bool?
 
     public init(
         forDate: String?,
@@ -127,7 +130,8 @@ public struct PrescriptionPlan: Codable, Sendable {
         items: [PrescriptionItem],
         warnings: [String]?,
         issues: [String]?,
-        topSet: TopSetStatus? = nil
+        topSet: TopSetStatus? = nil,
+        executable: Bool? = nil
     ) {
         self.forDate = forDate
         self.sessionType = sessionType
@@ -136,7 +140,24 @@ public struct PrescriptionPlan: Codable, Sendable {
         self.warnings = warnings
         self.issues = issues
         self.topSet = topSet
+        self.executable = executable
     }
+
+    /// Exercise ids a stored constraint refuses, read from the `CONSTRAINT_VETO:` issues.
+    /// The server writes `CONSTRAINT_VETO:<exercise_id>:<reason>`; nothing else uses the prefix.
+    public var constraintVetoes: [String] {
+        (issues ?? []).compactMap { issue in
+            guard issue.hasPrefix(Self.constraintVetoPrefix) else { return nil }
+            let rest = issue.dropFirst(Self.constraintVetoPrefix.count)
+            return rest.split(separator: ":", maxSplits: 1).first.map(String.init)
+        }
+    }
+
+    /// A recorded constraint forbids part of the plan. The server refuses to start it, so the
+    /// client must not offer the button: the start would only fail with 409.
+    public var blockedByConstraintVeto: Bool { !constraintVetoes.isEmpty }
+
+    static let constraintVetoPrefix = "CONSTRAINT_VETO:"
 }
 
 public struct WarmupSet: Codable, Equatable, Sendable, Identifiable {

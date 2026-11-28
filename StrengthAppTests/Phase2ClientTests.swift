@@ -1267,6 +1267,49 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertFalse(plan.topSet?.isApplied ?? true)
     }
 
+    func testConstraintVetoIssuesBlockStarting() throws {
+        let json = """
+        {
+          "items": [],
+          "executable": false,
+          "issues": [
+            "CONSTRAINT_VETO:trap_bar_deadlift:hard_exclude constraint 3 (injury low_back)",
+            "NO_LOAD:dumbbell_row:no working history for dumbbell_row"
+          ]
+        }
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let plan = try decoder.decode(PrescriptionPlan.self, from: Data(json.utf8))
+        XCTAssertEqual(plan.executable, false)
+        XCTAssertEqual(plan.constraintVetoes, ["trap_bar_deadlift"])
+        XCTAssertTrue(plan.blockedByConstraintVeto)
+    }
+
+    func testAPlanWithoutTheExecutableFieldStaysDecodable() throws {
+        // Payloads issued before the field existed must not read absence as permission or
+        // as a block: only the veto issues decide.
+        let json = """
+        {"items": [], "issues": ["CONSTRAINT_VETO:back_squat:hard_exclude constraint 1 (injury knee)"]}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let plan = try decoder.decode(PrescriptionPlan.self, from: Data(json.utf8))
+        XCTAssertNil(plan.executable)
+        XCTAssertTrue(plan.blockedByConstraintVeto)
+    }
+
+    func testAPlanWithNoVetoIssuesIsStartable() throws {
+        let json = """
+        {"items": [], "executable": true, "issues": ["NO_LOAD:dumbbell_row:no working history"]}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let plan = try decoder.decode(PrescriptionPlan.self, from: Data(json.utf8))
+        XCTAssertFalse(plan.blockedByConstraintVeto)
+        XCTAssertEqual(plan.constraintVetoes, [])
+    }
+
     func testAppModelIssuesAPairingPlanWithoutAnExecutionTarget() async {
         let transport = StubTransport { request in
             switch request.url?.path {

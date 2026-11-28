@@ -918,24 +918,17 @@ struct TodayView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            if let overrides = score.overrides, !overrides.isEmpty {
-                DisclosureGroup("Manual overrides") {
-                    ForEach(overrides.keys.sorted(), id: \.self) { scope in
-                        if let override = overrides[scope] {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(Self.scopeLabel(scope))
-                                    .font(.subheadline)
-                                if let value = override.value {
-                                    Text("Value: \(value, specifier: "%.2f")")
-                                        .font(.footnote)
-                                }
-                                if let reason = override.reason, !reason.isEmpty {
-                                    Text(reason)
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+            if let override = model.today?.readiness?.override,
+               override.value != nil || !(override.reason ?? "").isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let value = override.value {
+                        Text("Override: \(value, specifier: "%.2f")")
+                            .font(.subheadline)
+                    }
+                    if let reason = override.reason, !reason.isEmpty {
+                        Text(reason)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -974,13 +967,6 @@ struct TodayView: View {
         return "\(Int((score * 100).rounded()))%"
     }
 
-    private static func scopeLabel(_ scope: String) -> String {
-        if scope == "global" { return "Global" }
-        if scope.hasPrefix("category:") {
-            return "Category: " + String(scope.dropFirst("category:".count)).capitalized
-        }
-        return scope.capitalized
-    }
 }
 
 // MARK: - Plan settings (R7)

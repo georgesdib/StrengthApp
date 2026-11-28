@@ -144,6 +144,8 @@ public struct ReadinessPayload: Decodable {
     /// the schema endpoint remains the source for labels, scale and required fields.
     public let registryVersion: Int?
     public let score: ReadinessScore?
+    /// The day's single manual correction, if any; it replaces the computed score.
+    public let override: ReadinessOverride?
     public let contextFlags: [String]?
     public let hrvMs: Double?
     public let rhrBpm: Double?
@@ -180,9 +182,6 @@ public struct ReadinessScore: Codable, Equatable, Sendable {
     public let score: Double?
     public let basis: String?
     public let components: [ReadinessComponent]?
-    public let overrides: [String: ReadinessOverride]?
-    public let categoryScores: [String: Double]?
-    public let categoryFactors: [String: CategoryFactor]?
     public let contextFlags: [String]?
     public let deviceSuppressed: Bool?
 }
@@ -197,11 +196,6 @@ public struct ReadinessComponent: Codable, Equatable, Sendable {
 public struct ReadinessOverride: Codable, Equatable, Sendable {
     public let value: Double?
     public let reason: String?
-}
-
-public struct CategoryFactor: Codable, Equatable, Sendable {
-    public let factor: Double
-    public let rirBump: Int
 }
 
 // MARK: - History

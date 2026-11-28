@@ -160,14 +160,10 @@ enum Fixtures {
           "components": [
             {"field": "sleep", "value": 4, "normalised": 0.75, "weight": 1}
           ],
-          "overrides": {
-            "global": {"scope": "global", "value": 0.9, "reason": "felt good"}
-          },
-          "category_scores": {"squat": 0.82},
-          "category_factors": {"squat": {"factor": 0.95, "rir_bump": 1}},
           "context_flags": ["travel"],
           "device_suppressed": false
         },
+        "override": {"value": 0.9, "reason": "felt good"},
         "context_flags": ["travel"]
       },
       "readiness_score": {
@@ -176,11 +172,6 @@ enum Fixtures {
         "score": 0.82,
         "basis": "5 core fields",
         "components": [],
-        "overrides": {
-          "global": {"scope": "global", "value": 0.9, "reason": "felt good"}
-        },
-        "category_scores": {"squat": 0.82},
-        "category_factors": {"squat": {"factor": 0.95, "rir_bump": 1}},
         "context_flags": ["travel"],
         "device_suppressed": false
       },

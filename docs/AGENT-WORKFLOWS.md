@@ -72,6 +72,14 @@ the phone with its status heartbeat. That answers "did the install actually reac
 the iPhone's Watch app handoff does not: installing the phone alone can still push the embedded watch
 app, silently, whenever the watch is reachable.
 
+Both installers pass the same `CFBundleVersion` (`scripts/watch-build-number.sh`) to the app and its
+embedded watch app: `1.<commits touching the watch sources>.<0|1 for an uncommitted watch edit>`.
+The project default stays `1`, so a plain Xcode build is unchanged. The number moves only when watch
+sources move, which is what makes the iPhone handoff usable — it pushes when the version differs, so
+a phone-only build no longer spins on an unchanged version and no longer costs a HealthKit re-grant.
+Stamping `CFBundleVersion` from a build phase does not work here: `ProcessInfoPlistFile` runs after
+every script phase and overwrites it, and rewriting the already-signed embedded copy invalidates it.
+
 Simulator smoke test (on demand, not a CI gate):
 
     ./scripts/watch-smoke.sh

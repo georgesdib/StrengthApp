@@ -79,7 +79,7 @@ notifications, offline behaviour, History execution timeline, HealthKit and trou
 ## Screens
 
 - **Pairing** — server URL, one-use code, optional device label, inline error, progress.
-- **Today** — server date/time/time zone, readiness status/score/basis/overrides/context, active
+- **Today** — server date/time/time zone, readiness status/score/basis/override/context, active
   workout or "no active workout"; Log readiness, Request workout and Resume workout; a Recovery
   section when the server has a workout not represented locally, a local workout ended elsewhere,
   or a prescription is no longer usable; an opt-in HealthKit section showing HRV/RHR/bodyweight

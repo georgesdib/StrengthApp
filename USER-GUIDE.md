@@ -367,10 +367,13 @@ still comes from the server's recorded sets.
 ### Today summary
 
 The top of **Today** can carry a short block in two parts: **Where you stand**, a plain summary of
-your readiness and the session in front of you, and **Nudge**, a line or two of encouragement. It uses
-the same model you selected for Chat: Apple Intelligence on the iPhone, or DeepSeek.
+your readiness and the session in front of you, and **Nudge**, a line or two of direct coaching from
+the server's coaching cue. It uses the same model you selected for Chat: Apple Intelligence on the
+iPhone, or DeepSeek. The model writes the Nudge from the cue; when the model is unavailable, the cue
+is shown as written.
 
-With DeepSeek selected, loading the card sends your readiness and four-week training facts to DeepSeek.
+With DeepSeek selected, loading the card sends your readiness (including the readiness cue) and
+four-week training facts to DeepSeek.
 Plan details travel only while **Include plan and prescription data** is on. The footer under the card
 always names the model that wrote it, so you can tell at a glance where the words came from. If the
 selected model is unavailable — Apple Intelligence off, or no DeepSeek key saved — the card says so and
@@ -389,9 +392,13 @@ chat uses the same health consent: with it off, the model cannot receive or call
 ### Daily reminder
 
 Turn on **Settings → Daily reminder** and choose a time. At that time the app posts one local
-notification that names a concrete fact from your record — a planned session, its lead lift and load,
-or a missing readiness entry — and asks you to train. The wording is written on the iPhone: by Apple
-Intelligence when it is available, otherwise from the built-in text. Nothing is sent to a server.
+notification that names a concrete fact from your record — a readiness limiter such as sleep, a
+planned session and its lead lift, a volume shortfall, or a missing readiness entry — and asks you
+to act. The wording is written on the iPhone from a coaching cue chosen by your server: by Apple
+Intelligence when it is available, otherwise the cue ships as written. The cue is computed from
+readiness, today's plan and your recent training; it is a restatement of decisions the server has
+already made, not a new training rule. Your data stays on your own server and this iPhone; nothing
+is sent to a third party.
 
 A readiness entry with too few answers to form a score is not treated as done: the reminder asks
 you to finish it, and tapping it opens the readiness form.
@@ -403,8 +410,12 @@ off for the app, the Settings row says so instead of pretending the reminder is 
 
 **Why the wording is sometimes plain.** The message is written by Apple Intelligence when it is
 available. When it is not — Apple Intelligence off, the model still downloading, or a generation that
-failed or ran long — the app sends built-in wording instead of guessing. Settings shows a
+failed or ran long — the app sends your server's coaching cue instead of guessing. Settings shows a
 **Last reminder** line saying which happened and why, so a plain message is never a mystery.
+
+**How far a cue reaches.** A readiness cue is for today only. A training cue such as a volume
+shortfall can stay valid through the end of the week, so the following days' reminders carry the
+same fact until the week closes or the app re-arms with a newer cue.
 
 **Mirroring to the watch.** The reminder is an iPhone notification, so the Apple Watch shows it only
 under Apple's mirroring rules: the iPhone must be locked or asleep, and the watch unlocked and on your

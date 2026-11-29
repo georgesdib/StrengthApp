@@ -11,7 +11,7 @@ public struct GeneratedTodaySummary {
     @Guide(description: "Two or three sentences on where the athlete stands, taken from the facts only.")
     public var overview: String
 
-    @Guide(description: "One or two warm sentences encouraging the next session, with no new claims about results.")
+    @Guide(description: "One or two direct sentences under 300 characters telling the athlete what to do better: include medical advice, program recommendations, and a direct push to do more. Use the coaching cue when one is provided.")
     public var encouragement: String
 
     public init(overview: String, encouragement: String) {

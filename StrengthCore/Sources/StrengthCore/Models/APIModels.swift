@@ -127,12 +127,35 @@ public struct NudgeResponse: Decodable {
     public let nudge: Nudge?
 }
 
+/// The server's one coaching cue for Today and the daily reminder. Read-only: the server chooses
+/// it from readiness, the issued plan and attendance. The client renders it and never re-ranks it.
+public struct CoachingCue: Codable, Equatable, Sendable {
+    public let reasonCode: String?
+    public let title: String
+    public let body: String
+    /// ISO date after which the cue must not be reused on a later day.
+    public let validUntil: String?
+
+    public init(
+        reasonCode: String? = nil,
+        title: String,
+        body: String,
+        validUntil: String? = nil
+    ) {
+        self.reasonCode = reasonCode
+        self.title = title
+        self.body = body
+        self.validUntil = validUntil
+    }
+}
+
 public struct TodayResponse: Decodable {
     public let date: String
     public let readiness: ReadinessPayload?
     public let readinessScore: ReadinessScore?
     public let activeWorkout: WorkoutDetail?
     public let programmeHeader: ProgrammeHeader?
+    public let coaching: CoachingCue?
 }
 
 /// The existing server readiness payload is wider than Phase 1 shows; decode the fields this

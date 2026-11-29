@@ -2,6 +2,8 @@ _Part of the device acceptance record. Index: [DEVICE-ACCEPTANCE.md](../../../DE
 
 # INT-10 Daily reminder acceptance — waived 2026-11-18, not run
 
+_Informational record only. This file is not agent guidance and is not loaded by default._
+
 **Status 2026-11-16:** implemented on the iOS client; automated tests pass. The physical-device checks
 were **not run** — simulator success is not proof of notification delivery.
 
@@ -9,6 +11,12 @@ were **not run** — simulator success is not proof of notification delivery.
 routing, Focus behaviour) rather than running them, and the nudge shipped in StrengthApp v1.2. The
 unrun list below is retained as the procedure a future device run would follow; it is not pending
 work or a blocker.
+
+**Status 2026-11-29:** the reminder and the Today "Nudge" passage now use one server-authored
+`coaching` cue (`ADR-INT-023`). The cue is the model's source and the deterministic fallback; a
+weekly training cue may cover later days, a readiness cue expires the same day. Automated tests
+cover the cue fallback, the 300-character limit and later-day reuse. Physical delivery remains
+waived as above; this update does not re-open it.
 
 ## Automated
 
@@ -20,8 +28,12 @@ work or a blocker.
 ## Physical device — waived, not run
 
 - [ ] Enable the reminder, set it two minutes ahead, background the app and receive it on time.
-- [ ] The message names only facts the app already shows; with Apple Intelligence off it uses the
-      built-in wording rather than failing.
+- [ ] The message names only facts the app already shows; with Apple Intelligence off it shows the
+      server's coaching cue rather than failing.
+- [ ] A readiness cue (for example low sleep) appears in both the reminder and the Today Nudge, and
+      does not carry into the next day.
+- [ ] A weekly training cue (for example volume under target) is still on the reminder on later days
+      while it is valid.
 - [ ] Tapping the notification opens Today; with readiness missing it presents the readiness form.
 - [ ] With only part of the core readiness answered, the reminder asks you to finish it rather than
       saying it is logged, and tapping it opens the readiness form.

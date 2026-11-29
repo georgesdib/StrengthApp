@@ -78,6 +78,19 @@ struct TodaySummarySection: View {
             .textSelection(.enabled)
             .accessibilityIdentifier("today-summary-card")
         case .unavailable(let reason), .failed(let reason):
+            if let cue = model.today?.coaching {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Nudge")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(cue.title)
+                        .font(.subheadline.weight(.semibold))
+                    Text(cue.body)
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityIdentifier("today-summary-cue")
+            }
             Text(reason)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
@@ -101,8 +114,11 @@ struct TodaySummarySection: View {
     }
 
     private var sourceText: String {
-        summary.sendsFactsOffDevice
-            ? "\(summary.modelLabel) · your facts are sent to \(summary.modelLabel)"
-            : "\(summary.modelLabel) · nothing leaves this iPhone"
+        if summary.sendsFactsOffDevice {
+            return "\(summary.modelLabel) · your facts are sent to \(summary.modelLabel)"
+        }
+        return model.today?.coaching == nil
+            ? "\(summary.modelLabel) · nothing leaves this iPhone"
+            : "\(summary.modelLabel) · cue from your server"
     }
 }

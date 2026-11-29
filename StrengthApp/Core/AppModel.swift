@@ -1240,7 +1240,8 @@ final class AppModel: ObservableObject {
         return NudgeFacts(
             readiness: readiness,
             planned: planned,
-            sessionInProgress: activeWorkout != nil
+            sessionInProgress: activeWorkout != nil,
+            cue: today?.coaching
         )
     }
 
@@ -1305,7 +1306,8 @@ final class AppModel: ObservableObject {
             leadLift: planned?.focusName,
             leadLoadKg: planned?.focusLoadKg,
             overviewFacts: overview,
-            longevity: longevityFacts
+            longevity: longevityFacts,
+            cue: today?.coaching
         )
     }
 

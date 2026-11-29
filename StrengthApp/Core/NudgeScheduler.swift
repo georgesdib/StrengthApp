@@ -97,6 +97,11 @@ final class NudgeScheduler {
                 let composition = await NudgeComposer.compose(facts: facts, generator: generator)
                 message = composition.message
                 record(composition)
+            } else if let facts, let cue = facts.cue, cueApplies(cue, to: date, now: now) {
+                // A weekly training cue stays true across the days it covers; a readiness cue
+                // expires today. This is what keeps later reminders from falling back to the
+                // generic "Training check-in" while the week's fact still stands.
+                message = NudgeMessage(title: cue.title, body: cue.body, origin: .server)
             } else {
                 // Any other day would be quoting facts that are already stale by then.
                 message = NudgeCopy.generic()
@@ -142,6 +147,19 @@ final class NudgeScheduler {
     }
 
     // MARK: - Internals
+
+    private func cueApplies(_ cue: CoachingCue, to date: Date, now: Date) -> Bool {
+        guard let raw = cue.validUntil, let valid = isoDay(raw) else {
+            return calendar.isDate(date, inSameDayAs: now)
+        }
+        return calendar.startOfDay(for: date) <= calendar.startOfDay(for: valid)
+    }
+
+    private func isoDay(_ value: String) -> Date? {
+        let parts = value.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
 
     private func isSuppressed(_ date: Date, facts: NudgeFacts?, now: Date) -> Bool {
         if let facts, facts.sessionInProgress, calendar.isDate(date, inSameDayAs: now) {

@@ -12,8 +12,10 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
 
 - The owner's iPhone and watch are the only targets. Raise both deployment targets from 27.0 to
   27.3; use the preview symbols directly, with no `@available` guards and no dual code path.
-- Annotate every existing intent as a Siri tool, and add Siri **write** intents for the actions the
-  app already supports. Every write calls the same route and validation as the app.
+- Annotate every existing intent as a Siri tool, and add Siri **write** intents for the confirmed
+  contracts. The existing finish intent stays an open-finish action; a new finish intent collects
+  sRPE and completes. The symptom intent waits for a new authenticated iOS route. Every write calls
+  the same route and validation as the app.
 - Ship a `Skills.skillsbundle`, host the existing snippet views in `CardSnippet`, use the 27.3
   semantic Spotlight index, and add a `SiriEvaluations` suite.
 - Python remains the only authority for training numbers. Siri may quote the values in the intent
@@ -45,6 +47,8 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
 - App-target intents: `TrainingOverviewIntent`, `LastWorkoutIntent`,
   `AverageSessionDurationIntent`, `ExerciseProgressionIntent`, `WeeklyReviewIntent`,
   `StartWorkoutShortcutIntent`, `FinishWorkoutShortcutIntent`.
+- `FinishWorkoutShortcutIntent` **opens the running workout for sRPE and Finish**; it does not
+  complete anything. The completion intent in 9b is separate.
 - Watch intents: `ActionButtonStartWorkoutIntent`, `ActionButtonOpenFinishIntent`,
   `WatchLastWorkoutIntent`, `WatchOverviewIntent`, `WatchWeeklyReviewIntent`,
   `WatchProgressionIntent`.
@@ -68,7 +72,9 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
 
 ### 5.1 Tool annotations and metadata
 
-- Add `@AppIntent(.tool)` to the read-only intents and the lifecycle intents. Use
+- Add `@AppIntent(.tool)` to the read-only intents and the lifecycle intents. The existing
+  `FinishWorkoutShortcutIntent` is an **open-finish** action: relabel it and annotate it as that,
+  never as completion. The separate `FinishWorkoutIntent` is added in 9b. Use
   `@AppIntent(.tool, schema:)` only where a schema is Shortcuts-only.
 - Every intent keeps a `title`, a `description`, and a `description` on each parameter; every entity
   keeps a `title` and a `description` on each `@Property`.
@@ -115,19 +121,33 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
 idempotency key, validation and device rules. No Siri-only route, no client-side training
 calculation, no fabricated values. Siri reads back the parsed action and asks for confirmation when
 the action is irreversible, destructive or ambiguous. A failed validation is surfaced verbatim, never
-retried silently.
+retried silently. Only actions with confirmed contracts are in 9b; finish semantics and symptom
+persistence are gated as shown.
 
-| Action | Intent (new) | Route | Confirmation / notes |
+| Action | Intent | Route | Confirmation / notes |
 |---|---|---|---|
+| Open finish surface (existing) | `FinishWorkoutShortcutIntent` — keep it, relabel title/description | **no route** | It opens the running workout for sRPE and Finish; it does not complete. Do not reuse its identifier for the completion action. Existing Shortcuts keep working. |
+| Finish workout (new) | `FinishWorkoutIntent` | `POST /api/ios/v1/workouts/<id>/complete` | Requires `session_rpe` 1–10 or explicit `not_recorded: true`; optional `duration_min`, `notes`, `ended_at`, `productivity`, `pending_devices`; read back sets and end time; explicit confirmation; report the authoritative result. |
 | Start workout | `StartWorkoutShortcutIntent` (annotate existing) | `POST /api/ios/v1/workouts` | Start is reversible via abandon; ask which plan if more than one is ready |
 | Log a set | `LogSetIntent` | `POST /api/ios/v1/workouts/<id>/sets` | Phone-only; requires an active workout; explicit load/reps/RIR; no "add 2.5" arithmetic |
 | Correct a set | `CorrectSetIntent` | `POST .../update-set` | Read back the set and the change |
 | Remove a set | `RemoveSetIntent` | `POST .../remove-set` | Always confirm; never infer the set from a vague phrase |
-| Finish workout | `FinishWorkoutShortcutIntent` (annotate existing) | `POST .../complete` | Read back sets and the end time; finish is irreversible |
 | Record readiness | `RecordReadinessIntent` | `POST /api/ios/v1/readiness` | Values are validated against the effective registry; if a required field is missing, open the form rather than guess |
 | Form rating | `RecordFormIntent` | `POST .../form` | 1–5 plus optional note; confirm the lift and rating |
-| Scheduled deload | `ScheduledDeloadIntent` | `POST /api/ios/v1/prescriptions` with `scheduled_deload_decision` | Accept/defer/dismiss; defer requires a date; confirm |
-| Symptom | `LogSymptomIntent` | **route gap** | The app has no iOS symptom write route today; add one under the existing symptom contract or reuse the validated state route. Confirm region, level, timing, settle answer and optional attribution before appending. |
+| Scheduled deload | `ScheduledDeloadIntent` | `POST /api/ios/v1/prescriptions` with `scheduled_deload_decision: {event_id, decision, expected_decision_id}` | Accept/defer/dismiss; the current contract has **no defer date** (date-based postponement retired); the idempotency header is the operation identity; handle 409 `confirmation_required`, `decision_changed`, `decision_already_final`, `idempotency_conflict`, `deload_event_changed` without inventing a state. |
+| Symptom | `LogSymptomIntent` — **blocked** | **new authenticated iOS route required** | Backend prerequisite: bearer + Idempotency-Key, existing validation and attribution, append-only persistence. `POST /api/state/symptom` is the unauthenticated web/CLI surface and is not acceptable. Confirm region, level, timing, settle answer and optional attribution before appending. |
+
+**Verified contract note (2026-11-29).** The scheduled-deload field is implemented: the backend
+`POST /api/ios/v1/prescriptions` accepts `scheduled_deload_decision: {event_id, decision,
+expected_decision_id}`, and `API.md` documents it. `confirmations` accepts only `drop`; it is not the
+deload decision. There is no defer date in the current contract. The missing piece was the plan's
+state mapping, now in the table above.
+
+**Backend prerequisite — authenticated iOS symptom write.** Add `POST /api/ios/v1/symptoms` (name
+to be fixed in the contract) with device bearer auth, Idempotency-Key, the existing symptom and
+attribution validation, and the same append-only persistence as the web/CLI path; update the iOS
+contract, server tests and the iOS client service. Only then can `LogSymptomIntent` exist. This is
+not an action the app already supports on iOS and is not part of the first write cut.
 
 **Watch.** Execution writes stay phone-committed. A watch Siri write either asks the phone to commit
 or reports that the phone is needed; it never bypasses `watch_read_only`.
@@ -173,7 +193,8 @@ read back safely. Bulk import and profile editing stay app-only; Siri opens the 
 - Unit: metadata presence, parameter validation, digest formatting, snippet rendering,
   `IndexedEntity` lookup, skills-bundle validation, write-intent routing with a mocked client,
   idempotency replay, and the 400/409/410 error mapping.
-- `SiriEvaluations`: the cases in §5.5 plus one write confirmation and one validation-failure case.
+- `SiriEvaluations`: the cases in §5.5 plus one write confirmation, one validation-failure case and
+  the scheduled-deload accept/defer/dismiss states.
 - `scripts/check-shortcut-phrases.sh` stays green; add the skills check if implemented.
 - CI runs on Xcode 27.3 for the adoption branch. The 27.0 build is not a supported target after the
   change.
@@ -188,8 +209,13 @@ Create `docs/acceptance/device/16-int-9-siri-ai.md` at acceptance and add the ro
       shortcut phrases.
 - [ ] Snippet cards render; Spotlight finds an exercise and opens the app.
 - [ ] Skills bundle validates at build time; the evaluation suite passes on the device.
-- [ ] Start, log, correct, remove and finish a workout through Siri, with confirmation read-backs.
-- [ ] Readiness, form rating, scheduled-deload and symptom writes round-trip and reject bad input.
+- [ ] Start, log, correct and remove a workout set through Siri, with confirmation read-backs.
+- [ ] The existing open-finish action opens the running workout; the new finish intent collects
+      `session_rpe` or explicit `not_recorded`, reads back, confirms and reports the completion.
+- [ ] Readiness, form rating and scheduled-deload writes round-trip and reject bad input; the deload
+      accept/defer/dismiss states and the 409 conflict states are exercised.
+- [ ] The symptom intent is absent until the authenticated iOS route exists and passes its own
+      contract tests; then the symptom write round-trips.
 - [ ] Watch Siri (if included) answers and defers execution writes to the phone.
 - [ ] No paid/expanded prompt or purchase appears.
 - [ ] The Siri Integration Advisor review is recorded.
@@ -206,10 +232,12 @@ Create `docs/acceptance/device/16-int-9-siri-ai.md` at acceptance and add the ro
 
 ## 13. Open decisions before implementation
 
-1. The symptom write route: add an iOS route or reuse the validated state route.
+1. The authenticated iOS symptom route is a backend prerequisite (name, contract, tests); it is not
+   a Siri-only change.
 2. The exact 9b-2 set (constraints, suitability, e1RM overrides, breaks) after the first write cut.
 3. Skills content approval (three skills, wording).
-4. The companion model-estimate decision (`ADR-INT-025`) and which fields are eligible.
+4. `ADR-INT-025` acceptance; INT-14 is Phase 0 and runs before the Siri pass. The estimate fields are
+   settled: any number, labelled, never applied.
 5. The privacy note for Apple-hosted Siri and the health-class fields already in the read-only intents.
 
 ## 14. References

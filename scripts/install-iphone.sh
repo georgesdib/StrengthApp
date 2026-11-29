@@ -143,11 +143,8 @@ build_stamp() {
 # must produce the same watch bundle: any difference makes iOS push a new copy to the watch,
 # which replaces the app and takes its HealthKit authorisation with it.
 watch_stamp() {
-  local dirty=""
-  if [[ -n "$(git -C "$BUILD_ROOT" status --porcelain)" ]]; then
-    dirty="-dirty"
-  fi
-  printf '%s%s' "$(git -C "$BUILD_ROOT" rev-parse --short HEAD)" "$dirty"
+  # Content identity of the watch inputs only. An iPhone-only edit must not change it.
+  "$BUILD_ROOT/scripts/watch-build-identity.sh" "$BUILD_ROOT" "$CONFIGURATION"
 }
 
 if [[ "$BUILD" == "1" ]]; then

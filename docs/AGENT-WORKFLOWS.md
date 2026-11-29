@@ -83,17 +83,30 @@ the iPhone's Watch app handoff does not: installing the phone alone can still pu
 app, silently, whenever the watch is reachable.
 
 Both installers pass the same `CFBundleVersion` (`scripts/watch-build-number.sh`) to the app and its
-embedded watch app: `1.<commits touching the watch sources>`. The project default stays `1`, so a
-plain Xcode build is unchanged. The number moves only when watch sources move, which is what makes
-the iPhone handoff usable — it pushes when the version differs, so a phone-only build no longer spins
-on an unchanged version and no longer costs a HealthKit re-grant.
+embedded watch app: `1.<commits touching watch-relevant paths>`. The project default stays `1`, so a
+plain Xcode build is unchanged. The number moves only when watch source or support files move; the
+whole Xcode project is deliberately excluded, because it contains every target and an iPhone-only
+project edit must not bump the watch version.
 
-It is derived from `HEAD` alone: uncommitted watch edits do not change it, and `REF=` builds in a
-clean worktree produce the same value. `CFBundleVersion` must never decrease, so an uncommitted edit
-must not be able to raise it and a revert lower it. Uncommitted watch work is pushed with
-`install-watch.sh`, which needs no version delta; the `-dirty` build stamp still records it.
-Stamping `CFBundleVersion` from a build phase does not work here: `ProcessInfoPlistFile` runs after
-every script phase and overwrites it, and rewriting the already-signed embedded copy invalidates it.
+The authoritative content identity is `scripts/watch-build-identity.sh`. It hashes the watch
+sources, watch-dependent `StrengthCore` sources and package files, `WatchInfo.plist`, the watch
+entitlements, the `StrengthWatch` target settings (including project-level watch settings) and the
+build configuration. It contains no commit id and no clock, so the same watch inputs always produce
+the same `STRENGTH_WATCH_STAMP`; an iPhone-only change cannot move it. The working tree is hashed
+directly, so a dirty watch edit changes the identity without a generic `-dirty` suffix.
+
+`CFBundleVersion` remains a monotonic compatibility field derived from `HEAD`; uncommitted watch
+work is pushed with `install-watch.sh`, which needs no version delta. Stamping
+`CFBundleVersion` from a build phase does not work here: `ProcessInfoPlistFile` runs after every
+script phase and overwrites it, and rewriting the already-signed embedded copy invalidates it.
+
+`install-watch.sh` no longer treats its local digest as proof of installation. Before skipping, it
+calls `xcrun devicectl device info apps`, checks the installed bundle identifier and version/build,
+and skips only when they match the bundle and the local digest also matches. A missing app, a
+different build, a failed query or an installed app with no reliable build identity installs rather
+than skipping; `FORCE=1` still forces an install. `scripts/test-watch-inputs.sh` checks the
+identity invariant, the installed-state parser and the version counter; `scripts/ci.sh` runs it
+before either scheme is built.
 
 Simulator smoke test (on demand, not a CI gate):
 

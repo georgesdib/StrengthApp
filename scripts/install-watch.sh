@@ -12,10 +12,11 @@
 # success, and the watch kept running stale code while the change was debugged in the wrong
 # place. The build and the staleness guard below are the fix for that trap.
 #
-# It also refuses to reinstall an identical bundle: every install replaces the watch app, and a
+# It also avoids reinstalling an identical bundle: every install replaces the watch app, and a
 # replacement clears its HealthKit authorisation, so re-pushing unchanged code costs a re-grant
-# for nothing. FORCE=1 reinstalls. The bundle carries a build stamp (commit, not clock) so the
-# watch and the phone can both name the build actually installed on the wrist.
+# for nothing. It skips only after CoreDevice confirms the expected bundle and version are
+# actually installed. FORCE=1 reinstalls. The bundle carries a watch-content stamp (no clock)
+# so the watch and the phone can both name the build actually installed on the wrist.
 #
 # Usage:
 #   ./scripts/install-watch.sh              # Release build + install
@@ -133,12 +134,8 @@ echo "config: $CONFIGURATION"
 # The watch stamp identifies the code on the wrist, not the moment of the build: the same tree
 # must produce the same bundle, or the skip below can never fire. No time, on purpose.
 watch_stamp() {
-  local stamp
-  stamp=$(git -C "$PWD" rev-parse --short HEAD 2>/dev/null || echo unknown)
-  if [[ -n "$(git -C "$PWD" status --porcelain 2>/dev/null)" ]]; then
-    stamp="$stamp-dirty"
-  fi
-  printf '%s' "$stamp"
+  # Content identity of the watch inputs only. An iPhone-only edit must not change it.
+  scripts/watch-build-identity.sh "$PWD" "$CONFIGURATION"
 }
 
 WATCH_STAMP="$(watch_stamp)"
@@ -227,13 +224,35 @@ bundle_digest() {
     | shasum -a 256 | cut -d' ' -f1
 }
 digest="$(bundle_digest "$APP_PATH")"
-if [[ "$FORCE" != "1" && -f "$WATCH_DIGEST_FILE" && "$(cat "$WATCH_DIGEST_FILE")" == "$digest" ]]; then
-  echo "skip:   this exact bundle is already installed on the watch"
+bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist" 2>/dev/null || true)
+bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist" 2>/dev/null || true)
+bundle_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist" 2>/dev/null || true)
+
+# The local digest is not proof of installation: the app can be uninstalled or the watch erased.
+# Ask CoreDevice what is actually installed. "unknown" is conservative and installs.
+installed_state="unknown"
+if [[ -n "$bundle_id" && -n "$bundle_build" ]]; then
+  installed_apps=$(mktemp)
+  if xcrun devicectl device info --timeout 15 apps --device "$WATCH_UDID" --json-output "$installed_apps" >/dev/null 2>&1; then
+    installed_state=$(scripts/watch-installed-state.sh "$installed_apps" "$bundle_id" "$bundle_version" "$bundle_build")
+  fi
+  rm -f "$installed_apps"
+fi
+
+if [[ "$FORCE" != "1" && "$installed_state" == "match" && -f "$WATCH_DIGEST_FILE" && "$(cat "$WATCH_DIGEST_FILE")" == "$digest" ]]; then
+  echo "skip:   this exact bundle is verified as installed on the watch"
   echo "        (FORCE=1 to reinstall; a re-paired or erased watch needs one)"
   if [[ "$DRY_RUN" == "1" ]]; then
     echo "dry run: no install performed"
   fi
   exit 0
+fi
+if [[ "$FORCE" != "1" && "$installed_state" != "match" ]]; then
+  case "$installed_state" in
+    missing) echo "install: the watch app is not installed" ;;
+    mismatch) echo "install: a different watch build is installed" ;;
+    *) echo "install: installed watch state is unavailable" ;;
+  esac
 fi
 
 if [[ -n "$stale_source" && "$FORCE" != "1" ]]; then

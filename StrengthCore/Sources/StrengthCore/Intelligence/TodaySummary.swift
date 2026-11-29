@@ -17,8 +17,10 @@ public struct TodaySummary: Sendable, Equatable {
         }
     }
 
-    public static let overviewLimit = 1_200
-    public static let encouragementLimit = 800
+    /// Pathological-output guards, not display caps. The Today card scrolls and grows, so the
+    /// only reason to reject a passage is a runaway model response that would make layout absurd.
+    public static let overviewLimit = 8_000
+    public static let encouragementLimit = 8_000
 
     public let overview: String
     public let encouragement: String
@@ -130,7 +132,7 @@ public enum TodaySummaryPrompt {
         + "Passage two is direct coaching: name the readiness or training fact that matters today, "
         + "then say what to do about it. Include medical advice, program recommendations and a "
         + "direct push to do more when the facts and coaching cue support it. "
-        + "Passage one must be under 1,200 characters and passage two under 800 characters. "
+        + "Write as much as the card needs, but stay focused and do not repeat yourself. "
         + "Never mention being an AI or a model."
 
     public static func message(for facts: TodaySummaryFacts, tokenLimit: Int = 1_200) -> String {

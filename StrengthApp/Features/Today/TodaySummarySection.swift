@@ -89,6 +89,7 @@ struct TodaySummarySection: View {
                         .font(.subheadline)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                .textSelection(.enabled)
                 .accessibilityIdentifier("today-summary-cue")
             } else {
                 Text(reason)

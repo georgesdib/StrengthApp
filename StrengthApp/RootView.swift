@@ -26,6 +26,9 @@ struct RootView: View {
                 MainTabView(model: model)
             }
         }
+        // Selection is opt-in in SwiftUI. Applying it at the root makes the prose on the
+        // ordinary screens selectable without touching every Text; controls keep their taps.
+        .textSelection(.enabled)
         .task {
             // A notification tap can launch the app; consume it before the ordinary start path so
             // the rest card is requested while the scene is visible.

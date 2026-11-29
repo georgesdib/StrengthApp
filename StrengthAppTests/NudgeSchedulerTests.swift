@@ -7,9 +7,18 @@ import StrengthCore
 private final class FakeNudgeCenter: NudgeCenter {
     private(set) var added: [UNNotificationRequest] = []
     private(set) var pending: [String] = []
+    /// Requests the centre rejects outright.
+    var reject: Set<String> = []
+    var failAll = false
+    /// Accept the call but keep nothing, like a centre that silently drops a request.
+    var dropAdds = false
 
-    func add(_ request: UNNotificationRequest) async {
+    func add(_ request: UNNotificationRequest) async throws {
+        if failAll || reject.contains(request.identifier) {
+            throw NSError(domain: "NudgeCenter", code: 1)
+        }
         added.append(request)
+        guard !dropAdds, !pending.contains(request.identifier) else { return }
         pending.append(request.identifier)
     }
 
@@ -391,6 +400,58 @@ final class NudgeSchedulerTests: XCTestCase {
         )
 
         XCTAssertEqual(center.added.last?.content.body, NudgeCopy.generic().body)
+    }
+
+    // MARK: - Scheduling failure
+
+    func testTheHorizonIsRebuiltWhenARequestDisappears() async {
+        let now = date(2026, 11, 16, 8, 0)
+        let scheduler = makeScheduler()
+        await scheduler.refresh(enabled: true, hour: 19, minute: 30, facts: facts(), now: now)
+        center.removePending(withIdentifiers: ["nudge.2026-11-18"])
+
+        await scheduler.refresh(enabled: true, hour: 19, minute: 30, facts: facts(), now: now)
+
+        XCTAssertEqual(center.pending.count, 7, "a matching signature must not hide a gap")
+    }
+
+    func testARejectedAddIsRolledBackAndRetried() async {
+        let now = date(2026, 11, 16, 8, 0)
+        let scheduler = makeScheduler()
+        center.reject = ["nudge.2026-11-18"]
+        await scheduler.refresh(enabled: true, hour: 19, minute: 30, facts: facts(), now: now)
+        XCTAssertTrue(center.pending.isEmpty, "a partial horizon must not survive: (center.pending)")
+
+        center.reject = []
+        await scheduler.refresh(enabled: true, hour: 19, minute: 30, facts: facts(), now: now)
+        XCTAssertEqual(center.pending.count, 7, "a failed schedule must be retried, not skipped")
+    }
+
+    func testAFailedReplacementKeepsThePreviousSchedule() async {
+        let now = date(2026, 11, 16, 8, 0)
+        let scheduler = makeScheduler()
+        await scheduler.refresh(enabled: true, hour: 19, minute: 30, facts: facts(), now: now)
+
+        center.failAll = true
+        await scheduler.refresh(enabled: true, hour: 20, minute: 0, facts: facts(), now: now)
+        XCTAssertEqual(center.pending.count, 7, "the old reminder time must survive a failed rebuild")
+
+        center.failAll = false
+        await scheduler.refresh(enabled: true, hour: 20, minute: 0, facts: facts(), now: now)
+        let triggers = center.added.compactMap { $0.trigger as? UNCalendarNotificationTrigger }
+        XCTAssertEqual(triggers.last?.dateComponents.hour, 20, "the failed rebuild must be retried")
+    }
+
+    func testASilentlyDroppedRequestIsRebuilt() async {
+        let now = date(2026, 11, 16, 8, 0)
+        let scheduler = makeScheduler()
+        center.dropAdds = true
+        await scheduler.refresh(enabled: true, hour: 19, minute: 30, facts: facts(), now: now)
+        XCTAssertTrue(center.pending.isEmpty)
+
+        center.dropAdds = false
+        await scheduler.refresh(enabled: true, hour: 19, minute: 30, facts: facts(), now: now)
+        XCTAssertEqual(center.pending.count, 7, "an unverified horizon must not be saved as complete")
     }
 
     func testCueIsPartOfTheFactsHandedToTheModel() {

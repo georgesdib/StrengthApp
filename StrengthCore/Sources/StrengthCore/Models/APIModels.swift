@@ -124,7 +124,17 @@ public struct Nudge: Decodable, Equatable, Identifiable, Sendable {
 
 public struct NudgeResponse: Decodable {
     public let onDate: String?
+    /// The first review nudge. Kept for servers and callers that predate the list.
     public let nudge: Nudge?
+    /// Every unsuppressed review nudge for the day, in server order.
+    public let nudges: [Nudge]?
+
+    /// The ordered list every surface should render. An older server that sends only
+    /// `nudge` still yields one card rather than nothing.
+    public var all: [Nudge] {
+        if let nudges { return nudges }
+        return nudge.map { [$0] } ?? []
+    }
 }
 
 /// The server's one coaching cue for Today and the daily reminder. Read-only: the server chooses

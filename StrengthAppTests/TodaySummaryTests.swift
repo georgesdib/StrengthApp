@@ -148,6 +148,25 @@ final class TodaySummaryModelTests: XCTestCase {
     }
 }
 
+final class TodaySummaryConsentTests: XCTestCase {
+    /// The on-device model never leaves the phone, so the toggle does not apply to it.
+    func testTheOnDeviceModelNeedsNoOffDeviceConsent() {
+        let consent = AppModel.TodaySummaryConsent(modelChoice: .onDevice, planEnabled: false)
+        XCTAssertTrue(consent.includesPlanData)
+    }
+
+    /// DeepSeek with the plan toggle off must withhold the plan, the overview and the cue together.
+    func testDeepSeekWithoutPlanConsentWithholdsPlanProgrammeAndCueData() {
+        let consent = AppModel.TodaySummaryConsent(modelChoice: .deepSeek, planEnabled: false)
+        XCTAssertFalse(consent.includesPlanData)
+    }
+
+    func testDeepSeekWithPlanConsentSharesThePlanData() {
+        let consent = AppModel.TodaySummaryConsent(modelChoice: .deepSeek, planEnabled: true)
+        XCTAssertTrue(consent.includesPlanData)
+    }
+}
+
 final class TodaySummaryFactsTests: XCTestCase {
     private let facts = TodaySummaryFacts(
         date: "2026-11-16",

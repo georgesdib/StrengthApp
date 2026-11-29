@@ -11,7 +11,7 @@ public struct GeneratedNudge {
     @Guide(description: "Three to six words. A headline, not a sentence. Readiness or training related.")
     public var title: String
 
-    @Guide(description: "Two encouraging sentences under 300 characters telling the athlete what they need to do better: include medical advice, program recommendations, and a direct push to do more.")
+    @Guide(description: "Two encouraging sentences under 300 characters telling the athlete what they need to do better: include medical advice, program recommendations, and a direct push to do more unless it's unsafe to do so.")
     public var body: String
 
     public init(title: String, body: String) {

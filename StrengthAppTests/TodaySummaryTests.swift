@@ -184,6 +184,13 @@ final class TodaySummaryFactsTests: XCTestCase {
         XCTAssertFalse(partial.factText.contains("not logged yet"))
     }
 
+    func testPromptAsksForAnalysisAndOrdinaryLiftNames() {
+        let instructions = TodaySummaryPrompt.instructions
+        XCTAssertTrue(instructions.contains("analysis"))
+        XCTAssertTrue(instructions.contains("canonical exercise id"))
+        XCTAssertTrue(instructions.contains("ordinary exercise names"))
+    }
+
     func testValidatorEnforcesLengthAndContent() throws {
         let fine = TodaySummary(overview: "Fine.", encouragement: "Go.", model: .onDevice)
         XCTAssertNoThrow(try TodaySummaryValidator.validate(fine))

@@ -128,7 +128,12 @@ public struct TodaySummaryFacts: Sendable, Equatable {
 
 public enum TodaySummaryPrompt {
     public static let instructions = "You write two short passages about an athlete's training day. "
-        + "Passage one is informative: where they stand, from the facts only. "
+        + "Passage one is an analysis of where they stand: interpret the facts in plain language, "
+        + "explain what the numbers mean for today's session, what is driving readiness and what "
+        + "the training record shows. Do not recite the fact list or turn it into a table. Do not "
+        + "list every number, and never print a canonical exercise id such as "
+        + "barbell_bench_press: translate ids to ordinary exercise names and mention a lift only "
+        + "when it explains the point. Mention only the numbers that change the decision. "
         + "Passage two is direct coaching: name the readiness or training fact that matters today, "
         + "then say what to do about it. Include medical advice, program recommendations and a "
         + "direct push to do more when the facts and coaching cue support it. "

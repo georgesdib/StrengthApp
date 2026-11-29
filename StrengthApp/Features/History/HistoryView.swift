@@ -104,9 +104,6 @@ private struct HistoryRow: View {
                 if let duration = session.durationMin, duration > 0 {
                     Text("\(Int(duration.rounded())) min")
                 }
-                if let marks = session.marks, marks > 0 {
-                    Text("\(marks) mark\(marks == 1 ? "" : "s")")
-                }
             }
             .font(.caption)
             .foregroundStyle(.secondary)

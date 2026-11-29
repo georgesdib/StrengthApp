@@ -313,7 +313,6 @@ public struct HistorySession: Decodable, Identifiable {
     public let mainLifts: [String]?
     // SQLite stores this as 0/1 and the server passes it through as an integer.
     public let needsReview: Int?
-    public let marks: Int?
 
     public var id: String { sessionId }
 }

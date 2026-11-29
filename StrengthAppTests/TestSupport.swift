@@ -194,8 +194,7 @@ enum Fixtures {
           "working_set_count": 9,
           "tonnage_kg": 3450.5,
           "main_lifts": ["Competition Squat"],
-          "needs_review": 0,
-          "marks": 0
+          "needs_review": 0
         },
         {
           "session_id": "s1",
@@ -206,8 +205,7 @@ enum Fixtures {
           "working_set_count": 8,
           "tonnage_kg": 4200.0,
           "main_lifts": ["Competition Deadlift"],
-          "needs_review": 1,
-          "marks": 2
+          "needs_review": 1
         }
       ]
     }

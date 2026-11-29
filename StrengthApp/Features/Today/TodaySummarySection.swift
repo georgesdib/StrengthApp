@@ -90,10 +90,11 @@ struct TodaySummarySection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityIdentifier("today-summary-cue")
+            } else {
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
-            Text(reason)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
     }
 

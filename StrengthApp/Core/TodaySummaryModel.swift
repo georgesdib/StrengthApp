@@ -56,9 +56,13 @@ final class TodaySummaryModel: ObservableObject {
         }
         phase = .loading
         do {
-            let summary = try await generator.generate(facts: await facts())
-            try TodaySummaryValidator.validate(summary)
-            phase = .ready(summary)
+            let facts = await facts()
+            let summary = try await generator.generate(facts: facts)
+            if let fitted = TodaySummaryValidator.fitting(summary, cue: facts.cue) {
+                phase = .ready(fitted)
+            } else {
+                phase = .failed("The summary could not be shown.")
+            }
         } catch {
             phase = .failed(
                 (error as? LocalizedError)?.errorDescription

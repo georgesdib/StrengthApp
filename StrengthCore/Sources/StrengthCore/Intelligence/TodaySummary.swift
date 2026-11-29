@@ -17,8 +17,8 @@ public struct TodaySummary: Sendable, Equatable {
         }
     }
 
-    public static let overviewLimit = 420
-    public static let encouragementLimit = 300
+    public static let overviewLimit = 1_200
+    public static let encouragementLimit = 800
 
     public let overview: String
     public let encouragement: String
@@ -130,6 +130,7 @@ public enum TodaySummaryPrompt {
         + "Passage two is direct coaching: name the readiness or training fact that matters today, "
         + "then say what to do about it. Include medical advice, program recommendations and a "
         + "direct push to do more when the facts and coaching cue support it. "
+        + "Passage one must be under 1,200 characters and passage two under 800 characters. "
         + "Never mention being an AI or a model."
 
     public static func message(for facts: TodaySummaryFacts, tokenLimit: Int = 1_200) -> String {
@@ -148,6 +149,38 @@ public enum TodaySummaryValidator {
               !summary.encouragement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw NarrativeError.tooLong
         }
+    }
+
+    /// Fit a model result to the card instead of discarding it when it runs long. An overlong
+    /// encouragement is replaced by the server cue when one exists; otherwise it is trimmed at a
+    /// sentence or word boundary. The overview is always trimmed, because "Where you stand" is
+    /// useful even when the model was wordy.
+    public static func fitting(_ summary: TodaySummary, cue: CoachingCue?) -> TodaySummary? {
+        let overview = fit(summary.overview, limit: TodaySummary.overviewLimit)
+        let encouragement: String
+        if summary.encouragement.count <= TodaySummary.encouragementLimit {
+            encouragement = summary.encouragement
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if let cue, !cue.body.isEmpty {
+            encouragement = cue.body
+        } else {
+            encouragement = fit(summary.encouragement, limit: TodaySummary.encouragementLimit)
+        }
+        guard !overview.isEmpty, !encouragement.isEmpty else { return nil }
+        return TodaySummary(overview: overview, encouragement: encouragement, model: summary.model)
+    }
+
+    private static func fit(_ text: String, limit: Int) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > limit else { return trimmed }
+        let prefix = String(trimmed.prefix(limit))
+        if let last = prefix.lastIndex(where: { ".!?".contains($0) }) {
+            return String(prefix[...last]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let space = prefix.lastIndex(of: " ") {
+            return String(prefix[..<space]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return prefix
     }
 }
 

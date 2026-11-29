@@ -132,8 +132,8 @@ public enum TodaySummaryPrompt {
         + "Passage two is direct coaching: name the readiness or training fact that matters today, "
         + "then say what to do about it. Include medical advice, program recommendations and a "
         + "direct push to do more when the facts and coaching cue support it. "
-        + "Keep passage one to three to six sentences and passage two to two to four sentences; "
-        + "do not pad or repeat yourself. Never mention being an AI or a model."
+        + "Write as much as the card needs, but stay focused and do not repeat yourself. "
+        + "Never mention being an AI or a model."
 
     public static func message(for facts: TodaySummaryFacts, tokenLimit: Int = 1_200) -> String {
         let text = NarrativeBudget.fit(facts.factText, tokenLimit: tokenLimit) ?? facts.factText

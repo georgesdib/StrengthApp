@@ -8,10 +8,10 @@ import FoundationModels
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 @Generable
 public struct GeneratedTodaySummary {
-    @Guide(description: "Three to six sentences on where the athlete stands, taken from the facts only.")
+    @Guide(description: "As much as the card needs on where the athlete stands, taken from the facts only.")
     public var overview: String
 
-    @Guide(description: "Two to four direct sentences telling the athlete what to do better: include medical advice, program recommendations, and a direct push to do more. Use the coaching cue when one is provided.")
+    @Guide(description: "As much as the nudge needs, telling the athlete what to do better: include medical advice, program recommendations, and a direct push to do more. Use the coaching cue when one is provided.")
     public var encouragement: String
 
     public init(overview: String, encouragement: String) {

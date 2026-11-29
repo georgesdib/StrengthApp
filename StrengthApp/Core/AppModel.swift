@@ -1262,7 +1262,8 @@ final class AppModel: ObservableObject {
             let key = (try? deepSeekKeyStore.load()) ?? nil
             return TodaySummaryModel(
                 generator: DeepSeekTodaySummaryGenerator(
-                    api: DeepSeekClient(apiKey: key),
+                    // A card is not worth a 60-second wait; fall back to the server cue.
+                    api: DeepSeekClient(apiKey: key, timeout: 20),
                     keyPresent: key?.isEmpty == false
                 ),
                 modelLabel: "DeepSeek",

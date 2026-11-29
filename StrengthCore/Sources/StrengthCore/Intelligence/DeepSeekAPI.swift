@@ -103,15 +103,18 @@ public final class DeepSeekClient: DeepSeekCompleting, @unchecked Sendable {
     private let apiKey: String?
     private let baseURL: URL
     private let session: URLSession
+    private let timeout: TimeInterval
 
     public init(
         apiKey: String?,
         baseURL: URL = URL(string: "https://api.deepseek.com/")!,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        timeout: TimeInterval = 60
     ) {
         self.apiKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.baseURL = baseURL
         self.session = session
+        self.timeout = timeout
     }
 
     public func validateKey() async throws {
@@ -125,7 +128,7 @@ public final class DeepSeekClient: DeepSeekCompleting, @unchecked Sendable {
         tools: [DeepSeekTool]
     ) async throws -> DeepSeekChatResult {
         var request = try makeRequest(path: "chat/completions", method: "POST")
-        request.timeoutInterval = 60
+        request.timeoutInterval = timeout
         let body = Request(
             model: "deepseek-chat",
             messages: messages,

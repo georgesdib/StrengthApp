@@ -61,6 +61,9 @@ app presents and records that authority.
   skills, Spotlight, evaluation and device-acceptance plan for INT-9 on branch `siri-intelligence`.
   The canonical scope and gates are in the portfolio Training Intelligence plan; this file owns the
   client implementation detail.
+- [Model estimates](MODEL-ESTIMATES.md) — Phase 0 (INT-14) client plan for the labelled,
+  never-applied model-estimate channel: shape, display rules, surfaces, tests and privacy. The
+  server/web half and the decision are in the portfolio plan and ADR-INT-025.
 - [Training Intelligence contract](https://github.com/georgesdib/strength-app/blob/main/docs/contracts/TRAINING-INTELLIGENCE-CONTRACT.md)
   — response envelope, MCP tool/resource catalogue and the native iOS adapter rules (five-tool cap,
   no Swift calculation).

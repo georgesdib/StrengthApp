@@ -17,8 +17,8 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
 - Ship a `Skills.skillsbundle`, host the existing snippet views in `CardSnippet`, use the 27.3
   semantic Spotlight index, and add a `SiriEvaluations` suite.
 - Python remains the only authority for training numbers. Siri may quote the values in the intent
-  result, never compute them. Model estimates are a separate, labelled advisory channel
-  (companion decision), never auto-applied; on Siri the label is best-effort.
+  result; model-derived numbers are Phase 0 INT-14's labelled estimate channel, never applied.
+  On Siri the label is best-effort.
 - Free Apple Intelligence quota only. The paid/expanded path is deferred.
 
 ## 2. Branch, preconditions and environment
@@ -145,11 +145,12 @@ read back safely. Bulk import and profile editing stay app-only; Siri opens the 
   spoken as fact.
 - **No computation.** "Add 2.5 kg" is resolved by reading the authoritative target or by the user
   stating the exact load, not by Siri arithmetic.
-- **Model estimates are a companion phase, not this pass.** The plan for the enforceable dual-number
-  surface (web, iOS, DeepSeek) is a separate decision (proposed `ADR-INT-025`): authoritative value
-  first, labelled estimate beside it with model/version/time/inputs, never auto-applied. On Siri the
-  label is best-effort because Apple's model writes the final sentence; the evaluation suite records
-  what Siri actually says. The app UI is the enforceable surface.
+- **Model estimates are Phase 0 (INT-14), not a companion after Siri.** The enforceable dual-number
+  surface is INT-14 (`ADR-INT-025`): authoritative value first, labelled estimate with
+  model/version/time/inputs, never applied. The client shape and rendering are in
+  [MODEL-ESTIMATES.md](MODEL-ESTIMATES.md). Siri consumes that contract; its label is best-effort
+  because Apple's model writes the final sentence, and the evaluation suite records what Siri
+  actually says. The app UI is the enforceable surface.
 
 ## 8. Watch
 

@@ -60,7 +60,9 @@ uses the same `ModelEstimate` type, but generates **fresh** on every request: it
 prior chat, narration or Today estimate and keeps no cache. It is the one read-only-facing intent
 allowed a model call; timeout, no key, offline, model unavailable or an invalid estimate returns the
 authoritative answer only. The Siri dialog/snippet shows the label; the spoken sentence remains
-best-effort. See [SIRI-AI-27.3-PLAN.md](SIRI-AI-27.3-PLAN.md) §7.1.
+best-effort. The settled v1 fields are `e1rm_kg` (exercise, optional date), `readiness.score`
+(optional date) and `load_kg` (exercise, today only); every other request opens the app. See
+[SIRI-AI-27.3-PLAN.md](SIRI-AI-27.3-PLAN.md) §7.1.
 
 ## 4. Display rules
 

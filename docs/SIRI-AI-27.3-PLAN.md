@@ -188,8 +188,16 @@ read back safely. Bulk import and profile editing stay app-only; Siri opens the 
   The estimate is optional; the authoritative answer is not delayed past its own path.
 - No auto-apply; no rule reads it. Existing model consent applies; OS Siri consent is sufficient per
   the owner; the bearer token stays in the app.
-- Initial parameters: the fixed estimate-field allowlist plus optional exercise/date; free-form
-  estimate questions stay in the app UI. Review the set before implementation.
+- Settled v1 parameter set:
+
+  | Field | Qualifier | Behaviour |
+  |---|---|---|
+  | `e1rm_kg` | exercise required, date optional | estimate the lift's e1RM |
+  | `readiness.score` | date optional | estimate the readiness score |
+  | `load_kg` | exercise required, today only | estimate a load for the current plan |
+
+  Every other estimate request opens the app. An unresolved exercise or field asks a follow-up;
+  free-form estimate questions stay in the app UI.
 
 ## 8. Watch
 
@@ -265,10 +273,7 @@ Create `docs/acceptance/device/16-int-9-siri-ai.md` at acceptance and add the ro
    a Siri-only change.
 2. The exact 9b-2 set (constraints, suitability, e1RM overrides, breaks) after the first write cut.
 3. Skills content approval (three skills, wording).
-4. `ADR-INT-025` (INT-14) and `ADR-INT-026` (9c) are accepted. INT-14 is Phase 0 and runs before
-   the Siri pass; the estimate fields are settled: any number, labelled, never applied.
-5. The privacy note for Apple-hosted Siri and the health-class fields already in the read-only intents.
-6. Review the initial 9c estimate field/parameter set before implementation.
+4. The privacy note for Apple-hosted Siri and the health-class fields already in the read-only intents.
 
 ## 14. References
 

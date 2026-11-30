@@ -20,29 +20,46 @@ final class RestSoundPlayer {
     private init() {}
 
     func playCompletion() {
-        guard prepareEngine() else {
+        Task { await play() }
+    }
+
+    private func play() async {
+        guard await prepareEngine() else {
             AudioServicesPlayAlertSound(1005)
             return
         }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1),
               let buffer = chime(format: format) else {
+            await deactivateSession()
             AudioServicesPlayAlertSound(1005)
             return
         }
-        player.stop()
-        player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
-        try? player.playAudio()
+        schedule(buffer)
         // Let other audio return to full volume once the short chime has finished.
-        Task {
+        Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
-            try? AVAudioSession.sharedInstance().setActive(
-                false,
-                options: .notifyOthersOnDeactivation
-            )
+            await self?.deactivateSession()
         }
     }
 
-    private func prepareEngine() -> Bool {
+    /// Scheduling is non-blocking. The async overload waits for the buffer to be consumed, which
+    /// cannot happen before playback starts, so the synchronous call is the correct one here.
+    private func schedule(_ buffer: AVAudioPCMBuffer) {
+        player.stop()
+        player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
+        try? player.playAudio()
+    }
+
+    /// The asynchronous activation API: the synchronous setActive call blocks the caller, and the
+    /// runtime warns when it is used on the main thread.
+    private func deactivateSession() async {
+        _ = try? await AVAudioSession.sharedInstance().deactivate(
+            options: [.notifyOthersOnDeactivation]
+        )
+    }
+
+    private func prepareEngine() async -> Bool {
+        var activated = false
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(
@@ -50,7 +67,8 @@ final class RestSoundPlayer {
                 mode: .default,
                 options: [.duckOthers, .mixWithOthers]
             )
-            try session.setActive(true)
+            _ = try await session.activate(options: [])
+            activated = true
             if !isAttached {
                 engine.attach(player)
                 isAttached = true
@@ -68,6 +86,8 @@ final class RestSoundPlayer {
             }
             return true
         } catch {
+            // Do not leave the session active when the engine could not start.
+            if activated { await deactivateSession() }
             return false
         }
     }

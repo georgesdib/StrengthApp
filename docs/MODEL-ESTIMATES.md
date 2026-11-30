@@ -22,13 +22,15 @@ The shared shape, mirrored on the server:
 
 ```text
 estimates: [
-  { field, label, value, unit, basis?, model, generated_at, limitations? }
+  { field, label, value, unit, basis?, model, generated_at, limitations?, authoritative? }
 ]
 ```
 
-- `field` is a **fixed allowlist** of authoritative paths (for example `e1rm_kg`, `readiness.score`,
-  a prescribed load); a free-text label is used only when no authoritative path exists. This lets the
-  UI pair the estimate with the correct Python value.
+- `field` is a **fixed allowlist** of authoritative paths; INT-14 v1 uses `e1rm_kg`,
+  `readiness.score` and `load_kg`. A free-text label is used only when no authoritative path exists.
+- `authoritative` is optional and server-resolved for an allowlisted field: `{value, unit}`. The UI
+  shows it first and the estimate beside it. If the field has no authoritative match, the entry has
+  no `authoritative` value.
 - `value` is the model's number. `unit` is required when it is not dimensionless.
 - `model` and `generated_at` are provenance, not model-supplied strings: the client or server
   fills them from the actual call.
@@ -37,6 +39,9 @@ estimates: [
 - A number in the prose must be present in the facts or in `estimates`. On the device,
   `NarrativeValidator` is extended to accept the estimate values as allowed numbers; every other
   number is still rejected.
+- On the server, an ungrounded prose number is a **warning, not a hard failure**: the answer is
+  returned with a prominent "unverified numbers" warning and that number is not shown as an
+  estimate. The iOS client displays that warning and renders only structured estimates.
 - No rule reads `estimates`. No "use this estimate" action exists in v1.
 
 ## 3. Client surfaces and files

@@ -182,7 +182,8 @@ read back safely. Bulk import and profile editing stay app-only; Siri opens the 
   returns the authoritative value plus `estimates[]`. It never looks up a prior chat, narration or
   Today estimate.
 - Returned dialog/snippet: authoritative value first, then “model estimate — not used for your
-  plan” with the model and time. Apple's model may paraphrase the spoken sentence; the snippet and
+  plan” with the model and time. For the allowlisted fields, the authoritative value comes from the
+  intent's facts; the estimate entry never replaces it. Apple's model may paraphrase the spoken sentence; the snippet and
   the app UI are enforceable.
 - Timeout, no key, offline, model unavailable or an invalid estimate returns **authoritative-only**.
   The estimate is optional; the authoritative answer is not delayed past its own path.

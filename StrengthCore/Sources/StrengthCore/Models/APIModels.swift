@@ -258,6 +258,9 @@ public struct HistoryDetail: Decodable {
     /// Apple's own average and peak for the workout linked to this session; nil when no workout
     /// is linked, so "not recorded" never renders as a zero.
     public let heartRate: HistoryHeartRate?
+    /// Average and peak during each exercise's block, from the workout's heart-rate samples.
+    /// Display only: it includes rest between the exercise's sets and never feeds training.
+    public let exerciseHeartRates: [HistoryExerciseHeartRate]?
     /// Display-only recovery values. They track effort rather than recovery capacity, so the
     /// caveat travels with them and nothing reads them back.
     public let hrRecovery: HistoryRecovery?
@@ -295,6 +298,25 @@ public struct HistoryHeartRate: Decodable {
     public let source: String?
 
     /// "128 avg / 165 max bpm", or whichever half Apple recorded; nil when neither exists.
+    public var summary: String? {
+        switch (avgBpm, maxBpm) {
+        case let (avg?, max?): return "\(avg) avg / \(max) max bpm"
+        case let (avg?, nil): return "\(avg) avg bpm"
+        case let (nil, max?): return "\(max) max bpm"
+        case (nil, nil): return nil
+        }
+    }
+}
+
+public struct HistoryExerciseHeartRate: Decodable, Identifiable {
+    public let exerciseId: String
+    public let avgBpm: Int?
+    public let maxBpm: Int?
+    public let samples: Int?
+
+    public var id: String { exerciseId }
+
+    /// "132 avg / 158 max bpm", or whichever half the samples support; nil when neither exists.
     public var summary: String? {
         switch (avgBpm, maxBpm) {
         case let (avg?, max?): return "\(avg) avg / \(max) max bpm"

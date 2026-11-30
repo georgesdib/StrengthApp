@@ -695,6 +695,9 @@ final class Phase2AppModelTests: XCTestCase {
           "duration_basis": "measured",
           "tonnage_kg": 1200,
           "main_lifts": ["competition_squat"],
+          "exercise_heart_rates": [
+            {"exercise_id": "competition_squat", "avg_bpm": 132, "max_bpm": 158, "samples": 42}
+          ],
           "sets": [
             {"set_id": 1, "exercise_id": "competition_squat", "load_kg": 140, "reps": 3, "rir": 2},
             {"set_id": 2, "exercise_id": "competition_squat", "load_kg": 130, "reps": 5, "rir": 3}
@@ -705,6 +708,7 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(detail.durationBasis, "measured")
         XCTAssertEqual(detail.sets?.count, 2)
         XCTAssertEqual(detail.sets?.first?.summary, "140.0 kg × 3 · RIR 2")
+        XCTAssertEqual(detail.exerciseHeartRates?.first?.summary, "132 avg / 158 max bpm")
     }
 
     func testWorkoutFormRatingLookupDistinguishesCurrentRating() throws {

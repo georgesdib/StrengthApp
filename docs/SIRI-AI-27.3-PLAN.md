@@ -19,8 +19,9 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
 - Ship a `Skills.skillsbundle`, host the existing snippet views in `CardSnippet`, use the 27.3
   semantic Spotlight index, and add a `SiriEvaluations` suite.
 - Python remains the only authority for training numbers. Siri may quote the values in the intent
-  result; model-derived numbers are Phase 0 INT-14's labelled estimate channel, never applied.
-  On Siri the label is best-effort.
+  result; ordinary Siri answers are authoritative-only. An explicit estimate goes through 9c's
+  dedicated intent, which generates fresh from the app's model, never reuses/caches, and labels it;
+  the spoken label is best-effort.
 - Free Apple Intelligence quota only. The paid/expanded path is deferred.
 
 ## 2. Branch, preconditions and environment
@@ -168,9 +169,27 @@ read back safely. Bulk import and profile editing stay app-only; Siri opens the 
 - **Model estimates are Phase 0 (INT-14), not a companion after Siri.** The enforceable dual-number
   surface is INT-14 (`ADR-INT-025`): authoritative value first, labelled estimate with
   model/version/time/inputs, never applied. The client shape and rendering are in
-  [MODEL-ESTIMATES.md](MODEL-ESTIMATES.md). Siri consumes that contract; its label is best-effort
-  because Apple's model writes the final sentence, and the evaluation suite records what Siri
-  actually says. The app UI is the enforceable surface.
+  [MODEL-ESTIMATES.md](MODEL-ESTIMATES.md). Ordinary Siri answers are authoritative-only; an
+  explicit estimate goes through 9c below.
+- **Siri estimate intent (9c).** A dedicated intent generates a **fresh** estimate from the app's
+  model; nothing is reused or cached. The label is best-effort in speech; the snippet and app UI are
+  the enforceable surfaces.
+
+### 7.1 Siri estimate intent (9c, ADR-INT-026)
+
+- The intent answers an explicit estimate request only; it is not the default answer path.
+- It calls the app's configured model with the same facts the deterministic intent returned and
+  returns the authoritative value plus `estimates[]`. It never looks up a prior chat, narration or
+  Today estimate.
+- Returned dialog/snippet: authoritative value first, then “model estimate — not used for your
+  plan” with the model and time. Apple's model may paraphrase the spoken sentence; the snippet and
+  the app UI are enforceable.
+- Timeout, no key, offline, model unavailable or an invalid estimate returns **authoritative-only**.
+  The estimate is optional; the authoritative answer is not delayed past its own path.
+- No auto-apply; no rule reads it. Existing model consent applies; OS Siri consent is sufficient per
+  the owner; the bearer token stays in the app.
+- Initial parameters: the fixed estimate-field allowlist plus optional exercise/date; free-form
+  estimate questions stay in the app UI. Review the set before implementation.
 
 ## 8. Watch
 
@@ -189,6 +208,9 @@ read back safely. Bulk import and profile editing stay app-only; Siri opens the 
   symptom intent is enabled.
 - No onscreen entity donation, no cross-app actions, no MCP endpoint/token/catalogue exposed to Siri.
 - Skills are advisory; they cannot override determinism or authorise a write.
+- The 9c estimate intent sends the same facts to the selected model under the existing model
+  consent; OS Siri consent is sufficient per the owner (2026-11-30). The estimate is optional and the
+  authoritative path never waits on it.
 - No fee-bearing call. The free daily quota is the only path.
 
 ## 10. Tests and CI
@@ -198,6 +220,8 @@ read back safely. Bulk import and profile editing stay app-only; Siri opens the 
   idempotency replay, and the 400/409/410 error mapping.
 - `SiriEvaluations`: the cases in §5.5 plus one write confirmation, one validation-failure case and
   the scheduled-deload accept/defer/dismiss states.
+- 9c: a fresh model call, no cache/reuse, timeout/no-key/offline returns authoritative-only, the
+  label appears in the snippet, and the authoritative values match the plain intent.
 - `scripts/check-shortcut-phrases.sh` stays green; add the skills check if implemented.
 - CI runs on Xcode 27.3 for the adoption branch. The 27.0 build is not a supported target after the
   change.
@@ -219,6 +243,8 @@ Create `docs/acceptance/device/16-int-9-siri-ai.md` at acceptance and add the ro
       accept/defer/dismiss states and the 409 conflict states are exercised.
 - [ ] The symptom intent is absent until the authenticated iOS route exists and passes its own
       contract tests; then the symptom write round-trips.
+- [ ] The 9c estimate intent returns a fresh labelled estimate with the authoritative value; a
+      timeout/no-key/offline run returns authoritative-only; no prior estimate is reused.
 - [ ] Watch Siri (if included) answers and defers execution writes to the phone.
 - [ ] No paid/expanded prompt or purchase appears.
 - [ ] The Siri Integration Advisor review is recorded.
@@ -239,9 +265,10 @@ Create `docs/acceptance/device/16-int-9-siri-ai.md` at acceptance and add the ro
    a Siri-only change.
 2. The exact 9b-2 set (constraints, suitability, e1RM overrides, breaks) after the first write cut.
 3. Skills content approval (three skills, wording).
-4. `ADR-INT-025` is accepted; INT-14 is Phase 0 and runs before the Siri pass. The estimate fields are
-   settled: any number, labelled, never applied.
+4. `ADR-INT-025` (INT-14) and `ADR-INT-026` (9c) are accepted. INT-14 is Phase 0 and runs before
+   the Siri pass; the estimate fields are settled: any number, labelled, never applied.
 5. The privacy note for Apple-hosted Siri and the health-class fields already in the read-only intents.
+6. Review the initial 9c estimate field/parameter set before implementation.
 
 ## 14. References
 

@@ -26,11 +26,14 @@ estimates: [
 ]
 ```
 
-- `field` names the related authoritative field where one exists (for example `e1rm_kg`,
-  `readiness.score`); otherwise it is a descriptive label.
+- `field` is a **fixed allowlist** of authoritative paths (for example `e1rm_kg`, `readiness.score`,
+  a prescribed load); a free-text label is used only when no authoritative path exists. This lets the
+  UI pair the estimate with the correct Python value.
 - `value` is the model's number. `unit` is required when it is not dimensionless.
 - `model` and `generated_at` are provenance, not model-supplied strings: the client or server
   fills them from the actual call.
+- Chat uses the JSON envelope `{answer, suggestions, estimates}`. A prose fallback omits the
+  estimates; no regex or trailing-block extraction is used.
 - A number in the prose must be present in the facts or in `estimates`. On the device,
   `NarrativeValidator` is extended to accept the estimate values as allowed numbers; every other
   number is still rejected.
@@ -49,6 +52,15 @@ estimates: [
 
 A shared `ModelEstimate` value type in `StrengthCore` is the decoded form. The `@Generable`
 variant is a separate generated struct, mapped into `ModelEstimate`.
+
+### 3.1 Siri consumer (9c)
+
+The Siri estimate intent (`MODEL-ESTIMATES` is its client shape; `ADR-INT-026` is the decision)
+uses the same `ModelEstimate` type, but generates **fresh** on every request: it does not read a
+prior chat, narration or Today estimate and keeps no cache. It is the one read-only-facing intent
+allowed a model call; timeout, no key, offline, model unavailable or an invalid estimate returns the
+authoritative answer only. The Siri dialog/snippet shows the label; the spoken sentence remains
+best-effort. See [SIRI-AI-27.3-PLAN.md](SIRI-AI-27.3-PLAN.md) §7.1.
 
 ## 4. Display rules
 
@@ -88,7 +100,8 @@ variant is a separate generated struct, mapped into `ModelEstimate`.
 - Applying, accepting or auto-adjusting an estimate.
 - Estimate-driven prescriptions, readiness or deloads.
 - A separate model or provider for estimates.
-- Siri's spoken label (INT-9 consumes the contract best-effort).
+- The Siri estimate intent's implementation and its spoken-label guarantee (INT-9c, `ADR-INT-026`);
+  this plan provides the shared shape it uses.
 - The reminder nudge.
 - New persistence, migration or training policy.
 

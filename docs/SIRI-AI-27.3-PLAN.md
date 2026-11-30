@@ -181,9 +181,12 @@ read back safely. Bulk import and profile editing stay app-only; Siri opens the 
 
 ## 9. Privacy and security
 
-- Siri AI is an Apple-hosted surface. Record which envelopes it may see; the existing read-only
-  intents already return readiness and training context. No measurement, symptom note, attribution
-  or credential is added to the Siri path.
+- Siri AI is an Apple-hosted surface. Record which envelopes and parameters it may see. The
+  read-only intents already expose readiness and training context; the planned symptom intent will
+  carry the region, level, timing, settle answer, optional note and attribution the athlete
+  dictates. The bearer token and pairing credential stay in the app's API client and are never
+  intent parameters. The privacy note enumerates those parameters and the OS consent before the
+  symptom intent is enabled.
 - No onscreen entity donation, no cross-app actions, no MCP endpoint/token/catalogue exposed to Siri.
 - Skills are advisory; they cannot override determinism or authorise a write.
 - No fee-bearing call. The free daily quota is the only path.
@@ -236,7 +239,7 @@ Create `docs/acceptance/device/16-int-9-siri-ai.md` at acceptance and add the ro
    a Siri-only change.
 2. The exact 9b-2 set (constraints, suitability, e1RM overrides, breaks) after the first write cut.
 3. Skills content approval (three skills, wording).
-4. `ADR-INT-025` acceptance; INT-14 is Phase 0 and runs before the Siri pass. The estimate fields are
+4. `ADR-INT-025` is accepted; INT-14 is Phase 0 and runs before the Siri pass. The estimate fields are
    settled: any number, labelled, never applied.
 5. The privacy note for Apple-hosted Siri and the health-class fields already in the read-only intents.
 

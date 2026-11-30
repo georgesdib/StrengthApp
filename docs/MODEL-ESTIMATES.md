@@ -1,12 +1,13 @@
 # MODEL ESTIMATES — LABELLED, NEVER APPLIED
 
-**Status:** draft 2026-11-29. **Phase 0 (INT-14)** on branch `siri-intelligence`. Not started.
+**Status:** draft 2026-11-29. **Phase 0 (INT-14)** on branch `siri-intelligence`. `ADR-INT-025` is
+accepted 2026-11-29; implementation starts WP-A and WP-B together. Not started.
 This is the client-side plan for the labelled model-estimate channel; the canonical scope, server
 contract and decision are in the portfolio
 [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/siri-intelligence/docs/plans/TRAINING-INTELLIGENCE.md)
 §INT-14 and [ADR-INT-025](https://github.com/georgesdib/strength-app/blob/siri-intelligence/docs/decisions/TRAINING-INTELLIGENCE-ADR.md).
-The server/web work is WP-A; this file is WP-B. Both start together once the contract is frozen;
-there is no gate between them, only separate acceptance.
+The server/web work is WP-A; this file is WP-B. Both start together; there is no gate between
+them, only separate acceptance.
 
 ## 1. Purpose
 
@@ -58,7 +59,8 @@ variant is a separate generated struct, mapped into `ModelEstimate`.
 - If the model returns no estimate, no block is shown; the authoritative content is unchanged.
 - A validation failure drops the estimate, not the authoritative answer; the model text that
   failed is replaced by the deterministic fallback where one exists.
-- A per-surface toggle disables the block; default on. The setting is local, not a server field.
+- A per-surface toggle is **enabled by default (opt-out)**; turning it off disables the block. The
+  setting is local, not a server field.
 
 ## 5. Safety and privacy
 
@@ -93,5 +95,5 @@ variant is a separate generated struct, mapped into `ModelEstimate`.
 ## 8. Open decisions
 
 None blocking; the owner's 2026-11-29 answers settle the surfaces, the any-number rule, the
-structured shape, persistence, opt-in and conflict behaviour. Implementation can start once
-`ADR-INT-025` is accepted.
+structured shape, persistence, the default-on opt-out toggle and conflict behaviour. `ADR-INT-025` is
+accepted; implementation starts WP-A and WP-B together.

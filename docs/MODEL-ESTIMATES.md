@@ -1,7 +1,8 @@
 # MODEL ESTIMATES — LABELLED, NEVER APPLIED
 
 **Status:** draft 2026-11-29. **Phase 0 (INT-14)** on branch `siri-intelligence`. `ADR-INT-025` is
-accepted 2026-11-29; implementation starts WP-A and WP-B together. Not started.
+accepted 2026-11-29. WP-A (server + web) is implemented 2026-11-30; WP-B (this client plan) is not
+started.
 This is the client-side plan for the labelled model-estimate channel; the canonical scope, server
 contract and decision are in the portfolio
 [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/siri-intelligence/docs/plans/TRAINING-INTELLIGENCE.md)

@@ -56,17 +56,23 @@ public struct WatchRelayResponse: Codable, Sendable {
     /// The JSON-encoded response body from the server.
     public let payload: Data?
     public let errorMessage: String?
+    /// True when the phone could not reach the server or the attempt timed out, so the watch
+    /// should keep the operation queued and retry instead of treating it as a server conflict.
+    /// Optional so a response from an older phone build still decodes.
+    public let retryable: Bool?
 
     public init(
         requestId: String,
         ok: Bool,
         payload: Data? = nil,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        retryable: Bool? = nil
     ) {
         self.requestId = requestId
         self.ok = ok
         self.payload = payload
         self.errorMessage = errorMessage
+        self.retryable = retryable
     }
 }
 

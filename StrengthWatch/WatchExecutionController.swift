@@ -58,6 +58,11 @@ final class WatchExecutionController: ObservableObject {
     @Published private(set) var sceneNotice: String?
     @Published private(set) var isOffline = false
     @Published private(set) var isWorking = false
+    /// True only while End set is writing the local record. Network sync never disables the set
+    /// controls; it runs in the background and reports through the pending banner.
+    @Published private(set) var isSavingSet = false
+    @Published private(set) var isSyncing = false
+    private var syncInFlight = 0
     @Published private(set) var authorization: LivenessAuthorization = .notDetermined
     @Published private(set) var canUndo = false
     @Published private(set) var activeSet: ActiveSet?
@@ -368,7 +373,7 @@ final class WatchExecutionController: ObservableObject {
         repVelocities: [RepVelocity]? = nil,
         completedAt: Date? = nil
     ) async {
-        guard let session = currentSession(), let row = selectedRow else { return }
+        guard let row = selectedRow, currentSession() != nil else { return }
         let itemIndex = row.planItemIndex
         let entry = WatchExecutionEngine.SetEntry(
             exerciseId: row.exerciseId,
@@ -382,12 +387,19 @@ final class WatchExecutionController: ObservableObject {
             repVelocities: repVelocities,
             completedAt: completedAt
         )
-        isWorking = true
-        defer { isWorking = false }
-        let result = await engine.logSet(entry, session: session)
+        // Local first: the set and its rest exist before any network attempt. The phone relay
+        // runs after this returns, so End set is never held open by a slow or unreachable phone.
+        isSavingSet = true
+        let result = engine.recordSet(entry)
+        isSavingSet = false
+        guard result.persisted else {
+            await handle(result.stop)
+            sync()
+            return
+        }
         // Rest belongs to a working set that actually happened: a local storage failure must not
         // start one, while a network failure still does. RIR 6 is a warm-up and rests nothing.
-        if rir != 6, result.persisted, engine.phase == .active,
+        if rir != 6, engine.phase == .active,
            let seconds = selectedItemForRow?.restS, seconds > 0 {
             try? engine.startRest(
                 seconds: seconds,
@@ -395,14 +407,41 @@ final class WatchExecutionController: ObservableObject {
                 startedAt: completedAt
             )
         }
-        await handle(result.stop)
         sync()
-        // Contract §10.2: refresh after each set, so a plan edit whose nudge was dropped while
-        // the watch was unreachable is picked up at this idle point rather than at the next
-        // foreground. Only when the flush finished cleanly; offline work stays local.
-        if result.persisted, result.stop == .allSent {
+        startBackgroundFlush()
+    }
+
+    /// Flushes one queued set in the background. Contract §10.2: refresh after a clean flush, so
+    /// a plan edit whose nudge was dropped while the watch was unreachable is picked up at this
+    /// idle point rather than at the next foreground. Offline work stays local and retries.
+    private func startBackgroundFlush() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.flushAfterSet()
+        }
+    }
+
+    private func flushAfterSet() async {
+        guard let session = currentSession() else { return }
+        beginSync()
+        defer { endSync() }
+        let stop = await engine.flush(session: session)
+        engine.applyDeferredPlanIfIdle()
+        await handle(stop)
+        sync()
+        if stop == .allSent || stop == .nothingToSend {
             await reconcileNow()
         }
+    }
+
+    private func beginSync() {
+        syncInFlight += 1
+        isSyncing = true
+    }
+
+    private func endSync() {
+        syncInFlight = max(0, syncInFlight - 1)
+        isSyncing = syncInFlight > 0
     }
 
     func undoLastSet() {
@@ -812,6 +851,14 @@ final class WatchExecutionController: ObservableObject {
         let stop = await engine.flush(session: session)
         await handle(stop)
         sync()
+    }
+
+    /// The phone just became reachable: flush queued sets immediately instead of waiting for the
+    /// retry ladder. reconcileNow flushes first and only fetches the authoritative snapshot after
+    /// a clean pass.
+    func phoneBecameReachable() async {
+        guard engine.phase == .active || engine.phase == .finishing else { return }
+        await reconcileNow()
     }
 
     private func handle(_ stop: WatchFlushStop) async {

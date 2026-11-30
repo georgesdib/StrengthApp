@@ -864,17 +864,13 @@ final class AppModel: ObservableObject {
             }
             watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
         }
+        // A workout already running when the app opens gets its card back, even when the
+        // refresh fails and the locally cached session is all this launch has.
+        ensureWorkoutCard()
         let refreshed = await refresh()
         isOffline = !refreshed.succeeded
-        // A workout already running when the app opens gets its card back, unless a rest card
-        // (for example one started from a watch notification) is already showing.
-        if refreshed.succeeded, !WorkoutLiveActivityController.shared.hasActivity,
-           let workout = activeWorkout {
-            WorkoutLiveActivityController.shared.startActive(
-                source: activitySource(for: workout),
-                workoutId: workout.workoutId
-            )
-        }
+        // The refresh may be the first time a server-side active workout is visible here.
+        ensureWorkoutCard()
         await recoverPendingMutations()
         await syncOfflineCapture()
         if refreshed.succeeded, healthKitEnabled {
@@ -1148,6 +1144,9 @@ final class AppModel: ObservableObject {
     func appBecameActive() async {
         await reauthorizeHealthKitIfNeeded()
         drainRestActivityChanges()
+        // The scene is active now, so a card that could not start during launch or a transition
+        // gets another chance.
+        ensureWorkoutCard()
         await recheckServerSelection()
         // The phone is unlocked now, so a store that could not be read in the background can be
         // read, migrated and written again before anything else tries to use it.
@@ -1401,6 +1400,9 @@ final class AppModel: ObservableObject {
         }
         refreshInFlight = false
         isRefreshing = false
+        // A refresh can be the first place a server-side active workout appears, or the point
+        // where an earlier foreground start becomes safe to retry.
+        ensureWorkoutCard()
         let waiters = refreshWaiters
         refreshWaiters = []
         for waiter in waiters {
@@ -1557,6 +1559,32 @@ final class AppModel: ObservableObject {
             || offlineCapture?.cachedPlan != nil
         guard hasPlanState else { return }
         clearCachedPlan()
+    }
+
+    /// Starts the workout card when no card (including a rest card) exists. A card is started at
+    /// workout start, but ActivityKit only accepts that while the scene is active; retrying here
+    /// on every refresh and foreground activation means a missed start cannot leave the session
+    /// without a Lock Screen card until the owner opens Control Center.
+    @discardableResult
+    private func ensureWorkoutCard() -> Bool {
+        guard let workout = activeWorkout,
+              workout.status == "in_progress",
+              !offlineFinishPending else { return false }
+        guard !WorkoutLiveActivityController.shared.hasActivity else { return true }
+        if let endDate = restTimer.endDate, restTimer.isRunning {
+            return WorkoutLiveActivityController.shared.startRest(
+                source: .phone,
+                endDate: endDate,
+                exerciseLabel: WorkoutLiveActivityController.label(
+                    forExerciseId: restTimer.exerciseId
+                ),
+                workoutId: workout.workoutId
+            )
+        }
+        return WorkoutLiveActivityController.shared.startActive(
+            source: activitySource(for: workout),
+            workoutId: workout.workoutId
+        )
     }
 
     /// Which device the card should name while the session is active. Ownership is provenance
@@ -2572,6 +2600,8 @@ final class AppModel: ObservableObject {
             recoveryIssue = nil
             workoutRefreshGrace = true
             await refresh()
+            // The start can race the scene becoming active; this is the first safe retry.
+            ensureWorkoutCard()
             // The plan is consumed by the start. Clear the ready state after reconciliation so a
             // stale fake/current plan read cannot put the start affordance back on Today.
             prescriptionState = .idle
@@ -3740,6 +3770,8 @@ final class AppModel: ObservableObject {
             _ = apply(.operationQueued(workout))
             isOffline = true
             prescriptionState = .idle
+            // An offline start still has a local workout; the card needs no server round trip.
+            ensureWorkoutCard()
             await automation.handle(.started, sessionID: executionID)
             return true
         } catch {

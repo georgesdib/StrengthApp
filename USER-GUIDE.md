@@ -194,10 +194,13 @@ The timer uses the prescription's rest seconds when available.
 
 - It displays prescribed rest and counts down above the tab bar, on Today and every other tab,
   so leaving the workout does not hide it.
+- The countdown starts when you tap **Done** to save the set, so time spent entering the set
+  cannot consume the rest before the bar appears.
 - **Skip** ends the rest early.
 - **+15 s** extends the timer.
 - Starting the next set also ends the current rest.
-- When rest finishes, the timer dismisses itself and the app records the actual interval.
+- When rest finishes, the timer dismisses itself, plays an audible chime, and the app records the
+  actual interval.
 - The interval survives a relaunch: a rest that ended while the app was closed is recorded at the
   time it actually ended, not when the app next opened.
 
@@ -249,8 +252,10 @@ cannot start the workout card:
 - extension reschedules the notification;
 - skip/finish cancels it.
 
-While the app is active, completion also uses an in-app haptic and sound. If notifications are
-denied, the in-app timer still works. If the app is force-quit, the timer state is lost and no
+While the app is active, completion also uses an in-app haptic and a two-note chime. The chime
+plays through the media volume even when the Ring/Silent switch is silent, so it is audible in a
+gym; it does not override a phone whose media volume is at zero. If notifications are denied, the
+in-app timer and chime still work. If the app is force-quit, the timer state is lost and no
 rest-completion event is fabricated.
 
 ## 5. Offline use
@@ -460,8 +465,10 @@ the session and writes the session sRPE as the workout's Apple effort score.
 A swap re-solves the replacement from its own history and calibration: load, warm-up ramps and
 VBT target when available. It never copies the old lift's load. If no load can be derived, the
 replacement shows **Load not set** rather than **bodyweight**, remains startable, and accepts a
-manual load. VBT is optional for external-load work and is measured, not calibrated, by the watch. Capture is local-first: without the
-network the sets queue on the watch and sync when it reconnects.
+manual load. VBT is optional for external-load work and is measured, not calibrated, by the watch. Capture is local-first: **End set** writes the set and starts the rest before any network
+attempt, so a slow or unreachable iPhone never disables the set controls. The set shows as
+**Saved on watch · N pending** and flushes when the iPhone is reachable again; only a real
+server conflict is reported as an error.
 
 Requested a workout for the wrong target? The ready card on Today offers **Request another
 workout**, which supersedes the pending plan; a watch only drops the old plan at its next refresh.

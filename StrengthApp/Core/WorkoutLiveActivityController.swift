@@ -21,6 +21,9 @@ final class WorkoutLiveActivityController {
 
     private var stored: Activity<WorkoutActivityAttributes>?
     private var currentState: WorkoutActivityAttributes.ContentState?
+    /// A state that arrived while the first request was still being created, such as a rest
+    /// logged immediately after the workout started. It is applied once the request returns.
+    private var pendingState: WorkoutActivityAttributes.ContentState?
     private var isStarting = false
     private let log = Logger(subsystem: "com.georgesdibpersonalteam.StrengthApp", category: "WorkoutActivity")
 
@@ -129,10 +132,19 @@ final class WorkoutLiveActivityController {
         }
         // Starting is foreground-only; a background start is refused by ActivityKit and must be
         // replaced by the notification fallback instead of failing silently.
-        guard UIApplication.shared.applicationState == .active else { return false }
+        guard UIApplication.shared.applicationState == .active else {
+            log.debug("Workout card start skipped: the app is not active")
+            return false
+        }
         WatchRestNotifier.shared.cancel()
-        guard !isStarting else { return true }
+        guard !isStarting else {
+            // A rest can be logged while the workout-start request is still in flight. Keep the
+            // latest state and apply it when the activity exists instead of dropping it.
+            pendingState = state
+            return true
+        }
         isStarting = true
+        pendingState = nil
         currentState = state
         let content = content(for: state)
         Task { [weak self] in
@@ -147,12 +159,22 @@ final class WorkoutLiveActivityController {
                     return
                 }
                 self.stored = requested
-                self.currentState = state
                 self.isStarting = false
+                self.log.info(
+                    "Started workout Live Activity for \(state.workoutId, privacy: .public)"
+                )
+                if let pending = self.pendingState {
+                    self.pendingState = nil
+                    self.currentState = pending
+                    await requested.update(self.content(for: pending))
+                } else {
+                    self.currentState = state
+                }
             } catch {
                 self?.stored = nil
                 self?.currentState = nil
                 self?.isStarting = false
+                self?.pendingState = nil
                 self?.log.error("Could not start the workout Live Activity: \(error.localizedDescription, privacy: .public)")
             }
         }

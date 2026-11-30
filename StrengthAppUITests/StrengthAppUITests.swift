@@ -225,6 +225,31 @@ final class StrengthAppUITests: XCTestCase {
         XCTAssertTrue(loggedVelocity.waitForExistence(timeout: 5))
         attachScreenshot(app, name: "12-set-logged")
 
+        // The rest bar must be visible after a working set. Anchoring the rest at the first text
+        // edit made an already-elapsed rest disappear before it could be seen.
+        XCTAssertTrue(
+            app.descendants(matching: .any)["rest-timer"].waitForExistence(timeout: 5),
+            "the rest timer bar should appear after a working set"
+        )
+
+        // "Remove set" must open its confirmation, not the Edit sheet. A Form row with two
+        // buttons previously made Edit win every tap.
+        let removeSet = app.buttons.matching(
+            NSPredicate(format: "label == %@", "Remove set")
+        ).firstMatch
+        scrollTo(removeSet, in: app)
+        XCTAssertTrue(removeSet.waitForExistence(timeout: 5))
+        removeSet.tap()
+        XCTAssertTrue(
+            app.alerts["Remove this set?"].waitForExistence(timeout: 5),
+            "Remove set should ask for confirmation"
+        )
+        XCTAssertFalse(
+            app.navigationBars["Correct set"].exists,
+            "Remove set must not open the edit screen"
+        )
+        app.alerts["Remove this set?"].buttons["Cancel"].tap()
+
         // Force-quit after the acknowledged set and recover the active workout through Today.
         app.terminate()
         app.launch()

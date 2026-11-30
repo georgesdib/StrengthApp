@@ -1,4 +1,3 @@
-import AudioToolbox
 import Foundation
 import UIKit
 import UserNotifications
@@ -116,9 +115,10 @@ final class RestNotificationManager {
     }
 
     func completeInApp() {
-        guard identifier != nil else { return }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        AudioServicesPlaySystemSound(1005)
+        // The in-app chime is independent of the notification grant: a rest that ends with the
+        // app open must be audible even when notifications were denied.
+        RestSoundPlayer.shared.playCompletion()
         cancel()
     }
 

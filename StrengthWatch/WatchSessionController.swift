@@ -23,6 +23,9 @@ final class WatchSessionController: NSObject, ObservableObject {
     var onExecutionPayload: (([String: Any]) -> Void)?
     /// The plan-only cache delivered by file, used for a start with no connection.
     var onPlanCache: ((WatchPlanCache) -> Void)?
+    /// Called when the phone becomes reachable again, so queued execution work can flush
+    /// immediately instead of waiting for the retry ladder.
+    var onPhoneReachable: (() -> Void)?
 
     private let store: WatchCredentialStore
     private var session: WCSession?
@@ -256,58 +259,107 @@ final class WatchSessionController: NSObject, ObservableObject {
 extension WatchSessionController: WatchRelayTransport {
     func send(_ request: WatchRelayRequest) async throws -> WatchRelayResponse {
         guard let session, session.activationState == .activated else {
-            throw NSError(
-                domain: "StrengthWatch.Relay",
-                code: 0,
-                userInfo: [
-                    NSLocalizedDescriptionKey: "WatchConnectivity is not active."
-                ]
-            )
+            throw APIError.transport("WatchConnectivity is not active.")
         }
         guard session.isReachable else {
-            throw NSError(
-                domain: "StrengthWatch.Relay",
-                code: 1,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        "Open the iPhone app to relay this set. It will retry when the phone is reachable."
-                ]
+            throw APIError.transport(
+                "Open the iPhone app to relay this set. It will retry when the phone is reachable."
             )
         }
         guard let encoded = WatchRelayCoding.encodeRequest(request) else {
-            throw NSError(
-                domain: "StrengthWatch.Relay",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "The relay request could not be encoded."]
-            )
+            throw APIError.transport("The relay request could not be encoded.")
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            session.sendMessage(
-                ["kind": "relay", "request": encoded],
-                replyHandler: { reply in
-                    guard (reply["kind"] as? String) == "relay_reply",
-                          let value = reply["response"] as? String,
-                          let response = WatchRelayCoding.decodeResponse(value),
-                          response.requestId == request.requestId else {
-                        continuation.resume(
-                            throwing: NSError(
-                                domain: "StrengthWatch.Relay",
-                                code: 3,
-                                userInfo: [
-                                    NSLocalizedDescriptionKey:
-                                        "The iPhone returned an invalid relay response."
-                                ]
-                            )
-                        )
-                        return
-                    }
-                    continuation.resume(returning: response)
-                },
-                errorHandler: { error in
-                    continuation.resume(throwing: error)
+        return try await RelayCall().run(
+            session: session,
+            request: request,
+            message: ["kind": "relay", "request": encoded]
+        )
+    }
+}
+
+/// One in-flight relay message.
+///
+/// The continuation must be resumed by whichever happens first: the phone's reply, its error
+/// handler, cancellation from the caller (the 3 s set deadline), or this watchdog. Without the
+/// watchdog a reachable-but-unresponsive iPhone left the continuation suspended, which also kept
+/// the surrounding task group — and therefore End set — blocked until WatchConnectivity gave up.
+/// A late reply after any of those paths is ignored, so the request id cannot resume twice.
+@MainActor
+private final class RelayCall {
+    private var continuation: CheckedContinuation<WatchRelayResponse, Error>?
+    private var finished = false
+    private var timeoutTask: Task<Void, Never>?
+    private static let timeoutSeconds: UInt64 = 5
+
+    func run(
+        session: WCSession,
+        request: WatchRelayRequest,
+        message: [String: Any]
+    ) async throws -> WatchRelayResponse {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !self.finished else {
+                    continuation.resume(
+                        throwing: APIError.transport("The relay was cancelled.")
+                    )
+                    return
                 }
-            )
+                self.continuation = continuation
+                timeoutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(
+                        nanoseconds: Self.timeoutSeconds * 1_000_000_000
+                    )
+                    guard !Task.isCancelled else { return }
+                    self?.finish(.failure(
+                        APIError.transport("The iPhone did not answer the relay in time.")
+                    ))
+                }
+                session.sendMessage(
+                    message,
+                    replyHandler: { [weak self] reply in
+                        Task { @MainActor in
+                            guard let self else { return }
+                            guard (reply["kind"] as? String) == "relay_reply",
+                                  let value = reply["response"] as? String,
+                                  let response = WatchRelayCoding.decodeResponse(value),
+                                  response.requestId == request.requestId else {
+                                self.finish(.failure(
+                                    APIError.transport(
+                                        "The iPhone returned an invalid relay response."
+                                    )
+                                ))
+                                return
+                            }
+                            self.finish(.success(response))
+                        }
+                    },
+                    errorHandler: { [weak self] error in
+                        Task { @MainActor in
+                            self?.finish(.failure(Self.transportError(error)))
+                        }
+                    }
+                )
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.finish(.failure(APIError.transport("The relay was cancelled.")))
+            }
         }
+    }
+
+    private func finish(_ result: Result<WatchRelayResponse, Error>) {
+        guard !finished else { return }
+        finished = true
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        let pending = continuation
+        continuation = nil
+        pending?.resume(with: result)
+    }
+
+    private static func transportError(_ error: Error) -> Error {
+        if let api = error as? APIError { return api }
+        return APIError.transport(error.localizedDescription)
     }
 }
 
@@ -377,7 +429,11 @@ extension WatchSessionController: WCSessionDelegate {
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+        let reachable = session.isReachable
         Task { @MainActor in
+            if reachable {
+                self.onPhoneReachable?()
+            }
             self.sendAcknowledgement()
         }
     }

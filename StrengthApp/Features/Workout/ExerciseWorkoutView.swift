@@ -299,12 +299,18 @@ struct ExerciseWorkoutView: View {
                                 if !set.isPendingLocal {
                                     Button("Edit") { beginEdit(set) }
                                         .font(.caption)
+                                        .accessibilityIdentifier("edit-set-\(set.setId ?? 0)")
                                 }
                                 Button("Remove set", role: .destructive) {
                                     pendingRemoval = set
                                 }
                                 .font(.caption)
+                                .accessibilityIdentifier("remove-set-\(set.setId ?? 0)")
                             }
+                            // A Form row with several buttons is a single tap target by default:
+                            // without a borderless style the first button (Edit) wins every tap,
+                            // which made "Remove set" open the edit sheet instead.
+                            .buttonStyle(.borderless)
                         }
                     }
                 }
@@ -534,8 +540,10 @@ struct ExerciseWorkoutView: View {
         showingLog = true
     }
 
-    /// `performedAt` is the first edit of the sheet: the set ended then, and the rest is
-    /// anchored there so the entry itself is rest rather than part of the set.
+    /// `performedAt` is the Done tap: the set ended then, and the rest is anchored there so the
+    /// entry itself is rest rather than part of the set. Anchoring at the first field edit was
+    /// wrong when the person adjusted load or reps before the set, which made the rest already
+    /// elapsed (and the bottom bar vanish) by the time it was saved.
     private func saveSet(performedAt anchor: Date) async {
         addError = nil
         let draft = draft.wrappedValue
@@ -721,17 +729,10 @@ private struct LogSetSheet: View {
     let velocityApplicable: Bool
     let isSaving: Bool
     let error: String?
-    /// The set ended when the first field changed; `Date` is that stamp (fallback: sheet open).
+    /// The set ends when Done is tapped, which is also when the rest should be anchored.
     let onSave: (Date) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var anchor: Date?
-    @State private var openedAt = Date()
-
-    private func markAnchorIfNeeded() {
-        guard anchor == nil else { return }
-        anchor = Date()
-    }
 
     var body: some View {
         NavigationStack {
@@ -790,18 +791,12 @@ private struct LogSetSheet: View {
                 }
             }
             .navigationTitle("Log set")
-            // First edit is the End-set moment: reaching for the phone to record the set.
-            .onChange(of: draft.loadText) { markAnchorIfNeeded() }
-            .onChange(of: draft.repsText) { markAnchorIfNeeded() }
-            .onChange(of: draft.rirText) { markAnchorIfNeeded() }
-            .onChange(of: draft.velocityText) { markAnchorIfNeeded() }
-            .onChange(of: draft.repVelocityText) { markAnchorIfNeeded() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { onSave(anchor ?? openedAt) }
+                    Button("Done") { onSave(Date()) }
                         .accessibilityIdentifier("save-set")
                         .disabled(isSaving)
                 }

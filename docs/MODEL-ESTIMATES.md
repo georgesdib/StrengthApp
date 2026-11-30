@@ -1,13 +1,13 @@
 # MODEL ESTIMATES — LABELLED, NEVER APPLIED
 
-**Status:** **Phase 0 (INT-14)** on branch `siri-intelligence`. `ADR-INT-025` is accepted
+**Status:** **Phase 0 (INT-14)**, merged to `development` 2026-11-30. `ADR-INT-025` is accepted
 2026-11-29. WP-A (server + web) is implemented 2026-11-30; WP-B (this client plan) is implemented
 2026-11-30. No physical-device run is recorded (owner decision 2026-11-30: no acceptance document for
 this phase).
 This is the client-side plan for the labelled model-estimate channel; the canonical scope, server
 contract and decision are in the portfolio
-[Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/siri-intelligence/docs/plans/TRAINING-INTELLIGENCE.md)
-§INT-14 and [ADR-INT-025](https://github.com/georgesdib/strength-app/blob/siri-intelligence/docs/decisions/TRAINING-INTELLIGENCE-ADR.md).
+[Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/TRAINING-INTELLIGENCE.md)
+§INT-14 and [ADR-INT-025](https://github.com/georgesdib/strength-app/blob/development/docs/decisions/TRAINING-INTELLIGENCE-ADR.md).
 The server/web work is WP-A; this file is WP-B. Both start together; there is no gate between
 them, only separate acceptance.
 

@@ -54,11 +54,11 @@ app presents and records that authority.
   MCP server and the native Apple adapters. Delivered 2026-11-15: read-only Siri/Shortcuts intents,
   workout automation (Shortcuts and HomeKit scenes), the Action button, watch Siri and the Shortcuts
   start/finish pair. INT-9 (the Siri AI Developer Preview adoption pass) has an implementation plan
-  drafted 2026-11-29 on branch `siri-intelligence`; adoption remains gated on iOS 27.3 and the
+  drafted 2026-11-29 in `SIRI-AI-27.3-PLAN.md`; adoption remains gated on iOS 27.3 and the
   proposed portfolio ADR-INT-024. PCC (INT-4c) was withdrawn on 2026-11-24; the app has no Private
   Cloud path.
 - [Siri AI 27.3 implementation plan](SIRI-AI-27.3-PLAN.md) — draft client build, write-intent,
-  skills, Spotlight, evaluation and device-acceptance plan for INT-9 on branch `siri-intelligence`.
+  skills, Spotlight, evaluation and device-acceptance plan for INT-9.
   The canonical scope and gates are in the portfolio Training Intelligence plan; this file owns the
   client implementation detail.
 - [Model estimates](MODEL-ESTIMATES.md) — Phase 0 (INT-14) client plan for the labelled,

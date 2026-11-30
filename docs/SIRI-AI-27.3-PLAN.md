@@ -1,11 +1,12 @@
 # SIRI AI 27.3 — IMPLEMENTATION, TEST AND DEVICE-ACCEPTANCE PLAN
 
 **Status:** draft 2026-11-29. **Not started.** Work happens on branch `siri-intelligence` in this
-repository, with the coordinated portfolio branch of the same name; nothing merges to
-`development`/`main` until the adoption gate is accepted. Gated on Xcode 27.3 and iOS 27.3 being
+repository, with the coordinated portfolio branch of the same name. The branch was merged to
+`development` on 2026-11-30 carrying only INT-14 (`MODEL-ESTIMATES.md`) and this draft; **no Siri
+preview code merges until the adoption gate is accepted.** Gated on Xcode 27.3 and iOS 27.3 being
 installed on the owner's iPhone (and watch, if 27.3 exposes Siri AI there), and on acceptance of
 portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in the
-[Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/siri-intelligence/docs/plans/TRAINING-INTELLIGENCE.md)
+[Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/TRAINING-INTELLIGENCE.md)
 §INT-9; this file owns the client build, tests and physical-device acceptance.
 
 ## 1. Decision summary
@@ -26,10 +27,11 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
 
 ## 2. Branch, preconditions and environment
 
-- All work happens on branch `siri-intelligence`; the matching portfolio branch carries the plan and
-  ADR. Merge only after the adoption gate and owner acceptance.
+- Siri work continues on branch `siri-intelligence`; the matching portfolio branch carries the plan
+  and ADR. The Siri surface merges only after the adoption gate and owner acceptance. The branch was
+  merged to `development` on 2026-11-30 with INT-14 only, because INT-14 has no 27.3 dependency.
 - No preview code is written on `development`.
-- Cross-repository links point at the matching `siri-intelligence` branches until the merge.
+- Cross-repository links point at `development`, where these documents now live.
 
 **Preconditions.**
 
@@ -278,8 +280,8 @@ Create `docs/acceptance/device/16-int-9-siri-ai.md` at acceptance and add the ro
 
 ## 14. References
 
-- [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/siri-intelligence/docs/plans/TRAINING-INTELLIGENCE.md) §INT-9
-- [ADR-INT-024](https://github.com/georgesdib/strength-app/blob/siri-intelligence/docs/decisions/TRAINING-INTELLIGENCE-ADR.md)
+- [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/TRAINING-INTELLIGENCE.md) §INT-9
+- [ADR-INT-024](https://github.com/georgesdib/strength-app/blob/development/docs/decisions/TRAINING-INTELLIGENCE-ADR.md)
 - [Server API](https://github.com/georgesdib/strength-training-app/blob/development/docs/API.md)
 - [Training Intelligence contract](https://github.com/georgesdib/strength-app/blob/main/docs/contracts/TRAINING-INTELLIGENCE-CONTRACT.md)
 - [INT-7 Siri acceptance](acceptance/device/05-int-7-siri.md)

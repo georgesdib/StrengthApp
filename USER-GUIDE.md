@@ -526,6 +526,16 @@ The app records when you tapped Start set and when you saved the set. Time spent
 backgrounded or with a timer suspended can affect the measured interval. Missing events remain
 missing rather than being estimated.
 
+**The app stops opening, or says it cannot be verified**
+
+The build's signing profile has lapsed. A personal team's profile lasts seven days from the day it
+was issued, and reinstalling the app does not renew it: the phone trusts the date inside the
+installed build, so another install of the same build carries the same date. Rebuild and reinstall
+with `scripts/install-iphone.sh`; it prints the profile's expiry before and after the build and
+rebuilds from clean when the profile is close to lapsing. If the date still does not move, the
+profile itself has to be reissued (an expired profile, a device or entitlement change, or the
+Xcode account settings) before a new install can carry a later date.
+
 ## 11. Privacy and safety
 
 - The server is local/private; the web UI has no authentication and must not be exposed publicly.

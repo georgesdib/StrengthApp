@@ -7,6 +7,11 @@
 # Every build carries a stamp (UTC time, commit, dirty flag) in its Info.plist. The app sends it
 # with the bootstrap request, so the server log names the exact build the installed app is running.
 #
+# Every build also reports the expiry of the development profiles it embeds (phone, watch and
+# widget extension each get their own) and rebuilds from clean, re-signing, when the nearest one
+# is about to lapse. A profile carries the date it was issued, not the date it was installed, so
+# reinstalling a signed bundle can never extend it.
+#
 # Usage:
 #   ./scripts/install-iphone.sh              # Release build + install
 #   ./scripts/install-iphone.sh --launch     # ... and launch it
@@ -23,6 +28,8 @@
 #   BUILD=0        skip the build; requires APP_PATH or a previous build in DERIVED_DATA
 #   DERIVED_DATA   build directory (default: .build/device inside the build root)
 #   LAUNCH=1       launch after install (same as --launch)
+#   PROFILE_RESIGN_HOURS  rebuild from clean when an embedded profile has fewer hours left than
+#                  this (default: 48; 0 disables the forced rebuild)
 set -euo pipefail
 
 if [[ -z "${DEVELOPER_DIR:-}" ]]; then
@@ -118,8 +125,96 @@ if [[ -z "${APP_PATH:-}" ]]; then
   APP_PATH="$DERIVED_DATA/Build/Products/$CONFIGURATION-iphoneos/StrengthApp.app"
 fi
 
+# --- Provisioning -----------------------------------------------------------------------------
+#
+# A profile's expiry is fixed when the bundle is signed: it lives in the embedded.mobileprovision
+# and an install only copies it, so reinstalling the same build can never extend the date. A
+# personal team gets seven days per profile, which makes "when does this build lapse?" the useful
+# question at install time, and a re-sign the only thing a script can do about it.
+
+PROFILE_RESIGN_HOURS="${PROFILE_RESIGN_HOURS:-48}"
+if ! [[ "$PROFILE_RESIGN_HOURS" =~ ^[0-9]+$ ]]; then
+  echo "error: PROFILE_RESIGN_HOURS must be a whole number of hours, not '$PROFILE_RESIGN_HOURS'" >&2
+  exit 2
+fi
+
+profile_expiry() {
+  # The ExpirationDate of an embedded profile, as epoch seconds; prints nothing if unreadable.
+  local profile="$1" raw
+  [[ -f "$profile" ]] || return 0
+  raw=$(security cms -D -i "$profile" 2>/dev/null |
+    plutil -extract ExpirationDate raw -o - - 2>/dev/null) || return 0
+  date -j -u -f "%Y-%m-%dT%H:%M:%SZ" "$raw" +%s 2>/dev/null || return 0
+}
+
+profile_remaining() {
+  # "6d 3h left" / "expired 2d ago" for an epoch.
+  local diff
+  diff=$(($1 - $(date +%s)))
+  if ((diff <= 0)); then
+    diff=$((-diff))
+    printf 'expired %dd %dh ago' "$((diff / 86400))" "$(((diff % 86400) / 3600))"
+  elif ((diff >= 86400)); then
+    printf '%dd %dh left' "$((diff / 86400))" "$(((diff % 86400) / 3600))"
+  elif ((diff >= 3600)); then
+    printf '%dh %dm left' "$((diff / 3600))" "$(((diff % 3600) / 60))"
+  else
+    printf '%dm left' "$((diff / 60))"
+  fi
+}
+
+bundle_profiles() {
+  # "epoch<TAB>path<TAB>label" for every embedded profile in a built bundle.
+  local app="$1" profile expiry label
+  [[ -d "$app" ]] || return 0
+  while IFS= read -r profile; do
+    expiry=$(profile_expiry "$profile")
+    [[ -n "$expiry" ]] || continue
+    label="${profile#"$app"/}"
+    if [[ "$label" == "embedded.mobileprovision" ]]; then
+      label="$(basename "$app")"
+    else
+      label="${label%/embedded.mobileprovision}"
+    fi
+    printf '%s\t%s\t%s\n' "$expiry" "$profile" "$label"
+  done < <(find "$app" -name embedded.mobileprovision -type f 2>/dev/null)
+}
+
+profile_report() {
+  # Render a bundle_profiles listing, one line per profile.
+  local expiry path label
+  while IFS=$'\t' read -r expiry path label; do
+    [[ -n "$expiry" ]] || continue
+    printf 'profile: %s (%s) %s\n' \
+      "$(date -r "$expiry" '+%Y-%m-%d %H:%M' 2>/dev/null || printf 'unknown')" \
+      "$(profile_remaining "$expiry")" "$label"
+  done <<<"$1"
+}
+
+# The profile on an existing build is the one a skip-the-build install would ship, so it decides
+# whether this run has to rebuild from clean. Nothing here is fatal: an unreadable profile only
+# loses the report, never the install.
+previous_profiles=""
+if [[ -d "$APP_PATH" ]]; then
+  previous_profiles="$(bundle_profiles "$APP_PATH" | sort -n)"
+fi
+earliest_expiry="$(head -n 1 <<<"$previous_profiles" | cut -f1)"
+FORCE_RESIGN=0
+if [[ -n "$earliest_expiry" ]] &&
+  ((earliest_expiry - $(date +%s) < PROFILE_RESIGN_HOURS * 3600)); then
+  FORCE_RESIGN=1
+fi
+
 if [[ "$DRY_RUN" == "1" ]]; then
   echo "app:    $APP_PATH"
+  if [[ -n "$previous_profiles" ]]; then
+    profile_report "$previous_profiles"
+  else
+    echo "profile: no existing build to read"
+  fi
+  if [[ "$FORCE_RESIGN" == "1" ]]; then
+    echo "re-sign: nearest profile is within ${PROFILE_RESIGN_HOURS}h; a real run rebuilds from clean"
+  fi
   echo "dry run: no build or install performed"
   exit 0
 fi
@@ -163,14 +258,24 @@ if [[ "$BUILD" == "1" ]]; then
   echo "stamp:  $STAMP"
   echo "watch:  $WATCH_STAMP (embedded)"
   echo "build:  $WATCH_BUILD_NUMBER"
+  if [[ -n "$previous_profiles" ]]; then
+    profile_report "$previous_profiles"
+  fi
+  BUILD_ACTIONS=(build)
+  if [[ "$FORCE_RESIGN" == "1" ]]; then
+    echo "re-sign: nearest profile is within ${PROFILE_RESIGN_HOURS}h, rebuilding from clean"
+    BUILD_ACTIONS=(clean build)
+  fi
   echo "building $CONFIGURATION for the device..."
   # -allowProvisioningUpdates lets xcodebuild reissue a development profile from the portal once
   # one lapses or is pruned; without it a plain build fails with "No profiles for ... were found"
-  # until Xcode is opened. install-watch.sh already passes the same flag.
+  # until Xcode is opened. install-watch.sh already passes the same flag. A clean build is added
+  # when the profile is nearly out, because an incremental build can skip signing altogether and
+  # ship the old embedded profile unchanged.
   xcodebuild -project "$BUILD_ROOT/StrengthApp.xcodeproj" -scheme StrengthApp \
     -configuration "$CONFIGURATION" -destination "id=$IPHONE_UDID" \
     -derivedDataPath "$DERIVED_DATA" -allowProvisioningUpdates \
-    "${BUILD_SETTINGS[@]}" build
+    "${BUILD_SETTINGS[@]}" "${BUILD_ACTIONS[@]}"
 
   if [[ -z "$CLEAN_WORKTREE" ]]; then
     STATE_AFTER="$(tree_state)"
@@ -222,6 +327,35 @@ echo "app:    $APP_PATH${version:+ ($version)}"
 echo "build:  ${built_stamp:-unknown}"
 echo "watch:  ${watch_stamp_built:-unknown} (embedded)"
 
+# The profiles this install actually carries, not the ones the previous build had.
+profiles_after=""
+if [[ -d "$APP_PATH" ]]; then
+  profiles_after="$(bundle_profiles "$APP_PATH" | sort -n)"
+fi
+earliest_after="$(head -n 1 <<<"$profiles_after" | cut -f1)"
+if [[ -n "$profiles_after" ]]; then
+  profile_report "$profiles_after"
+elif [[ "$BUILD" == "1" ]]; then
+  echo "profile: unreadable (no embedded.mobileprovision in the built bundle)"
+fi
+
+if [[ "$BUILD" == "1" && -n "$earliest_after" ]] &&
+  ((earliest_after - $(date +%s) < PROFILE_RESIGN_HOURS * 3600)); then
+  if [[ -n "$earliest_expiry" && "$earliest_after" == "$earliest_expiry" ]]; then
+    echo "warning: the rebuild kept the profile it already had, so the installed expiry has not" >&2
+    echo "         moved. Signing again only reuses a profile that is still valid; a renewed one" >&2
+    echo "         comes from the developer portal (a lapsed profile, a device or entitlement" >&2
+    echo "         change, the Xcode account settings) and is picked up by the next build." >&2
+  else
+    echo "warning: the nearest profile still has under ${PROFILE_RESIGN_HOURS}h left." >&2
+  fi
+fi
+if [[ "$BUILD" != "1" && -n "$earliest_after" ]] &&
+  ((earliest_after - $(date +%s) < PROFILE_RESIGN_HOURS * 3600)); then
+  echo "note:   build skipped, so the profile was not re-signed and its date is unchanged;" >&2
+  echo "        re-run without BUILD=0 to rebuild and re-sign." >&2
+fi
+
 echo "installing..."
 xcrun devicectl device install app --device "$IPHONE_UDID" "$APP_PATH"
 
@@ -248,7 +382,11 @@ if [[ -n "$CLEAN_WORKTREE" && "$KEEP_WORKTREE" != "1" ]]; then
   git -C "$REPO_ROOT" worktree remove --force "$CLEAN_WORKTREE" >/dev/null 2>&1 || true
 fi
 
-echo "done: StrengthApp ${built_stamp:-unknown} is installed on the iPhone"
+done_profile=""
+if [[ -n "$earliest_after" ]]; then
+  done_profile=", profile $(date -r "$earliest_after" '+%Y-%m-%d' 2>/dev/null || printf 'unknown') ($(profile_remaining "$earliest_after"))"
+fi
+echo "done: StrengthApp ${built_stamp:-unknown} is installed on the iPhone${done_profile}"
 
 # Observed on 2026-11-28, reproduced with the watch app fully uninstalled first: after a
 # CoreDevice install the iPhone's Watch app can spin and drop back to "Install" for the embedded

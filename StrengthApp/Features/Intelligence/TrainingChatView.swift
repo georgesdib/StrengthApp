@@ -123,6 +123,7 @@ struct TrainingChatView: View {
                     message.role == .user ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.12),
                     in: RoundedRectangle(cornerRadius: 12)
                 )
+            ModelEstimateBlock(message.estimates)
             if !message.suggestions.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(

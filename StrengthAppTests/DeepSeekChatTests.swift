@@ -191,6 +191,28 @@ final class DeepSeekChatTests: XCTestCase {
         XCTAssertEqual(reply.text, "Two sessions this week.")
         XCTAssertEqual(reply.suggestions, ["Try 105 kg next week."])
         XCTAssertTrue(reply.unverifiedNumbers.isEmpty)
+        XCTAssertTrue(reply.estimates.isEmpty)
+    }
+
+    func testAStructuredEstimateGroundsItsOwnNumber() async throws {
+        let content = """
+        {"answer":"Your e1RM is trending to about 142.5 kg.","suggestions":[],
+         "estimates":[{"field":"e1rm_kg","label":"Estimated e1RM","value":142.5,"unit":"kg",
+                       "basis":"Three sessions."}]}
+        """
+        let api = StubDeepSeekAPI(responses: [
+            DeepSeekChatResult(content: content, toolCalls: []),
+        ])
+        let generator = DeepSeekChatGenerator(
+            api: api, keyPresent: true, facts: StubFacts(envelope: try envelope())
+        )
+        let reply = try await generator.reply(to: "Where is my squat going?", history: [])
+        XCTAssertEqual(reply.estimates.count, 1)
+        XCTAssertEqual(reply.estimates.first?.field, "e1rm_kg")
+        XCTAssertEqual(reply.estimates.first?.model, "DeepSeek")
+        XCTAssertEqual(reply.estimates.first?.valueText, "142.5 kg")
+        XCTAssertTrue(reply.unverifiedNumbers.isEmpty)
+        XCTAssertEqual(api.calls.count, 1)
     }
 
     func testPlanFactsAllFailIsFailure() async {

@@ -2,18 +2,21 @@ import Foundation
 
 /// Grounding for any chat provider. Returns digits that are not in the returned facts.
 public enum ChatGrounding {
+    /// Numbers in the answer that are neither in the facts nor in the answer's labelled estimates.
     public static func unverified(
         text: String,
         question: String,
         history: [ChatMessage],
-        envelopes: [IntelligenceEnvelope]
+        envelopes: [IntelligenceEnvelope],
+        estimates: [ModelEstimate] = []
     ) -> [String] {
         let questionTime = ChatPrompt.timeNumbers(question: question, history: history)
-        let allowed = ChatPrompt.allowedNumbers(
+        var allowed = ChatPrompt.allowedNumbers(
             data: NarrativeContext.allowedNumbers(in: envelopes),
             questionTime: questionTime,
             answer: text
         )
+        allowed.formUnion(ModelEstimate.groundingNumbers(estimates))
         return NarrativeValidator.numbers(in: text).filter {
             !NarrativeValidator.isGrounded($0, allowedNumbers: allowed)
         }
@@ -282,6 +285,9 @@ public final class DeepSeekChatGenerator: TrainingChatGenerating {
                 }
                 let parsed = Self.parse(raw)
                 let text = parsed.answer
+                let estimates = ModelEstimate.normalize(
+                    parsed.estimates, model: ModelEstimate.deepSeekName
+                )
                 let suggestions = Array(parsed.suggestions.prefix(3)).map {
                     String($0.prefix(240))
                 }
@@ -297,7 +303,11 @@ public final class DeepSeekChatGenerator: TrainingChatGenerating {
                     throw ChatError.failed("Your training data is temporarily unavailable. Try again.")
                 }
                 let unverified = ChatGrounding.unverified(
-                    text: text, question: question, history: history, envelopes: envelopes
+                    text: text,
+                    question: question,
+                    history: history,
+                    envelopes: envelopes,
+                    estimates: estimates
                 )
                 if unverified.isEmpty {
                     return ChatReply(
@@ -306,7 +316,8 @@ public final class DeepSeekChatGenerator: TrainingChatGenerating {
                         suggestions: suggestions,
                         rawOutputs: facts.recordedOutputs,
                         planCard: facts.recordedEnvelopes
-                            .compactMap { PlanProjection.prescriptionCard($0) }.last
+                            .compactMap { PlanProjection.prescriptionCard($0) }.last,
+                        estimates: estimates
                     )
                 }
                 if attempt == 0 {
@@ -328,7 +339,8 @@ public final class DeepSeekChatGenerator: TrainingChatGenerating {
                     unverifiedNumbers: unverified,
                     rawOutputs: facts.recordedOutputs,
                     planCard: facts.recordedEnvelopes
-                        .compactMap { PlanProjection.prescriptionCard($0) }.last
+                        .compactMap { PlanProjection.prescriptionCard($0) }.last,
+                    estimates: estimates
                 )
             }
             if toolRounds >= 4 {
@@ -341,20 +353,23 @@ public final class DeepSeekChatGenerator: TrainingChatGenerating {
     private struct AnswerPayload: Decodable {
         let answer: String
         let suggestions: [String]?
+        let estimates: [ModelEstimateDraft]?
     }
 
-    private static func parse(_ raw: String) -> (answer: String, suggestions: [String]) {
+    private static func parse(
+        _ raw: String
+    ) -> (answer: String, suggestions: [String], estimates: [ModelEstimateDraft]) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let start = text.firstIndex(of: "{"), let end = text.lastIndex(of: "}") else {
-            return (raw, [])
+            return (raw, [], [])
         }
         let json = String(text[start...end])
         guard let data = json.data(using: .utf8),
               let payload = try? JSONDecoder().decode(AnswerPayload.self, from: data),
               !payload.answer.isEmpty else {
-            return (raw, [])
+            return (raw, [], [])
         }
-        return (payload.answer, payload.suggestions ?? [])
+        return (payload.answer, payload.suggestions ?? [], payload.estimates ?? [])
     }
 
     private var instructions: String {
@@ -362,8 +377,11 @@ public final class DeepSeekChatGenerator: TrainingChatGenerating {
         + "before making a data claim. Never invent a number in the answer. You may suggest changes "
         + "and discuss medical considerations, but put them in the suggestions list, never in the "
         + "answer: they are proposals, not facts, and they are never applied. If the tools cannot "
-        + "answer, say so plainly. Return a JSON object with keys answer (string) and suggestions "
-        + "(array of strings, empty when none). Resolve today and yesterday relative to the Today line before calling "
+        + "answer, say so plainly. Return a JSON object with keys answer (string), suggestions "
+        + "(array of strings, empty when none) and estimates (array, empty when you computed no "
+        + "number). An estimate is {field, label, value, unit, basis}: field is e1rm_kg, "
+        + "readiness.score or load_kg when it applies, and the number you worked out goes there, "
+        + "never into the answer as recorded fact. Resolve today and yesterday relative to the Today line before calling "
         + "a plan tool. When asked for a prescription, list every item, not just the first. Keep the "
         + "answer under 150 words."
     }

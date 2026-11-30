@@ -23,6 +23,7 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
     public let unverifiedNumbers: [String]
     public let rawOutputs: [ChatToolOutput]
     public let planCard: PrescriptionCard?
+    public let estimates: [ModelEstimate]
 
     public init(
         id: UUID = UUID(),
@@ -32,7 +33,8 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
         suggestions: [String] = [],
         unverifiedNumbers: [String] = [],
         rawOutputs: [ChatToolOutput] = [],
-        planCard: PrescriptionCard? = nil
+        planCard: PrescriptionCard? = nil,
+        estimates: [ModelEstimate] = []
     ) {
         self.id = id
         self.role = role
@@ -42,6 +44,7 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
         self.unverifiedNumbers = unverifiedNumbers
         self.rawOutputs = rawOutputs
         self.planCard = planCard
+        self.estimates = estimates
     }
 }
 
@@ -52,13 +55,16 @@ public struct ChatReply: Sendable {
     public let unverifiedNumbers: [String]
     public let rawOutputs: [ChatToolOutput]
     public let planCard: PrescriptionCard?
+    /// Labelled model estimates for this answer; display-only and never applied.
+    public let estimates: [ModelEstimate]
     public init(
         text: String,
         sources: [String],
         suggestions: [String] = [],
         unverifiedNumbers: [String] = [],
         rawOutputs: [ChatToolOutput] = [],
-        planCard: PrescriptionCard? = nil
+        planCard: PrescriptionCard? = nil,
+        estimates: [ModelEstimate] = []
     ) {
         self.text = text
         self.sources = sources
@@ -66,6 +72,7 @@ public struct ChatReply: Sendable {
         self.unverifiedNumbers = unverifiedNumbers
         self.rawOutputs = rawOutputs
         self.planCard = planCard
+        self.estimates = estimates
     }
 }
 
@@ -102,9 +109,16 @@ public struct ChatAnswer {
     public var answer: String
     @Guide(description: "Optional suggestions for changes. Empty when none are requested. These are proposals, not facts.")
     public var suggestions: [String]
-    public init(answer: String = "", suggestions: [String] = []) {
+    @Guide(description: "Numbers you computed rather than read from a tool result. Empty when you computed none; a computed number is not a fact.")
+    public var estimates: [GeneratedEstimate]
+    public init(
+        answer: String = "",
+        suggestions: [String] = [],
+        estimates: [GeneratedEstimate] = []
+    ) {
         self.answer = answer
         self.suggestions = suggestions
+        self.estimates = estimates
     }
 }
 #endif
@@ -453,12 +467,17 @@ public final class FoundationChatGenerator: TrainingChatGenerating {
                     throw ChatError.failed("Your training data is temporarily unavailable. Try again.")
                 }
                 guard text.count <= 2_500 else { throw ChatError.tooLong }
+                let estimates = content.estimates.compactMap {
+                    $0.asEstimate(model: ModelEstimate.onDeviceName)
+                }
                 let questionTime = ChatPrompt.timeNumbers(question: question, history: history)
-                let allowed = ChatPrompt.allowedNumbers(
+                var allowed = ChatPrompt.allowedNumbers(
                     data: NarrativeContext.allowedNumbers(in: envelopes),
                     questionTime: questionTime,
                     answer: text
                 )
+                // A number the model labelled as its own estimate may be quoted in the answer.
+                allowed.formUnion(ModelEstimate.groundingNumbers(estimates))
                 let ungrounded = NarrativeValidator.numbers(in: text).filter {
                     !NarrativeValidator.isGrounded($0, allowedNumbers: allowed)
                 }
@@ -469,7 +488,8 @@ public final class FoundationChatGenerator: TrainingChatGenerating {
                     unverifiedNumbers: ungrounded,
                     rawOutputs: facts.recordedOutputs,
                     planCard: facts.recordedEnvelopes
-                        .compactMap { PlanProjection.prescriptionCard($0) }.last
+                        .compactMap { PlanProjection.prescriptionCard($0) }.last,
+                    estimates: estimates
                 )
                 return ungrounded.isEmpty ? .grounded(reply) : .soft(reply)
             } catch let error as ChatError {
@@ -502,7 +522,10 @@ public final class FoundationChatGenerator: TrainingChatGenerating {
         + "tool error. Resolve today and "
         + "yesterday relative to the Today line before calling a plan tool, never relative to the "
         + "latest data. When asked for a prescription, list every item, not just the first; the answer "
-        + "may exceed 150 words in that case. Keep other answers under 150 words."
+        + "may exceed 150 words in that case. Keep other answers under 150 words. When you state a "
+        + "number you worked out rather than read from a tool result, say it is your estimate and also "
+        + "return it in estimates with field, label, value, unit and basis; never present it as "
+        + "recorded fact."
     }
 
     private func isContextOverflow(_ error: Error) -> Bool {

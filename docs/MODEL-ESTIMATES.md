@@ -1,8 +1,9 @@
 # MODEL ESTIMATES — LABELLED, NEVER APPLIED
 
-**Status:** draft 2026-11-29. **Phase 0 (INT-14)** on branch `siri-intelligence`. `ADR-INT-025` is
-accepted 2026-11-29. WP-A (server + web) is implemented 2026-11-30; WP-B (this client plan) is not
-started.
+**Status:** **Phase 0 (INT-14)** on branch `siri-intelligence`. `ADR-INT-025` is accepted
+2026-11-29. WP-A (server + web) is implemented 2026-11-30; WP-B (this client plan) is implemented
+2026-11-30. No physical-device run is recorded (owner decision 2026-11-30: no acceptance document for
+this phase).
 This is the client-side plan for the labelled model-estimate channel; the canonical scope, server
 contract and decision are in the portfolio
 [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/siri-intelligence/docs/plans/TRAINING-INTELLIGENCE.md)
@@ -69,6 +70,29 @@ authoritative answer only. The Siri dialog/snippet shows the label; the spoken s
 best-effort. The settled v1 fields are `e1rm_kg` (exercise, optional date), `readiness.score`
 (optional date) and `load_kg` (exercise, today only); every other request opens the app. See
 [SIRI-AI-27.3-PLAN.md](SIRI-AI-27.3-PLAN.md) §7.1.
+
+### 3.2 WP-B implementation (2026-11-30)
+
+- `ModelEstimate`, `ModelEstimateRules`, `ModelEstimateDraft` and `ModelEstimateBlock` live in
+  `StrengthCore/Intelligence/ModelEstimate*.swift`. The bounds, the three-field allowlist and the
+  label/unit fallbacks mirror `strength_coach/intelligence/estimates.py`; server-shape fixtures in
+  `ModelEstimateTests` pin the decode.
+- **No server estimates reach iOS.** `/api/intelligence/chat` and `/narrate` are web-scoped routes;
+  the client generates its own answers, so it runs the same envelope and rules locally rather than
+  decoding a server response. This is the accepted duplication: one small rule set in Python and in
+  Swift, with the allowlist and caps mirrored and the decode pinned.
+- Chat: `ChatAnswer.estimates` (on-device) and the DeepSeek JSON envelope both map into
+  `ChatReply.estimates`; an estimate's value grounds its own number in the prose and nothing else.
+- Narrative: `GeneratedNarrative.estimates`; the panel renders the block and reports any number that
+  is in neither the facts nor the estimates.
+- Today: `GeneratedTodaySummary.estimates` (on-device) and a DeepSeek JSON envelope
+  `{overview, encouragement, estimates}`. The two-line prose answer is still accepted and then
+  carries no estimates.
+- `NarrativeValidator` is length-only. `ungrounded(in:context:)` replaces the thrown
+  `notGrounded`: the explanation renders and the panel names the numbers it could not check, which
+  is the owner's 2026-11-30 decision (no hard rejection on the device either).
+- One switch, `intelligence.estimates.enabled`, default on: **Settings → Model estimates**. The
+  block hides itself when the switch is off or there is nothing to show.
 
 ## 4. Display rules
 

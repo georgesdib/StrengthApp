@@ -361,6 +361,7 @@ still comes from the server's recorded sets.
 - **HealthKit** — opt-in readiness import.
 - **Daily reminder** — one nudge a day at a time you choose.
 - **Today summary** — the two-part prose block at the top of Today.
+- **Model estimates** — labelled model numbers beside the plan's values, on by default.
 - **Forget this device** — removes the local token; the server-side device record is managed
   separately with the server CLI.
 
@@ -385,6 +386,18 @@ no consent. VO₂max is shown with its value, units, date, source and a **curren
 **absent** state; a missing reading is not evidence of poor fitness. A week above 300
 moderate-equivalent minutes is described as **above** the reference band, never as excessive. The
 chat uses the same health consent: with it off, the model cannot receive or call the longevity tool.
+
+### Model estimates
+
+Chat, the explanations and the Today summary can show a labelled **Model estimates — not used for
+your plan** block. It appears only when the model worked out a number of its own, such as a projected
+e1RM, a readiness score or a load. Each row names the number, the model and the time; where the plan
+already has a value, that value is shown first with the estimate beside it.
+
+An estimate is never applied: it cannot change a load, a prescription, a readiness score or a plan
+selection, and it is not saved as a training result. A number the model could not line up with the
+facts is named under the explanation rather than presented as fact. Turn the block off under
+**Settings → Model estimates**; the authoritative answer is unchanged.
 
 ### Daily reminder
 

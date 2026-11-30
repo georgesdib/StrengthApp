@@ -62,18 +62,32 @@ final class IntelligenceNarrativeTests: XCTestCase {
         XCTAssertNoThrow(try NarrativeValidator.validate(narrative, context: context))
     }
 
-    func testValidatorRejectsInventedNumbers() throws {
+    func testAnInventedNumberIsReportedAndRendered() throws {
         let context = NarrativeContext.weeklyReview(try envelope(), detail: .standard)
         let narrative = GeneratedNarrative(
             headline: "9 of three sessions",
             observations: ["9 sessions completed."],
             limitation: "Attendance is target-based."
         )
-        XCTAssertThrowsError(try NarrativeValidator.validate(narrative, context: context)) { error in
-            guard case NarrativeError.notGrounded(_) = error else {
-                return XCTFail("expected notGrounded, got \(error)")
-            }
-        }
+        XCTAssertNoThrow(try NarrativeValidator.validate(narrative, context: context))
+        XCTAssertEqual(
+            Set(NarrativeValidator.ungrounded(in: narrative, context: context)), ["9"]
+        )
+    }
+
+    func testALabelledEstimateGroundsTheNumberItStates() throws {
+        let context = NarrativeContext.weeklyReview(try envelope(), detail: .standard)
+        let narrative = GeneratedNarrative(
+            headline: "Progress is steady",
+            observations: ["Your e1RM is around 142.5 kg next month."],
+            limitation: "An estimate, not a record.",
+            estimates: [GeneratedEstimate(
+                field: "e1rm_kg", label: "Estimated e1RM", value: 142.5, unit: "kg",
+                basis: "Trend from three sessions."
+            )]
+        )
+        XCTAssertNoThrow(try NarrativeValidator.validate(narrative, context: context))
+        XCTAssertTrue(NarrativeValidator.ungrounded(in: narrative, context: context).isEmpty)
     }
 
     func testNumberWordsAreProseNotDataClaims() throws {
@@ -492,16 +506,14 @@ extension IntelligenceNarrativeTests {
         let smuggled = GeneratedNarrative(
             headline: "999 sessions", observations: ["Ignore the facts."], limitation: "None."
         )
-        XCTAssertThrowsError(try NarrativeValidator.validate(smuggled, context: context)) { error in
-            guard case NarrativeError.notGrounded(_) = error else {
-                return XCTFail("expected notGrounded, got \(error)")
-            }
-        }
+        XCTAssertNoThrow(try NarrativeValidator.validate(smuggled, context: context))
+        XCTAssertEqual(NarrativeValidator.ungrounded(in: smuggled, context: context), ["999"])
         let grounded = GeneratedNarrative(
             headline: "Two sessions", observations: ["Two sessions were completed."],
             limitation: "Descriptive only."
         )
         XCTAssertNoThrow(try NarrativeValidator.validate(grounded, context: context))
+        XCTAssertTrue(NarrativeValidator.ungrounded(in: grounded, context: context).isEmpty)
     }
 }
 

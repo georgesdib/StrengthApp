@@ -78,10 +78,19 @@ public struct GeneratedNarrative {
     @Guide(description: "One limitation of this explanation, in the athlete's language.")
     public var limitation: String
 
-    public init(headline: String, observations: [String], limitation: String) {
+    @Guide(description: "Numbers you computed rather than read from the facts. Empty when you computed none; a computed number is not a fact.")
+    public var estimates: [GeneratedEstimate]
+
+    public init(
+        headline: String,
+        observations: [String],
+        limitation: String,
+        estimates: [GeneratedEstimate] = []
+    ) {
         self.headline = headline
         self.observations = observations
         self.limitation = limitation
+        self.estimates = estimates
     }
 }
 #else
@@ -89,11 +98,18 @@ public struct GeneratedNarrative: Sendable {
     public var headline: String
     public var observations: [String]
     public var limitation: String
+    public var estimates: [GeneratedEstimate]
 
-    public init(headline: String, observations: [String], limitation: String) {
+    public init(
+        headline: String,
+        observations: [String],
+        limitation: String,
+        estimates: [GeneratedEstimate] = []
+    ) {
         self.headline = headline
         self.observations = observations
         self.limitation = limitation
+        self.estimates = estimates
     }
 }
 #endif
@@ -141,6 +157,9 @@ public enum NarrativeError: LocalizedError {
 }
 
 public enum NarrativeValidator {
+    /// Length only. A model-computed number may appear in the prose once it is labelled in
+    /// `estimates` (`ADR-INT-025`), so an ungrounded number is reported rather than thrown: the
+    /// panel shows the explanation and says which numbers it could not check.
     public static func validate(
         _ narrative: GeneratedNarrative, context: NarrativeContext
     ) throws {
@@ -152,8 +171,18 @@ public enum NarrativeValidator {
               }) else {
             throw NarrativeError.tooLong
         }
-        if let ungrounded = numbers(in: narrative).first(where: { !grounded($0, context: context) }) {
-            throw NarrativeError.notGrounded(ungrounded)
+    }
+
+    /// Numbers the prose states that are in neither the facts nor the labelled estimates.
+    public static func ungrounded(
+        in narrative: GeneratedNarrative, context: NarrativeContext
+    ) -> [String] {
+        var allowed = context.allowedNumbers
+        for estimate in narrative.estimates {
+            allowed.formUnion(NarrativeContext.magnitudeNumbers(estimate.value))
+        }
+        return numbers(in: narrative).filter {
+            !isGrounded($0, allowedNumbers: allowed)
         }
     }
 
@@ -179,10 +208,6 @@ public enum NarrativeValidator {
     private static func numbers(in narrative: GeneratedNarrative) -> [String] {
         numbers(in: ([narrative.headline, narrative.limitation] + narrative.observations)
             .joined(separator: " "))
-    }
-
-    private static func grounded(_ number: String, context: NarrativeContext) -> Bool {
-        isGrounded(number, allowedNumbers: context.allowedNumbers)
     }
 
     private static func variants(of number: String) -> [String] {
@@ -228,8 +253,11 @@ public extension NarrativeContext {
         }
     }
 
-    static func allowedNumbers(in envelope: IntelligenceEnvelope) -> Set<String> {
+    /// The number strings one value contributes to the grounded set. Shared with the labelled
+    /// estimates so a quoted estimate grounds exactly like a fact.
+    static func magnitudeNumbers(_ value: Double) -> Set<String> {
         var numbers: Set<String> = []
+        guard value.isFinite else { return numbers }
         let grouping = NumberFormatter()
         grouping.locale = Locale(identifier: "en_US_POSIX")
         grouping.numberStyle = .decimal
@@ -241,25 +269,31 @@ public extension NarrativeContext {
             if trimmed.hasSuffix(".") { trimmed.removeLast() }
             return trimmed
         }
+        if value == value.rounded(), abs(value) < 9e15 {
+            numbers.insert(String(Int(value)))
+            if let grouped = grouping.string(from: NSNumber(value: value)) {
+                numbers.insert(grouped)
+            }
+        }
+        for format in ["%.1f", "%.2f", "%.3f"] {
+            let text = String(format: format, value)
+            numbers.insert(text)
+            numbers.insert(trimZeros(text))
+        }
+        // A ratio may be repeated as a percentage.
+        if value > 0, value <= 1 {
+            let percent = value * 100
+            numbers.insert(String(Int(percent.rounded())))
+            numbers.insert(String(format: "%.1f", percent))
+            numbers.insert(trimZeros(String(format: "%.1f", percent)))
+        }
+        return numbers
+    }
+
+    static func allowedNumbers(in envelope: IntelligenceEnvelope) -> Set<String> {
+        var numbers: Set<String> = []
         func addMagnitude(_ value: Double) {
-            if value == value.rounded() {
-                numbers.insert(String(Int(value)))
-                if let grouped = grouping.string(from: NSNumber(value: value)) {
-                    numbers.insert(grouped)
-                }
-            }
-            for format in ["%.1f", "%.2f", "%.3f"] {
-                let text = String(format: format, value)
-                numbers.insert(text)
-                numbers.insert(trimZeros(text))
-            }
-            // A ratio may be repeated as a percentage.
-            if value > 0, value <= 1 {
-                let percent = value * 100
-                numbers.insert(String(Int(percent.rounded())))
-                numbers.insert(String(format: "%.1f", percent))
-                numbers.insert(trimZeros(String(format: "%.1f", percent)))
-            }
+            numbers.formUnion(magnitudeNumbers(value))
         }
         func add(_ value: Double) {
             addMagnitude(value)

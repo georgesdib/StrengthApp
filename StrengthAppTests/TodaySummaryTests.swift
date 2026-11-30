@@ -166,6 +166,24 @@ final class TodaySummaryFactsTests: XCTestCase {
         XCTAssertEqual(summary.model, .deepSeek)
         XCTAssertEqual(summary.overview, "Three weeks into the block.")
         XCTAssertEqual(summary.encouragement, "One session today and the week is yours.")
+        XCTAssertTrue(summary.estimates.isEmpty)
+    }
+
+    func testDeepSeekParsesTheJSONEnvelopeWithEstimates() async throws {
+        let content = """
+        {"overview":"Three weeks into the block.","encouragement":"Go again today.",
+         "estimates":[{"field":"readiness.score","label":"Estimated readiness","value":72,
+                       "unit":"","basis":"Trend."}]}
+        """
+        let generator = DeepSeekTodaySummaryGenerator(
+            api: FakeDeepSeek(content: content), keyPresent: true
+        )
+        let summary = try await generator.generate(facts: facts)
+        XCTAssertEqual(summary.overview, "Three weeks into the block.")
+        XCTAssertEqual(summary.estimates.count, 1)
+        XCTAssertEqual(summary.estimates.first?.field, "readiness.score")
+        XCTAssertNil(summary.estimates.first?.unit)
+        XCTAssertEqual(summary.estimates.first?.valueText, "72")
     }
 
     func testDeepSeekWithoutAKeyIsUnavailable() {

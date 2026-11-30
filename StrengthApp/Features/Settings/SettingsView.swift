@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var isTestingDeepSeek = false
     @AppStorage(WorkoutAutomation.startShortcutKey) private var startShortcutName = ""
     @AppStorage(WorkoutAutomation.endShortcutKey) private var endShortcutName = ""
+    @AppStorage(ModelEstimate.toggleKey) private var showModelEstimates = true
     @State private var scenes: [SceneSelection] = []
     @State private var startSceneID = WorkoutAutomation.shared.startScene?.sceneID ?? ""
     @State private var endSceneID = WorkoutAutomation.shared.endScene?.sceneID ?? ""
@@ -338,6 +339,15 @@ struct SettingsView: View {
                     }
                     Text("Uses Apple Intelligence on this iPhone. The facts stay on the device, "
                          + "nothing is sent to a server, and explanations are not saved.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Model estimates") {
+                    Toggle("Show model estimates", isOn: $showModelEstimates)
+                        .accessibilityIdentifier("model-estimates-toggle")
+                    Text("The model may state its own number beside the plan's value. It is "
+                         + "labelled, never applied, and turning this off hides the block.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

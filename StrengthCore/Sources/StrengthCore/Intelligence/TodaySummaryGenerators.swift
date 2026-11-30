@@ -14,9 +14,17 @@ public struct GeneratedTodaySummary {
     @Guide(description: "One or two warm sentences encouraging the next session, with no new claims about results.")
     public var encouragement: String
 
-    public init(overview: String, encouragement: String) {
+    @Guide(description: "Numbers you worked out rather than read from the facts. Empty when you computed none.")
+    public var estimates: [GeneratedEstimate]
+
+    public init(
+        overview: String,
+        encouragement: String,
+        estimates: [GeneratedEstimate] = []
+    ) {
         self.overview = overview
         self.encouragement = encouragement
+        self.estimates = estimates
     }
 }
 
@@ -58,7 +66,10 @@ public struct FoundationTodaySummaryGenerator: TodaySummaryGenerating {
         let summary = TodaySummary(
             overview: content.overview.trimmingCharacters(in: .whitespacesAndNewlines),
             encouragement: content.encouragement.trimmingCharacters(in: .whitespacesAndNewlines),
-            model: .onDevice
+            model: .onDevice,
+            estimates: content.estimates.compactMap {
+                $0.asEstimate(model: ModelEstimate.onDeviceName)
+            }
         )
         try TodaySummaryValidator.validate(summary)
         return summary
@@ -103,8 +114,8 @@ public struct DeepSeekTodaySummaryGenerator: TodaySummaryGenerating {
             DeepSeekMessage(
                 role: "system",
                 content: TodaySummaryPrompt.instructions
-                    + " Answer with exactly two lines: one starting with OVERVIEW: and one"
-                    + " starting with ENCOURAGEMENT:."
+                    + " Return a JSON object with keys overview (string), encouragement (string)"
+                    + " and estimates (array, empty when you computed no number)."
             ),
             DeepSeekMessage(
                 role: "user",
@@ -118,7 +129,37 @@ public struct DeepSeekTodaySummaryGenerator: TodaySummaryGenerating {
         return summary
     }
 
+    private struct SummaryPayload: Decodable {
+        let overview: String
+        let encouragement: String
+        let estimates: [ModelEstimateDraft]?
+    }
+
+    private static func jsonPayload(_ text: String) -> SummaryPayload? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let start = trimmed.firstIndex(of: "{"),
+              let end = trimmed.lastIndex(of: "}"), start < end,
+              let data = String(trimmed[start...end]).data(using: .utf8),
+              let payload = try? JSONDecoder().decode(SummaryPayload.self, from: data),
+              !payload.overview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !payload.encouragement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return payload
+    }
+
     static func parse(_ text: String) throws -> TodaySummary {
+        if let payload = jsonPayload(text) {
+            return TodaySummary(
+                overview: payload.overview.trimmingCharacters(in: .whitespacesAndNewlines),
+                encouragement: payload.encouragement
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                model: .deepSeek,
+                estimates: ModelEstimate.normalize(
+                    payload.estimates ?? [], model: ModelEstimate.deepSeekName
+                )
+            )
+        }
+        // A provider that answers in prose still renders; the estimate block is then absent.
         var overview: String?
         var encouragement: String?
         for raw in text.split(separator: "\n", omittingEmptySubsequences: true) {

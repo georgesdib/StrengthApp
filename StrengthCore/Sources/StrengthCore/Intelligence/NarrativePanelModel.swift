@@ -24,6 +24,10 @@ public final class NarrativePanelModel: ObservableObject {
     private let generator: any NarrativeGenerating
     public var generatorAvailability: NarrativeAvailability { generator.availability() }
     @Published public private(set) var phase: Phase = .idle
+    /// Labelled model estimates for this explanation; display-only.
+    public private(set) var estimates: [ModelEstimate] = []
+    /// Prose numbers that are in neither the facts nor the estimates.
+    public private(set) var unverifiedNumbers: [String] = []
 
     public init(context: NarrativeContext, generator: any NarrativeGenerating) {
         self.context = context
@@ -32,8 +36,15 @@ public final class NarrativePanelModel: ObservableObject {
 
     public func generate() async {
         phase = .loading
+        estimates = []
+        unverifiedNumbers = []
         do {
-            phase = .result(try await generator.generate(context))
+            let narrative = try await generator.generate(context)
+            estimates = narrative.estimates.compactMap {
+                $0.asEstimate(model: ModelEstimate.onDeviceName)
+            }
+            unverifiedNumbers = NarrativeValidator.ungrounded(in: narrative, context: context)
+            phase = .result(narrative)
         } catch {
             phase = .message(
                 (error as? LocalizedError)?.errorDescription

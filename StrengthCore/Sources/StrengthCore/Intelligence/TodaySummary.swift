@@ -11,8 +11,8 @@ public struct TodaySummary: Sendable, Equatable {
 
         public var label: String {
             switch self {
-            case .onDevice: return "On this iPhone"
-            case .deepSeek: return "DeepSeek"
+            case .onDevice: return ModelEstimate.onDeviceName
+            case .deepSeek: return ModelEstimate.deepSeekName
             }
         }
     }
@@ -23,11 +23,19 @@ public struct TodaySummary: Sendable, Equatable {
     public let overview: String
     public let encouragement: String
     public let model: Model
+    /// Labelled model estimates for this card; display-only and never applied.
+    public let estimates: [ModelEstimate]
 
-    public init(overview: String, encouragement: String, model: Model) {
+    public init(
+        overview: String,
+        encouragement: String,
+        model: Model,
+        estimates: [ModelEstimate] = []
+    ) {
         self.overview = overview
         self.encouragement = encouragement
         self.model = model
+        self.estimates = estimates
     }
 }
 
@@ -121,6 +129,8 @@ public enum TodaySummaryPrompt {
         + "Passage two is motivational: warm, direct encouragement for the next session. "
         + "Never invent a training result, never prescribe a load, never give medical advice, "
         + "never promise a result, and never mention being an AI or a model. "
+        + "If you work out a number that is not in the facts, label it as your estimate and return "
+        + "it in estimates; never present it as recorded fact. "
         + "No headings inside the passages, no exclamation marks, no slogans and no emoji."
 
     public static func message(for facts: TodaySummaryFacts, tokenLimit: Int = 1_200) -> String {

@@ -38,6 +38,16 @@ public struct NarrativePanel: View {
                     Label(narrative.limitation, systemImage: "info.circle")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if !model.unverifiedNumbers.isEmpty {
+                        Label(
+                            "Not checked against the facts: "
+                                + model.unverifiedNumbers.joined(separator: ", "),
+                            systemImage: "exclamationmark.triangle"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    }
+                    ModelEstimateBlock(model.estimates)
                     Button("Regenerate") { Task { await model.generate() } }
                         .font(.footnote)
                         .accessibilityIdentifier("regenerate-explanation")

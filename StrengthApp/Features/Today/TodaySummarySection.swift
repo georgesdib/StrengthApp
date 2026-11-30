@@ -74,6 +74,7 @@ struct TodaySummarySection: View {
                 Text(value.encouragement)
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
+                ModelEstimateBlock(value.estimates)
             }
             .textSelection(.enabled)
             .accessibilityIdentifier("today-summary-card")

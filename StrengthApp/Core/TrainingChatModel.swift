@@ -50,7 +50,8 @@ final class TrainingChatModel: ObservableObject {
                     suggestions: reply.suggestions,
                     unverifiedNumbers: reply.unverifiedNumbers,
                     rawOutputs: reply.rawOutputs,
-                    planCard: reply.planCard
+                    planCard: reply.planCard,
+                    estimates: reply.estimates
                 )
             )
         } catch {

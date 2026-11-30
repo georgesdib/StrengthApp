@@ -108,6 +108,10 @@ than skipping; `FORCE=1` still forces an install. `scripts/test-watch-inputs.sh`
 identity invariant, the installed-state parser and the version counter; `scripts/ci.sh` runs it
 before either scheme is built.
 
+Device signing lapses about weekly: a personal team's development profiles last seven days. Before
+a device build or install, run `scripts/signing-status.sh`; it names the failing gate (Xcode
+account, certificate, keychain/session, lapsed profile) and the fix. See `docs/SIGNING.md`.
+
 Simulator smoke test (on demand, not a CI gate):
 
     ./scripts/watch-smoke.sh

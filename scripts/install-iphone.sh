@@ -20,7 +20,7 @@
 #   DRY_RUN=1 ./scripts/install-iphone.sh    # resolve the device and print, build nothing
 #
 # Environment overrides:
-#   IPHONE_UDID    CoreDevice identifier of the iPhone (default: the paired physical iPhone)
+#   IPHONE_UDID    hardware UDID of the iPhone (default: the paired physical iPhone)
 #   CONFIGURATION  Release (default) or Debug
 #   REF            build this committed ref in a temporary worktree instead of the working tree
 #   KEEP_WORKTREE  1 keeps the REF worktree after a successful install
@@ -48,6 +48,8 @@ REF="${REF:-}"
 KEEP_WORKTREE="${KEEP_WORKTREE:-0}"
 # Set when this run builds; a skipped build installs whatever stamp the bundle already carries.
 WATCH_STAMP=""
+# Connection state reported for a resolved phone; empty when IPHONE_UDID is given explicitly.
+IPHONE_STATE=""
 
 for argument in "$@"; do
   case "$argument" in
@@ -70,27 +72,37 @@ if [[ -z "${IPHONE_UDID:-}" ]]; then
   list=$(mktemp)
   trap 'rm -f "$list"' EXIT
   xcrun devicectl list devices --json-output "$list" >/dev/null
-  IPHONE_UDID=$(python3 - "$list" <<'PY'
+  # "<udid>\t<connection state>" for the paired physical iPhone. devicectl accepts either
+  # identifier, but xcodebuild -destination id= only matches the hardware UDID: the JSON
+  # "identifier" is the CoreDevice identifier, and devicectl's own device list shows the UDID.
+  resolved=$(python3 - "$list" <<'PY'
 import json
 import sys
 
 devices = json.load(open(sys.argv[1])).get("result", {}).get("devices", [])
 for device in devices:
-    hardware = device.get("hardwareProperties") or {}
-    properties = device.get("deviceProperties") or {}
-    connection = device.get("connectionProperties") or {}
+    properties = device.get("properties") or {}
+    hardware = properties.get("hardware") or device.get("hardwareProperties") or {}
+    connection = properties.get("connection") or device.get("connectionProperties") or {}
     if not str(hardware.get("productType", "")).startswith("iPhone"):
         continue
-    if properties.get("provider"):
+    if (device.get("deviceProperties") or {}).get("provider"):
         continue  # simulator
+    if hardware.get("reality") == "simulated":
+        continue  # simulator, new JSON schema
     if connection.get("pairingState") != "paired":
         continue
     if connection.get("transportType") == "sameMachine":
         continue
-    print(device["identifier"])
+    state = connection.get("state") or connection.get("tunnelState") or ""
+    print(f"{hardware.get('udid') or device['identifier']}\t{state}")
     break
 PY
 )
+  IPHONE_UDID="${resolved%%$'\t'*}"
+  if [[ "$resolved" == *$'\t'* ]]; then
+    IPHONE_STATE="${resolved#*$'\t'}"
+  fi
   if [[ -z "$IPHONE_UDID" ]]; then
     echo "error: no paired physical iPhone; connect it by USB or the same network," >&2
     echo "       unlock it, trust this Mac, and retry (or set IPHONE_UDID)" >&2
@@ -98,7 +110,7 @@ PY
   fi
 fi
 
-echo "iphone: $IPHONE_UDID"
+echo "iphone: $IPHONE_UDID${IPHONE_STATE:+ ($IPHONE_STATE)}"
 echo "config: $CONFIGURATION"
 
 # A committed ref is built in a throwaway worktree, so a working tree that is mid-edit (or does
@@ -266,16 +278,26 @@ if [[ "$BUILD" == "1" ]]; then
     echo "re-sign: nearest profile is within ${PROFILE_RESIGN_HOURS}h, rebuilding from clean"
     BUILD_ACTIONS=(clean build)
   fi
+  # Signing uses the login keychain's key, and a background (agent/launchd) session cannot show
+  # the keychain prompt. Say that before the build rather than after it fails in CodeSign.
+  if [[ "$(launchctl managername 2>/dev/null)" != "Aqua" ]]; then
+    echo "note:   this shell is not in the GUI session; if signing fails with" >&2
+    echo "        errSecInternalComponent, run again from Terminal.app (see docs/SIGNING.md)." >&2
+  fi
   echo "building $CONFIGURATION for the device..."
   # -allowProvisioningUpdates lets xcodebuild reissue a development profile from the portal once
   # one lapses or is pruned; without it a plain build fails with "No profiles for ... were found"
   # until Xcode is opened. install-watch.sh already passes the same flag. A clean build is added
   # when the profile is nearly out, because an incremental build can skip signing altogether and
   # ship the old embedded profile unchanged.
-  xcodebuild -project "$BUILD_ROOT/StrengthApp.xcodeproj" -scheme StrengthApp \
+  if ! xcodebuild -project "$BUILD_ROOT/StrengthApp.xcodeproj" -scheme StrengthApp \
     -configuration "$CONFIGURATION" -destination "id=$IPHONE_UDID" \
     -derivedDataPath "$DERIVED_DATA" -allowProvisioningUpdates \
-    "${BUILD_SETTINGS[@]}" "${BUILD_ACTIONS[@]}"
+    "${BUILD_SETTINGS[@]}" "${BUILD_ACTIONS[@]}"; then
+    echo "error: the build failed; run ./scripts/signing-status.sh to check the Xcode account," >&2
+    echo "       keychain and profiles (see docs/SIGNING.md)." >&2
+    exit 1
+  fi
 
   if [[ -z "$CLEAN_WORKTREE" ]]; then
     STATE_AFTER="$(tree_state)"

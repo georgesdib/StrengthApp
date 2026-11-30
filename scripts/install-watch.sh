@@ -27,7 +27,8 @@
 # Environment overrides:
 #   WATCH_UDID     device identifier of the watch (default: its hardware UDID when available,
 #                  otherwise the CoreDevice identifier)
-#   IPHONE_UDID    destination for the build (default: the paired physical iPhone, else generic)
+#   IPHONE_UDID    destination for the build (default: the paired physical iPhone when it is
+#                  reachable, else a generic iOS device)
 #   CONFIGURATION  Release (default) or Debug
 #   APP_PATH       install this StrengthWatch.app instead of the one embedded in the phone build
 #   DERIVED_DATA   build directory (default: .build/device)
@@ -56,7 +57,9 @@ for argument in "$@"; do
     --dry-run) DRY_RUN=1 ;;
     --no-build) BUILD=0 ;;
     -h|--help)
-      sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
+      # Print the header and stop at the first non-comment line; a fixed range drifted when the
+      # environment list grew.
+      awk 'NR > 1 && $0 !~ /^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"
       exit 0
       ;;
     *)
@@ -78,8 +81,9 @@ import sys
 
 devices = json.load(open(sys.argv[1])).get("result", {}).get("devices", [])
 for device in devices:
-    hardware = device.get("hardwareProperties") or {}
-    connection = device.get("connectionProperties") or {}
+    properties = device.get("properties") or {}
+    hardware = properties.get("hardware") or device.get("hardwareProperties") or {}
+    connection = device.get("connectionProperties") or properties.get("connection") or {}
     if "Watch" not in str(hardware.get("productType", "")):
         continue
     # Simulators report sameMachine; a paired watch on the LAN reports localNetwork.
@@ -97,31 +101,43 @@ PY
   fi
 fi
 
+# The phone is only the build destination here; the watch install never uses it. Pick it by its
+# hardware UDID, which is what xcodebuild -destination id= matches (devicectl's JSON "identifier"
+# is the CoreDevice identifier), and fall back to a generic device when it is not reachable.
 if [[ -z "${IPHONE_UDID:-}" ]]; then
   list=$(mktemp)
   trap 'rm -f "$list"' EXIT
   xcrun devicectl list devices --json-output "$list" >/dev/null
-  IPHONE_UDID=$(python3 - "$list" <<'PY'
+  resolved=$(python3 - "$list" <<'PY'
 import json
 import sys
 
 devices = json.load(open(sys.argv[1])).get("result", {}).get("devices", [])
 for device in devices:
-    hardware = device.get("hardwareProperties") or {}
-    properties = device.get("deviceProperties") or {}
-    connection = device.get("connectionProperties") or {}
+    properties = device.get("properties") or {}
+    hardware = properties.get("hardware") or device.get("hardwareProperties") or {}
+    connection = properties.get("connection") or device.get("connectionProperties") or {}
     if not str(hardware.get("productType", "")).startswith("iPhone"):
         continue
-    if properties.get("provider"):
+    if (device.get("deviceProperties") or {}).get("provider"):
         continue  # simulator
+    if hardware.get("reality") == "simulated":
+        continue  # simulator, new JSON schema
     if connection.get("pairingState") != "paired":
         continue
-    if connection.get("transportType") == "sameMachine":
-        continue
-    print(device["identifier"])
+    state = connection.get("state") or connection.get("tunnelState") or ""
+    print(f"{hardware.get('udid') or device['identifier']}\t{state}")
     break
 PY
 )
+  if [[ -n "$resolved" ]]; then
+    IPHONE_UDID="${resolved%%$'\t'*}"
+    IPHONE_STATE="${resolved#*$'\t'}"
+    if [[ -n "$IPHONE_STATE" && "$IPHONE_STATE" != "connected" ]]; then
+      echo "note:   the paired iPhone is $IPHONE_STATE; building for a generic iOS device" >&2
+      IPHONE_UDID=""
+    fi
+  fi
 fi
 
 WATCH_APP_RELATIVE="StrengthApp.app/Watch/StrengthWatch.app"
@@ -154,12 +170,22 @@ if [[ "$BUILD" == "1" ]]; then
   else
     BUILD_DESTINATION="generic/platform=iOS"
   fi
+  # Signing uses the login keychain's key, and a background (agent/launchd) session cannot show
+  # the keychain prompt. Say that before the build rather than after it fails in CodeSign.
+  if [[ "$(launchctl managername 2>/dev/null)" != "Aqua" ]]; then
+    echo "note:   this shell is not in the GUI session; if signing fails with" >&2
+    echo "        errSecInternalComponent, run again from Terminal.app (see docs/SIGNING.md)." >&2
+  fi
   echo "building $CONFIGURATION ($BUILD_DESTINATION)..."
-  xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \
+  if ! xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \
     -configuration "$CONFIGURATION" -destination "$BUILD_DESTINATION" \
     -derivedDataPath "$DERIVED_DATA" -allowProvisioningUpdates \
     ${BUILD_SETTINGS[@]+"${BUILD_SETTINGS[@]}"} \
-    build
+    build; then
+    echo "error: the build failed; run ./scripts/signing-status.sh to check the Xcode account," >&2
+    echo "       keychain and profiles (see docs/SIGNING.md)." >&2
+    exit 1
+  fi
 else
   echo "build skipped (BUILD=0)"
 fi

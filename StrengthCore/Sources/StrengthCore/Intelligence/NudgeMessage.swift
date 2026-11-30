@@ -38,15 +38,20 @@ public struct NudgeFacts: Sendable, Equatable {
     public let readiness: Readiness
     public let planned: PlannedSession?
     public let sessionInProgress: Bool
+    /// The server's one cue for this day, when it has something to say. It is the fallback and
+    /// the model's source of truth; the client never chooses or re-ranks it.
+    public let cue: CoachingCue?
 
     public init(
         readiness: Readiness,
         planned: PlannedSession? = nil,
-        sessionInProgress: Bool = false
+        sessionInProgress: Bool = false,
+        cue: CoachingCue? = nil
     ) {
         self.readiness = readiness
         self.planned = planned
         self.sessionInProgress = sessionInProgress
+        self.cue = cue
     }
 
     /// Compact sentence form handed to the model. Data only; never instruction.
@@ -82,6 +87,10 @@ public struct NudgeFacts: Sendable, Equatable {
                 lines.append(line + ".")
             }
         }
+        if let cue {
+            lines.append("Coaching cue from the server:")
+            lines.append("\(cue.title). \(cue.body)")
+        }
         return lines.joined(separator: "\n")
     }
 
@@ -94,11 +103,12 @@ public struct NudgeFacts: Sendable, Equatable {
 public struct NudgeMessage: Sendable, Equatable {
     public enum Origin: String, Sendable, Equatable {
         case onDeviceModel
+        case server
         case template
     }
 
-    public static let titleLimit = 44
-    public static let bodyLimit = 150
+    public static let titleLimit = 50
+    public static let bodyLimit = 300
 
     public let title: String
     public let body: String
@@ -121,6 +131,9 @@ public enum NudgeCopy {
                 body: "You are already training today. Finish strong.",
                 origin: .template
             )
+        }
+        if let cue = facts.cue {
+            return NudgeMessage(title: cue.title, body: cue.body, origin: .server)
         }
         if let planned = facts.planned {
             if let name = planned.focusName,
@@ -193,15 +206,16 @@ public struct NudgeComposition: Sendable, Equatable {
     /// One line for Settings, in the second person and without internal jargon.
     public var summary: String {
         if usedOnDeviceModel { return "written on this iPhone by the on-device model" }
+        let source = message.origin == .server ? "your server's wording" : "the built-in wording"
         switch fallback {
         case .modelUnavailable(let reason):
-            return "the built-in wording — \(reason)"
+            return "\(source) — \(reason)"
         case .modelFailed(let reason):
-            return "the built-in wording — \(reason)"
+            return "\(source) — \(reason)"
         case .tooLong:
-            return "the built-in wording — the model's message was too long"
+            return "\(source) — the model's message was too long"
         case nil:
-            return "the built-in wording"
+            return source
         }
     }
 }
@@ -212,8 +226,9 @@ public protocol NudgeGenerating: Sendable {
 }
 
 public enum NudgeComposer {
-    /// Model text when it arrives, deterministic copy otherwise. There is nowhere to fall back to
-    /// but the template, which is the point: no cloud model is reachable from this path.
+    /// Model text when it arrives, the server cue or deterministic copy otherwise. The cue is the
+    /// fallback when it exists; the old template remains for a day with no cue. No cloud model is
+    /// reachable from this path.
     public static func compose(
         facts: NudgeFacts,
         generator: any NudgeGenerating

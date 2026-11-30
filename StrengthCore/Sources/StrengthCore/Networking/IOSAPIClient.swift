@@ -313,10 +313,17 @@ public final class IOSAPIClient {
         )
         let response = try await relay.send(request)
         guard response.ok, let data = response.payload else {
+            let message = response.errorMessage ?? "The phone could not relay the request."
+            // A phone that cannot reach the server is a transport failure, not a server
+            // rejection: the watch must keep the operation queued and retry. Only a real
+            // server rejection becomes a conflict.
+            if response.retryable == true {
+                throw APIError.transport(message)
+            }
             throw APIError.server(
                 status: 400,
                 code: "relay_failed",
-                message: response.errorMessage ?? "The phone could not relay the request.",
+                message: message,
                 fields: [:],
                 details: [:]
             )
@@ -522,7 +529,7 @@ public final class IOSAPIClient {
         try await get(path: "api/ios/v1/today", query: [], session: session)
     }
 
-    /// The one AFC-4 review nudge for today, or nil when suppressed or absent.
+    /// Every AFC-4 review nudge for today; empty when all are suppressed or absent.
     public func nudge(session: IOSSession) async throws -> NudgeResponse {
         try await get(path: "api/nudge", query: [], session: session)
     }

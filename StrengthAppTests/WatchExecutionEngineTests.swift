@@ -140,6 +140,28 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(operation.createdAt, completed)
     }
 
+    func testRecordSetPersistsLocallyWithoutAnyNetworkWrite() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            throw APIError.transport("offline")
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        try engine.selectItem(0)
+        try engine.beginSet(loadKg: 140, reps: 3)
+        let before = transport.requests.count
+
+        let result = engine.recordSet(entry(setIndex: 1))
+
+        XCTAssertTrue(result.persisted)
+        XCTAssertEqual(transport.requests.count, before, "recordSet must not touch the network")
+        XCTAssertEqual(engine.pendingCount, 1)
+        XCTAssertNil(engine.activeSet, "the set is closed locally")
+        XCTAssertNil(engine.lastError)
+    }
+
     func testRestIsAnchoredAtTheEndSetStampNotTheSaveTime() async throws {
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/workouts") == true {

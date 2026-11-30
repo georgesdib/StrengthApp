@@ -695,6 +695,9 @@ final class Phase2AppModelTests: XCTestCase {
           "duration_basis": "measured",
           "tonnage_kg": 1200,
           "main_lifts": ["competition_squat"],
+          "exercise_heart_rates": [
+            {"exercise_id": "competition_squat", "avg_bpm": 132, "max_bpm": 158, "samples": 42}
+          ],
           "sets": [
             {"set_id": 1, "exercise_id": "competition_squat", "load_kg": 140, "reps": 3, "rir": 2},
             {"set_id": 2, "exercise_id": "competition_squat", "load_kg": 130, "reps": 5, "rir": 3}
@@ -705,6 +708,7 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(detail.durationBasis, "measured")
         XCTAssertEqual(detail.sets?.count, 2)
         XCTAssertEqual(detail.sets?.first?.summary, "140.0 kg × 3 · RIR 2")
+        XCTAssertEqual(detail.exerciseHeartRates?.first?.summary, "132 avg / 158 max bpm")
     }
 
     func testWorkoutFormRatingLookupDistinguishesCurrentRating() throws {
@@ -1171,6 +1175,30 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(response.nudge?.family, "programme")
         XCTAssertEqual(response.nudge?.evidenceId, "programme:deload:3")
         XCTAssertEqual(response.nudge?.evidence?.limitations?.count, 1)
+        // A server that predates the list still yields one card.
+        XCTAssertEqual(response.all.map(\.key), ["nudge:programme:deload"])
+    }
+
+    func testNudgeResponseDecodesTheListInServerOrder() throws {
+        let json = """
+        {
+          "on_date": "2026-11-20",
+          "nudge": null,
+          "nudges": [
+            {"key": "nudge:programme:deload", "family": "programme",
+             "statement": "A scheduled deload is due.", "gate": "signal", "n": 1},
+            {"key": "nudge:programme:competition", "family": "programme",
+             "statement": "Competition peak is active.", "gate": "signal", "n": 1}
+          ]
+        }
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let response = try decoder.decode(NudgeResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(
+            response.all.map(\.key),
+            ["nudge:programme:deload", "nudge:programme:competition"]
+        )
     }
 
     func testNudgeClientReadsAndRecordsTheDecision() async throws {
@@ -1189,7 +1217,7 @@ final class Phase2AppModelTests: XCTestCase {
             if request.httpMethod == "GET" {
                 return (200, Data(responseJSON.utf8))
             }
-            return (200, Data(#"{"nudge": null}"#.utf8))
+            return (200, Data(#"{"nudge": null, "nudges": []}"#.utf8))
         }
         let client = IOSAPIClient(transport: transport)
         let response = try await client.nudge(session: session)
@@ -1203,6 +1231,7 @@ final class Phase2AppModelTests: XCTestCase {
             session: session
         )
         XCTAssertNil(after.nudge)
+        XCTAssertTrue(after.all.isEmpty)
         let post = try XCTUnwrap(transport.requests.last)
         XCTAssertEqual(post.url?.path, "/api/nudge")
         let body = String(data: try XCTUnwrap(post.httpBody), encoding: .utf8) ?? ""

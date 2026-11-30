@@ -32,8 +32,18 @@ struct TodayView: View {
                 if let header = model.today?.programmeHeader {
                     ProgrammeHeaderSection(header: header)
                 }
-                if let nudge = model.nudge {
-                    NudgeReviewSection(nudge: nudge, model: model)
+                if !model.reviewNudges.isEmpty {
+                    Section {
+                        ForEach(model.reviewNudges) { nudge in
+                            NudgeReviewCard(nudge: nudge, model: model)
+                            if nudge.id != model.reviewNudges.last?.id {
+                                Divider()
+                            }
+                        }
+                    } header: {
+                        Text("Review")
+                    }
+                    .accessibilityIdentifier("today-nudges")
                 }
                 if let error = model.errorMessage {
                     Section {
@@ -1209,12 +1219,14 @@ private struct ProgrammeHeaderSection: View {
 
 
 
-private struct NudgeReviewSection: View {
+/// One review card. Several can be on Today at once, so the Section lives in the parent and
+/// each card carries its own evidence and its own buttons.
+private struct NudgeReviewCard: View {
     let nudge: Nudge
     @ObservedObject var model: AppModel
 
     var body: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 6) {
             Text(nudge.statement)
                 .font(.subheadline)
             Text("Coaching nudge · " + nudge.family.replacingOccurrences(of: "_", with: " "))
@@ -1231,19 +1243,20 @@ private struct NudgeReviewSection: View {
             }
             HStack {
                 Button("Snooze 14 days") {
-                    Task { await model.snoozeNudge() }
+                    Task { await model.snoozeNudge(nudge) }
                 }
-                .accessibilityIdentifier("nudge-snooze")
+                .accessibilityIdentifier("nudge-snooze-\(nudge.key)")
+                .disabled(model.nudgeDecisionInFlight)
                 Spacer()
                 Button("Dismiss", role: .destructive) {
-                    Task { await model.dismissNudge() }
+                    Task { await model.dismissNudge(nudge) }
                 }
-                .accessibilityIdentifier("nudge-dismiss")
+                .accessibilityIdentifier("nudge-dismiss-\(nudge.key)")
+                .disabled(model.nudgeDecisionInFlight)
             }
-        } header: {
-            Text("Review")
         }
-        .accessibilityIdentifier("today-nudge")
+        .padding(.vertical, 2)
+        .accessibilityIdentifier("today-nudge-\(nudge.key)")
     }
 }
 

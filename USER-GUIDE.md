@@ -194,10 +194,13 @@ The timer uses the prescription's rest seconds when available.
 
 - It displays prescribed rest and counts down above the tab bar, on Today and every other tab,
   so leaving the workout does not hide it.
+- The countdown starts when you tap **Done** to save the set, so time spent entering the set
+  cannot consume the rest before the bar appears.
 - **Skip** ends the rest early.
 - **+15 s** extends the timer.
 - Starting the next set also ends the current rest.
-- When rest finishes, the timer dismisses itself and the app records the actual interval.
+- When rest finishes, the timer dismisses itself, plays an audible chime, and the app records the
+  actual interval.
 - The interval survives a relaunch: a rest that ended while the app was closed is recorded at the
   time it actually ended, not when the app next opened.
 
@@ -249,8 +252,10 @@ cannot start the workout card:
 - extension reschedules the notification;
 - skip/finish cancels it.
 
-While the app is active, completion also uses an in-app haptic and sound. If notifications are
-denied, the in-app timer still works. If the app is force-quit, the timer state is lost and no
+While the app is active, completion also uses an in-app haptic and a two-note chime. The chime
+plays through the media volume even when the Ring/Silent switch is silent, so it is audible in a
+gym; it does not override a phone whose media volume is at zero. If notifications are denied, the
+in-app timer and chime still work. If the app is force-quit, the timer state is lost and no
 rest-completion event is fabricated.
 
 ## 5. Offline use
@@ -368,10 +373,13 @@ still comes from the server's recorded sets.
 ### Today summary
 
 The top of **Today** can carry a short block in two parts: **Where you stand**, a plain summary of
-your readiness and the session in front of you, and **Nudge**, a line or two of encouragement. It uses
-the same model you selected for Chat: Apple Intelligence on the iPhone, or DeepSeek.
+your readiness and the session in front of you, and **Nudge**, a line or two of direct coaching from
+the server's coaching cue. It uses the same model you selected for Chat: Apple Intelligence on the
+iPhone, or DeepSeek. The model writes the Nudge from the cue; when the model is unavailable, the cue
+is shown as written.
 
-With DeepSeek selected, loading the card sends your readiness and four-week training facts to DeepSeek.
+With DeepSeek selected, loading the card sends your readiness (including the readiness cue) and
+four-week training facts to DeepSeek.
 Plan details travel only while **Include plan and prescription data** is on. The footer under the card
 always names the model that wrote it, so you can tell at a glance where the words came from. If the
 selected model is unavailable — Apple Intelligence off, or no DeepSeek key saved — the card says so and
@@ -402,9 +410,13 @@ facts is named under the explanation rather than presented as fact. Turn the blo
 ### Daily reminder
 
 Turn on **Settings → Daily reminder** and choose a time. At that time the app posts one local
-notification that names a concrete fact from your record — a planned session, its lead lift and load,
-or a missing readiness entry — and asks you to train. The wording is written on the iPhone: by Apple
-Intelligence when it is available, otherwise from the built-in text. Nothing is sent to a server.
+notification that names a concrete fact from your record — a readiness limiter such as sleep, a
+planned session and its lead lift, a volume shortfall, or a missing readiness entry — and asks you
+to act. The wording is written on the iPhone from a coaching cue chosen by your server: by Apple
+Intelligence when it is available, otherwise the cue ships as written. The cue is computed from
+readiness, today's plan and your recent training; it is a restatement of decisions the server has
+already made, not a new training rule. Your data stays on your own server and this iPhone; nothing
+is sent to a third party.
 
 A readiness entry with too few answers to form a score is not treated as done: the reminder asks
 you to finish it, and tapping it opens the readiness form.
@@ -416,8 +428,12 @@ off for the app, the Settings row says so instead of pretending the reminder is 
 
 **Why the wording is sometimes plain.** The message is written by Apple Intelligence when it is
 available. When it is not — Apple Intelligence off, the model still downloading, or a generation that
-failed or ran long — the app sends built-in wording instead of guessing. Settings shows a
+failed or ran long — the app sends your server's coaching cue instead of guessing. Settings shows a
 **Last reminder** line saying which happened and why, so a plain message is never a mystery.
+
+**How far a cue reaches.** A readiness cue is for today only. A training cue such as a volume
+shortfall can stay valid through the end of the week, so the following days' reminders carry the
+same fact until the week closes or the app re-arms with a newer cue.
 
 **Mirroring to the watch.** The reminder is an iPhone notification, so the Apple Watch shows it only
 under Apple's mirroring rules: the iPhone must be locked or asleep, and the watch unlocked and on your
@@ -462,8 +478,10 @@ the session and writes the session sRPE as the workout's Apple effort score.
 A swap re-solves the replacement from its own history and calibration: load, warm-up ramps and
 VBT target when available. It never copies the old lift's load. If no load can be derived, the
 replacement shows **Load not set** rather than **bodyweight**, remains startable, and accepts a
-manual load. VBT is optional for external-load work and is measured, not calibrated, by the watch. Capture is local-first: without the
-network the sets queue on the watch and sync when it reconnects.
+manual load. VBT is optional for external-load work and is measured, not calibrated, by the watch. Capture is local-first: **End set** writes the set and starts the rest before any network
+attempt, so a slow or unreachable iPhone never disables the set controls. The set shows as
+**Saved on watch · N pending** and flushes when the iPhone is reachable again; only a real
+server conflict is reported as an error.
 
 Requested a workout for the wrong target? The ready card on Today offers **Request another
 workout**, which supersedes the pending plan; a watch only drops the old plan at its next refresh.
@@ -527,6 +545,16 @@ timestamp alone is not enough.
 The app records when you tapped Start set and when you saved the set. Time spent with the app
 backgrounded or with a timer suspended can affect the measured interval. Missing events remain
 missing rather than being estimated.
+
+**The app stops opening, or says it cannot be verified**
+
+The build's signing profile has lapsed. A personal team's profile lasts seven days from the day it
+was issued, and reinstalling the app does not renew it: the phone trusts the date inside the
+installed build, so another install of the same build carries the same date. Rebuild and reinstall
+with `scripts/install-iphone.sh`; it prints the profile's expiry before and after the build and
+rebuilds from clean when the profile is close to lapsing. If the date still does not move, the
+profile itself has to be reissued (an expired profile, a device or entitlement change, or the
+Xcode account settings) before a new install can carry a later date.
 
 ## 11. Privacy and safety
 

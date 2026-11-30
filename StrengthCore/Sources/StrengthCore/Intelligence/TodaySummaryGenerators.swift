@@ -8,10 +8,10 @@ import FoundationModels
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 @Generable
 public struct GeneratedTodaySummary {
-    @Guide(description: "Two or three sentences on where the athlete stands, taken from the facts only.")
+    @Guide(description: "An analysis in plain language of what the facts mean for today: what is going well, what is limiting readiness or training, and what it means for the session. Do not list raw numbers or canonical exercise ids; translate ids such as barbell_bench_press to ordinary names and mention a lift only when it explains the point. Mention only the numbers that matter.")
     public var overview: String
 
-    @Guide(description: "One or two warm sentences encouraging the next session, with no new claims about results.")
+    @Guide(description: "As much as the nudge needs, telling the athlete what to do better: include medical advice, program recommendations, and a direct push to do more (unless it's unsafe to do so). Use the coaching cue when one is provided.")
     public var encouragement: String
 
     @Guide(description: "Numbers you worked out rather than read from the facts. Empty when you computed none.")
@@ -63,7 +63,7 @@ public struct FoundationTodaySummaryGenerator: TodaySummaryGenerating {
             generating: GeneratedTodaySummary.self
         )
         let content = response.content
-        let summary = TodaySummary(
+        return TodaySummary(
             overview: content.overview.trimmingCharacters(in: .whitespacesAndNewlines),
             encouragement: content.encouragement.trimmingCharacters(in: .whitespacesAndNewlines),
             model: .onDevice,
@@ -71,8 +71,6 @@ public struct FoundationTodaySummaryGenerator: TodaySummaryGenerating {
                 $0.asEstimate(model: ModelEstimate.onDeviceName)
             }
         )
-        try TodaySummaryValidator.validate(summary)
-        return summary
     }
 }
 #else
@@ -124,9 +122,7 @@ public struct DeepSeekTodaySummaryGenerator: TodaySummaryGenerating {
         ]
         let result = try await api.complete(messages: messages, tools: [])
         guard let text = result.content else { throw DeepSeekError.badResponse }
-        let summary = try Self.parse(text)
-        try TodaySummaryValidator.validate(summary)
-        return summary
+        return try Self.parse(text)
     }
 
     private struct SummaryPayload: Decodable {

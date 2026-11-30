@@ -1108,8 +1108,23 @@ final class WatchPairingCoordinator: ObservableObject {
             return WatchRelayResponse(
                 requestId: request.requestId,
                 ok: false,
-                errorMessage: error.localizedDescription
+                errorMessage: message(for: error),
+                retryable: Self.isRetryable(error)
             )
+        }
+    }
+
+    /// A failure the watch should keep queued. The phone's own server connection can fail even
+    /// while WatchConnectivity is healthy, so those errors must not become watch-side conflicts.
+    private static func isRetryable(_ error: Error) -> Bool {
+        guard let api = error as? APIError else { return true }
+        switch api {
+        case .transport, .decoding:
+            return true
+        case .server(let status, _, _, _, _), .http(let status, _, _):
+            return status >= 500 || status == 408 || status == 429
+        default:
+            return false
         }
     }
 

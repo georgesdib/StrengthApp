@@ -124,7 +124,39 @@ public struct Nudge: Decodable, Equatable, Identifiable, Sendable {
 
 public struct NudgeResponse: Decodable {
     public let onDate: String?
+    /// The first review nudge. Kept for servers and callers that predate the list.
     public let nudge: Nudge?
+    /// Every unsuppressed review nudge for the day, in server order.
+    public let nudges: [Nudge]?
+
+    /// The ordered list every surface should render. An older server that sends only
+    /// `nudge` still yields one card rather than nothing.
+    public var all: [Nudge] {
+        if let nudges { return nudges }
+        return nudge.map { [$0] } ?? []
+    }
+}
+
+/// The server's one coaching cue for Today and the daily reminder. Read-only: the server chooses
+/// it from readiness, the issued plan and attendance. The client renders it and never re-ranks it.
+public struct CoachingCue: Codable, Equatable, Sendable {
+    public let reasonCode: String?
+    public let title: String
+    public let body: String
+    /// ISO date after which the cue must not be reused on a later day.
+    public let validUntil: String?
+
+    public init(
+        reasonCode: String? = nil,
+        title: String,
+        body: String,
+        validUntil: String? = nil
+    ) {
+        self.reasonCode = reasonCode
+        self.title = title
+        self.body = body
+        self.validUntil = validUntil
+    }
 }
 
 public struct TodayResponse: Decodable {
@@ -133,6 +165,7 @@ public struct TodayResponse: Decodable {
     public let readinessScore: ReadinessScore?
     public let activeWorkout: WorkoutDetail?
     public let programmeHeader: ProgrammeHeader?
+    public let coaching: CoachingCue?
 }
 
 /// The existing server readiness payload is wider than Phase 1 shows; decode the fields this
@@ -225,6 +258,9 @@ public struct HistoryDetail: Decodable {
     /// Apple's own average and peak for the workout linked to this session; nil when no workout
     /// is linked, so "not recorded" never renders as a zero.
     public let heartRate: HistoryHeartRate?
+    /// Average and peak during each exercise's block, from the workout's heart-rate samples.
+    /// Display only: it includes rest between the exercise's sets and never feeds training.
+    public let exerciseHeartRates: [HistoryExerciseHeartRate]?
     /// Display-only recovery values. They track effort rather than recovery capacity, so the
     /// caveat travels with them and nothing reads them back.
     public let hrRecovery: HistoryRecovery?
@@ -262,6 +298,25 @@ public struct HistoryHeartRate: Decodable {
     public let source: String?
 
     /// "128 avg / 165 max bpm", or whichever half Apple recorded; nil when neither exists.
+    public var summary: String? {
+        switch (avgBpm, maxBpm) {
+        case let (avg?, max?): return "\(avg) avg / \(max) max bpm"
+        case let (avg?, nil): return "\(avg) avg bpm"
+        case let (nil, max?): return "\(max) max bpm"
+        case (nil, nil): return nil
+        }
+    }
+}
+
+public struct HistoryExerciseHeartRate: Decodable, Identifiable {
+    public let exerciseId: String
+    public let avgBpm: Int?
+    public let maxBpm: Int?
+    public let samples: Int?
+
+    public var id: String { exerciseId }
+
+    /// "132 avg / 158 max bpm", or whichever half the samples support; nil when neither exists.
     public var summary: String? {
         switch (avgBpm, maxBpm) {
         case let (avg?, max?): return "\(avg) avg / \(max) max bpm"

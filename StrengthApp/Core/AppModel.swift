@@ -68,8 +68,12 @@ final class AppModel: ObservableObject {
     @Published private(set) var phase: Phase = .loading
     @Published private(set) var bootstrap: BootstrapResponse?
     @Published private(set) var today: TodayResponse?
-    /// The one AFC-4 review nudge for today, or nil when suppressed/absent.
-    @Published private(set) var nudge: Nudge?
+    /// Every AFC-4 review nudge for today, in server order; empty when all are suppressed.
+    /// (Distinct from `nudges`, the local reminder scheduler.)
+    @Published private(set) var reviewNudges: [Nudge] = []
+
+    /// The first review nudge, for surfaces that show a single card.
+    var nudge: Nudge? { reviewNudges.first }
     @Published private(set) var sessions: [HistorySession] = []
     @Published private(set) var historyTotal = 0
     @Published private(set) var isPairing = false
@@ -176,6 +180,8 @@ final class AppModel: ObservableObject {
     ) {
         didSet { UserDefaults.standard.set(chatHealthEnabled, forKey: "intelligence.chat.health") }
     }
+    /// A nudge decision is being saved; the Today card's buttons are disabled meanwhile.
+    @Published private(set) var nudgeDecisionInFlight = false
     /// The deterministic longevity facts behind the Today section; nil until loaded.
     @Published private(set) var longevity: LongevitySummary?
     /// Why the facts are missing. Nil once they load; never silently empty.
@@ -858,17 +864,13 @@ final class AppModel: ObservableObject {
             }
             watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
         }
+        // A workout already running when the app opens gets its card back, even when the
+        // refresh fails and the locally cached session is all this launch has.
+        ensureWorkoutCard()
         let refreshed = await refresh()
         isOffline = !refreshed.succeeded
-        // A workout already running when the app opens gets its card back, unless a rest card
-        // (for example one started from a watch notification) is already showing.
-        if refreshed.succeeded, !WorkoutLiveActivityController.shared.hasActivity,
-           let workout = activeWorkout {
-            WorkoutLiveActivityController.shared.startActive(
-                source: activitySource(for: workout),
-                workoutId: workout.workoutId
-            )
-        }
+        // The refresh may be the first time a server-side active workout is visible here.
+        ensureWorkoutCard()
         await recoverPendingMutations()
         await syncOfflineCapture()
         if refreshed.succeeded, healthKitEnabled {
@@ -1142,6 +1144,9 @@ final class AppModel: ObservableObject {
     func appBecameActive() async {
         await reauthorizeHealthKitIfNeeded()
         drainRestActivityChanges()
+        // The scene is active now, so a card that could not start during launch or a transition
+        // gets another chance.
+        ensureWorkoutCard()
         await recheckServerSelection()
         // The phone is unlocked now, so a store that could not be read in the background can be
         // read, migrated and written again before anything else tries to use it.
@@ -1240,7 +1245,8 @@ final class AppModel: ObservableObject {
         return NudgeFacts(
             readiness: readiness,
             planned: planned,
-            sessionInProgress: activeWorkout != nil
+            sessionInProgress: activeWorkout != nil,
+            cue: today?.coaching
         )
     }
 
@@ -1261,7 +1267,8 @@ final class AppModel: ObservableObject {
             let key = (try? deepSeekKeyStore.load()) ?? nil
             return TodaySummaryModel(
                 generator: DeepSeekTodaySummaryGenerator(
-                    api: DeepSeekClient(apiKey: key),
+                    // A card is not worth a 60-second wait; fall back to the server cue.
+                    api: DeepSeekClient(apiKey: key, timeout: 20),
                     keyPresent: key?.isEmpty == false
                 ),
                 modelLabel: "DeepSeek",
@@ -1277,15 +1284,31 @@ final class AppModel: ObservableObject {
         )
     }
 
+    /// One consent decision for everything the Today summary may hand to its generator.
+    ///
+    /// The chat plan toggle is the athlete's consent for plan, prescription, programme and
+    /// adherence data leaving the device. The planned session, the four-week overview and the
+    /// server cue all sit inside that boundary: the cue can name an injury signal, a deload or
+    /// attendance, and the overview carries training and adherence facts. Deriving all three from
+    /// one value means no later edit can re-open the gap by gating only one of them. All three
+    /// stay available locally for the Today card and the on-device reminder.
+    struct TodaySummaryConsent: Equatable {
+        let includesPlanData: Bool
+
+        init(modelChoice: ChatModelChoice, planEnabled: Bool) {
+            includesPlanData = modelChoice == .onDevice || planEnabled
+        }
+    }
+
     func todaySummaryFacts() async -> TodaySummaryFacts {
-        // The chat plan toggle is the athlete's consent for plan and prescription data leaving the
-        // device. With DeepSeek selected and that toggle off, the summary is written without it.
-        let includePlan = chatModelChoice == .onDevice || chatPlanEnabled
-        let planned = includePlan ? currentNudgeFacts().planned : nil
+        let consent = TodaySummaryConsent(
+            modelChoice: chatModelChoice, planEnabled: chatPlanEnabled
+        )
+        let planned = consent.includesPlanData ? currentNudgeFacts().planned : nil
         var overview: String?
         var longevityFacts: String?
         await loadLongevity()
-        if let session {
+        if consent.includesPlanData, let session {
             let toolbox = ChatToolbox(client: client, session: session)
             overview = try? await toolbox.trainingOverview(asOf: nil, windowWeeks: 4)
         }
@@ -1305,12 +1328,16 @@ final class AppModel: ObservableObject {
             leadLift: planned?.focusName,
             leadLoadKg: planned?.focusLoadKg,
             overviewFacts: overview,
-            longevity: longevityFacts
+            longevity: longevityFacts,
+            cue: consent.includesPlanData ? today?.coaching : nil
         )
     }
 
-    /// The day, the readiness answer, the issued plan and the model choice. A change in any of them
-    /// is a different summary, so the card reloads; nothing else does.
+    /// The day, the readiness answer, the issued plan, the consent choices, the server cue and the
+    /// model choice. A change in any of them is a different summary, so the card reloads; nothing
+    /// else does. The cue is included field by field because attendance, an injury signal or an
+    /// accepted deload can change it without changing the issued plan id, and consent changes what
+    /// may be sent at all.
     var todaySummaryFingerprint: String {
         let score = today?.readinessScore?.score.map { String($0) } ?? "-"
         let planId: String
@@ -1319,6 +1346,7 @@ final class AppModel: ObservableObject {
         } else {
             planId = "-"
         }
+        let cue = today?.coaching
         return [
             today?.date ?? "",
             String(today?.readiness?.hasEntry ?? false),
@@ -1326,7 +1354,12 @@ final class AppModel: ObservableObject {
             score,
             planId,
             chatModelChoice.rawValue,
+            String(chatPlanEnabled),
             String(chatHealthEnabled),
+            cue?.reasonCode ?? "-",
+            cue?.title ?? "-",
+            cue?.body ?? "-",
+            cue?.validUntil ?? "-",
             longevity?.headline ?? "-",
         ].joined(separator: "|")
     }
@@ -1367,6 +1400,9 @@ final class AppModel: ObservableObject {
         }
         refreshInFlight = false
         isRefreshing = false
+        // A refresh can be the first place a server-side active workout appears, or the point
+        // where an earlier foreground start becomes safe to retry.
+        ensureWorkoutCard()
         let waiters = refreshWaiters
         refreshWaiters = []
         for waiter in waiters {
@@ -1390,7 +1426,7 @@ final class AppModel: ObservableObject {
             // delay the Today refresh, and a failure must not fail it.
             Task { @MainActor [weak self] in
                 guard let self, self.session != nil else { return }
-                self.nudge = (try? await self.client.nudge(session: session))?.nudge
+                self.reviewNudges = (try? await self.client.nudge(session: session))?.all ?? []
             }
             // R7: the plan area is rendered from the authoritative read, never from a cached
             // Today payload (contract section 6). An active workout wins over a plan preview.
@@ -1523,6 +1559,32 @@ final class AppModel: ObservableObject {
             || offlineCapture?.cachedPlan != nil
         guard hasPlanState else { return }
         clearCachedPlan()
+    }
+
+    /// Starts the workout card when no card (including a rest card) exists. A card is started at
+    /// workout start, but ActivityKit only accepts that while the scene is active; retrying here
+    /// on every refresh and foreground activation means a missed start cannot leave the session
+    /// without a Lock Screen card until the owner opens Control Center.
+    @discardableResult
+    private func ensureWorkoutCard() -> Bool {
+        guard let workout = activeWorkout,
+              workout.status == "in_progress",
+              !offlineFinishPending else { return false }
+        guard !WorkoutLiveActivityController.shared.hasActivity else { return true }
+        if let endDate = restTimer.endDate, restTimer.isRunning {
+            return WorkoutLiveActivityController.shared.startRest(
+                source: .phone,
+                endDate: endDate,
+                exerciseLabel: WorkoutLiveActivityController.label(
+                    forExerciseId: restTimer.exerciseId
+                ),
+                workoutId: workout.workoutId
+            )
+        }
+        return WorkoutLiveActivityController.shared.startActive(
+            source: activitySource(for: workout),
+            workoutId: workout.workoutId
+        )
     }
 
     /// Which device the card should name while the session is active. Ownership is provenance
@@ -2538,6 +2600,8 @@ final class AppModel: ObservableObject {
             recoveryIssue = nil
             workoutRefreshGrace = true
             await refresh()
+            // The start can race the scene becoming active; this is the first safe retry.
+            ensureWorkoutCard()
             // The plan is consumed by the start. Clear the ready state after reconciliation so a
             // stale fake/current plan read cannot put the start affordance back on Today.
             prescriptionState = .idle
@@ -3706,6 +3770,8 @@ final class AppModel: ObservableObject {
             _ = apply(.operationQueued(workout))
             isOffline = true
             prescriptionState = .idle
+            // An offline start still has a local workout; the card needs no server round trip.
+            ensureWorkoutCard()
             await automation.handle(.started, sessionID: executionID)
             return true
         } catch {
@@ -4181,25 +4247,31 @@ final class AppModel: ObservableObject {
 
     // MARK: Local credential management
 
-    /// Dismiss or snooze the current review nudge. The server owns the append-only decision.
-    func dismissNudge() async {
-        await decideNudge(action: "dismiss")
+    /// Dismiss or snooze one review nudge. The server owns the append-only decision and
+    /// returns the remaining list, which replaces the cards instead of a local removal.
+    func dismissNudge(_ nudge: Nudge) async {
+        await decideNudge(nudge, action: "dismiss")
     }
 
-    func snoozeNudge() async {
-        await decideNudge(action: "snooze")
+    func snoozeNudge(_ nudge: Nudge) async {
+        await decideNudge(nudge, action: "snooze")
     }
 
-    private func decideNudge(action: String) async {
-        guard let session, let nudge, let day = today?.date else { return }
+    private func decideNudge(_ nudge: Nudge, action: String) async {
+        // Every decision appends a review row, so a second tap while the first is in flight
+        // would record the same dismissal twice. The buttons read this to disable themselves.
+        guard !nudgeDecisionInFlight else { return }
+        guard let session, let day = today?.date else { return }
+        nudgeDecisionInFlight = true
+        defer { nudgeDecisionInFlight = false }
         do {
-            self.nudge = try await client.recordNudge(
+            self.reviewNudges = try await client.recordNudge(
                 key: nudge.key,
                 action: action,
                 evidenceId: action == "dismiss" ? nudge.evidenceId : nil,
                 date: day,
                 session: session
-            ).nudge
+            ).all
             mutationError = nil
         } catch {
             mutationError = message(for: error)
@@ -4222,7 +4294,7 @@ final class AppModel: ObservableObject {
         session = nil
         bootstrap = nil
         today = nil
-        nudge = nil
+        reviewNudges = []
         sessions = []
         historyTotal = 0
         historyOffset = 0

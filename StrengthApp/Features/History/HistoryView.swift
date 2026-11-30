@@ -189,8 +189,17 @@ struct HistoryDetailView: View {
                     } else {
                         ForEach(Array(groupedSets.enumerated()), id: \.offset) { _, exercise in
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(Self.liftLabel(exercise.0))
-                                    .font(.headline)
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(Self.liftLabel(exercise.0))
+                                        .font(.headline)
+                                    Spacer(minLength: 8)
+                                    if let summary = heartRateByExercise[exercise.0]?.summary {
+                                        Text(summary)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .multilineTextAlignment(.trailing)
+                                    }
+                                }
                                 ForEach(exercise.1) { set in
                                     Text(set.summary)
                                         .font(.caption)
@@ -304,6 +313,14 @@ struct HistoryDetailView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var heartRateByExercise: [String: HistoryExerciseHeartRate] {
+        var result: [String: HistoryExerciseHeartRate] = [:]
+        for item in detail?.exerciseHeartRates ?? [] {
+            result[item.exerciseId] = item
+        }
+        return result
     }
 
     private var groupedSets: [(String, [HistoryDetailSet])] {

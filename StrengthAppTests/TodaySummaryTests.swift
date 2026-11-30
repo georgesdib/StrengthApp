@@ -87,6 +87,48 @@ final class TodaySummaryModelTests: XCTestCase {
         XCTAssertEqual(generator.calls, 1)
     }
 
+    func testAnOverlongSummaryIsFittedInsteadOfFailed() async {
+        let long = TodaySummary(
+            overview: String(repeating: "a ", count: TodaySummary.overviewLimit),
+            encouragement: String(repeating: "b ", count: TodaySummary.encouragementLimit),
+            model: .onDevice
+        )
+        let model = makeModel(CountingGenerator(summary: long))
+        await model.loadIfNeeded(fingerprint: "long")
+        guard case .ready(let fitted) = model.phase else {
+            return XCTFail("Expected a fitted summary, got \(model.phase)")
+        }
+        XCTAssertLessThanOrEqual(fitted.overview.count, TodaySummary.overviewLimit)
+        XCTAssertLessThanOrEqual(fitted.encouragement.count, TodaySummary.encouragementLimit)
+    }
+
+    func testAnOverlongEncouragementUsesTheServerCue() async {
+        let long = TodaySummary(
+            overview: "Where you stand.",
+            encouragement: String(repeating: "b ", count: TodaySummary.encouragementLimit),
+            model: .onDevice
+        )
+        let cue = CoachingCue(
+            reasonCode: "readiness_sleep_low",
+            title: "Sleep is the limiter",
+            body: "Sleep was 2/5. Keep the session as written and get an early night."
+        )
+        let facts = TodaySummaryFacts(
+            date: "2026-11-16", readinessLogged: true, readinessScore: 72, cue: cue
+        )
+        let model = TodaySummaryModel(
+            generator: CountingGenerator(summary: long),
+            modelLabel: "On this iPhone",
+            sendsFactsOffDevice: false,
+            facts: { facts }
+        )
+        await model.loadIfNeeded(fingerprint: "long-cue")
+        guard case .ready(let fitted) = model.phase else {
+            return XCTFail("Expected a fitted summary, got \(model.phase)")
+        }
+        XCTAssertEqual(fitted.encouragement, cue.body)
+    }
+
     private func summary() -> TodaySummary {
         TodaySummary(
             overview: "Readiness 72 and a lower session is ready.",
@@ -103,6 +145,25 @@ final class TodaySummaryModelTests: XCTestCase {
             sendsFactsOffDevice: false,
             facts: { facts }
         )
+    }
+}
+
+final class TodaySummaryConsentTests: XCTestCase {
+    /// The on-device model never leaves the phone, so the toggle does not apply to it.
+    func testTheOnDeviceModelNeedsNoOffDeviceConsent() {
+        let consent = AppModel.TodaySummaryConsent(modelChoice: .onDevice, planEnabled: false)
+        XCTAssertTrue(consent.includesPlanData)
+    }
+
+    /// DeepSeek with the plan toggle off must withhold the plan, the overview and the cue together.
+    func testDeepSeekWithoutPlanConsentWithholdsPlanProgrammeAndCueData() {
+        let consent = AppModel.TodaySummaryConsent(modelChoice: .deepSeek, planEnabled: false)
+        XCTAssertFalse(consent.includesPlanData)
+    }
+
+    func testDeepSeekWithPlanConsentSharesThePlanData() {
+        let consent = AppModel.TodaySummaryConsent(modelChoice: .deepSeek, planEnabled: true)
+        XCTAssertTrue(consent.includesPlanData)
     }
 }
 
@@ -142,6 +203,13 @@ final class TodaySummaryFactsTests: XCTestCase {
         XCTAssertFalse(partial.factText.contains("not logged yet"))
     }
 
+    func testPromptAsksForAnalysisAndOrdinaryLiftNames() {
+        let instructions = TodaySummaryPrompt.instructions
+        XCTAssertTrue(instructions.contains("analysis"))
+        XCTAssertTrue(instructions.contains("canonical exercise id"))
+        XCTAssertTrue(instructions.contains("ordinary exercise names"))
+    }
+
     func testValidatorEnforcesLengthAndContent() throws {
         let fine = TodaySummary(overview: "Fine.", encouragement: "Go.", model: .onDevice)
         XCTAssertNoThrow(try TodaySummaryValidator.validate(fine))
@@ -155,6 +223,21 @@ final class TodaySummaryFactsTests: XCTestCase {
 
         let blank = TodaySummary(overview: "  ", encouragement: "Go.", model: .onDevice)
         XCTAssertThrowsError(try TodaySummaryValidator.validate(blank))
+    }
+
+    func testValidatorFitsLongTextAndUsesTheCueForTheNudge() throws {
+        let cue = CoachingCue(
+            title: "Sleep is the limiter",
+            body: "Sleep was 2/5. Keep the session as written and get an early night."
+        )
+        let long = TodaySummary(
+            overview: String(repeating: "a", count: TodaySummary.overviewLimit + 20),
+            encouragement: String(repeating: "b", count: TodaySummary.encouragementLimit + 20),
+            model: .onDevice
+        )
+        let fitted = try XCTUnwrap(TodaySummaryValidator.fitting(long, cue: cue))
+        XCTAssertLessThanOrEqual(fitted.overview.count, TodaySummary.overviewLimit)
+        XCTAssertEqual(fitted.encouragement, cue.body)
     }
 
     func testDeepSeekParsesTwoLines() async throws {

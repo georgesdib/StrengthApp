@@ -82,8 +82,9 @@ struct SettingsView: View {
     private var reminderMessageSource: String {
         let availability = FoundationNudgeGenerator().availability()
         return availability.isAvailable
-            ? "The message is written on this iPhone from your own facts."
-            : "The message uses the built-in wording. " + availability.reasonText
+            ? "The message is written on this iPhone from your own facts and the server's coaching cue."
+            : "The message uses your server's coaching cue when one is available; otherwise the "
+                + "built-in wording. " + availability.reasonText
     }
 
     private func availabilityText(_ availability: NarrativeAvailability) -> String {
@@ -396,8 +397,8 @@ struct SettingsView: View {
                                 .accessibilityIdentifier("reminder-last-outcome")
                         }
                     }
-                    Text("One reminder a day. It is skipped when you have already trained, and "
-                         + "nothing leaves this iPhone.")
+                    Text("One reminder a day. It is skipped when you have already trained. The "
+                         + "coaching cue comes from your own server; nothing is sent to a third party.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

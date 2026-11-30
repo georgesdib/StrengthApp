@@ -264,11 +264,15 @@ Install on the paired physical iPhone (device build plus CoreDevice):
 ./scripts/install-iphone.sh            # Release build for the connected iPhone, then install
 ./scripts/install-iphone.sh --launch   # also launch it
 CONFIGURATION=Debug ./scripts/install-iphone.sh   # opt into an unoptimised build
-DRY_RUN=1 ./scripts/install-iphone.sh  # print the resolved device, build nothing
+DRY_RUN=1 ./scripts/install-iphone.sh  # print the device and profile expiry, build nothing
+PROFILE_RESIGN_HOURS=0 ./scripts/install-iphone.sh   # never force the clean re-sign
 ```
 
 The script picks the paired physical iPhone from `xcrun devicectl list devices` (simulators are
-ignored); set `IPHONE_UDID` to override. It is the phone counterpart of
+ignored) and builds with its hardware UDID, the identifier `xcodebuild` matches; set
+`IPHONE_UDID` to override. It prints the phone's connection state, because a paired phone that is
+asleep or off the network is not a build destination or an install target. It is the phone
+counterpart of
 `scripts/install-watch.sh`, which builds the phone app and installs its embedded watch app on the
 paired watch.
 
@@ -287,8 +291,23 @@ Four failure modes that are environmental rather than code:
   profile from the portal, so re-run the script rather than editing signing settings. If
   xcodebuild also reports **"No Accounts"**, sign in under **Xcode → Settings → Accounts** first:
   a profile that has to be created, such as the widget extension's, cannot be issued without it.
+  Run `scripts/signing-status.sh` to check the account, certificate, keychain and profiles at once
+  and print the fix; see [`docs/SIGNING.md`](docs/SIGNING.md).
 - **A non-interactive shell has no pseudo-terminal**, which `xcodebuild test` needs. Wrap the
   command: `script -q /dev/null xcodebuild test …` (macOS). The build alone does not need it.
+
+A development profile keeps the date it was issued: it is written into the bundled
+`embedded.mobileprovision` at signing time, so installing again — with this script or anything
+else — only copies that date and never moves it. The phone app, the embedded watch app and the
+widget extension each carry their own profile, and a personal team gets seven days per profile.
+`install-iphone.sh` prints the expiry and remaining life of every profile in the build it installs,
+and when the nearest one is within 48 hours it rebuilds from clean with
+`-allowProvisioningUpdates` so signing runs again instead of being skipped as up to date
+(`PROFILE_RESIGN_HOURS` overrides the window; `0` disables the rebuild). Re-signing is still not
+renewal: when Xcode reuses the profile it already had, the script says the date has not moved. A
+new profile is issued by the developer portal — a lapsed profile, a device or entitlement change,
+or the Xcode account settings — and the next build picks it up. That weekly cycle, the three gates
+that break it and the exact fix are documented in [`docs/SIGNING.md`](docs/SIGNING.md).
 
 The physical-device Phase 3A checklist and rollback steps are indexed in
 [`DEVICE-ACCEPTANCE.md`](DEVICE-ACCEPTANCE.md). The Phase 6.2 watch credential handshake,

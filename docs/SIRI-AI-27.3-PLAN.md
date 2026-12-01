@@ -156,9 +156,14 @@ or reports that the phone is needed; it never bypasses `watch_read_only`.
 **Offline.** Reuse the existing offline ledger where the app already supports it. If a write cannot
 be made durable, say so; do not accept and drop it.
 
-**After the first write cut (9b-2), if the routes exist:** constraints, suitability, e1RM overrides and
-withdrawals, declared breaks. These are multi-field forms; they are candidates only if they can be
-read back safely. Bulk import and profile editing stay app-only; Siri opens the app.
+**After the first write cut (9b-2).** The second cut is prescription settings and in-workout
+substitution, both already on the app's routes: `POST /api/ios/v1/prescriptions` with `settings`
+(minimum session and target minutes, session type, top-set intent, technique throttle), read back
+from `GET /api/ios/v1/plans/current`; and `POST /api/ios/v1/workouts/<id>/execution` with
+`change: substitution|addition`, read back against the frozen plan item. Constraints, suitability,
+e1RM overrides and withdrawals, and declared breaks stay web/CLI-only — they have no iOS route and no
+app surface, so they are not Siri candidates and each would need an iOS route and form first (owner
+decision 2026-12-01). Bulk import and profile editing stay app-only.
 
 ## 7. Numbers and model estimates
 
@@ -268,9 +273,12 @@ Create `docs/acceptance/device/17-int-9-siri-ai.md` at acceptance and add the ro
 
 ## 13. Open decisions before implementation
 
-1. The exact 9b-2 set (constraints, suitability, e1RM overrides, breaks) after the first write cut.
-2. Skills content approval (three skills, wording).
-3. The privacy note for Apple-hosted Siri and the health-class fields already in the read-only intents.
+Decided 2026-12-01: 9b-2 is prescription settings and in-workout substitution/addition;
+constraints, suitability, e1RM overrides and withdrawals, and declared breaks are web/CLI-only and
+out of Siri scope.
+
+1. Skills content approval (three skills, wording).
+2. The privacy note for Apple-hosted Siri and the health-class fields already in the read-only intents.
 
 ## 14. References
 

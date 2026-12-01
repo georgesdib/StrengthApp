@@ -214,11 +214,25 @@ decision 2026-12-01). Bulk import and profile editing stay app-only.
 
 ## 9. Privacy and security
 
-- Siri AI is an Apple-hosted surface. Record which envelopes and parameters it may see. The
-  read-only intents already expose readiness and training context. No intent carries a symptom, a
-  free-text note or a clinical detail: symptom logging was dropped on 2026-12-01. The bearer token
-  and pairing credential stay in the app's API client and are never intent parameters. The privacy
-  note enumerates the parameters an intent may carry and the OS consent.
+- Siri AI is an Apple-hosted surface: the athlete's spoken request and the values an intent returns
+  are processed by Apple under the OS Siri consent. The app's Chat-model consent toggles cover the
+  DeepSeek path, not the Siri surface; the OS consent is the Siri consent surface (owner decision
+  2026-11-30/2026-12-01).
+- **Approved privacy note (2026-12-01).** It enumerates what Siri may see:
+  - read-only intents: readiness status, coverage and the score where the overview carries it; the
+    planned or recorded sessions with lift names, loads, reps and RIR; progression; the weekly
+    review, attendance and compliance facts;
+  - the 9c estimate intent: those facts plus the athlete's estimate question (exercise, field, date);
+  - write intents: only the values the athlete dictates — sRPE, load/reps/RIR, form rating, readiness
+    answers, the deload decision, prescription settings, a substitution choice — plus the server's
+    response and the read-back.
+  It also records what never leaves: the bearer token and pairing credential (they stay in the app's
+  API client and are never intent parameters), any symptom, note or clinical text (symptom logging
+  was dropped on 2026-12-01), the MCP endpoint, token and tool catalogue, and raw HealthKit samples.
+- **Placement.** This section and `ADR-INT-024` are the canonical note. At adoption, one paragraph is
+  added under **Settings → Intelligence**, shown with the Siri integration, and a short section is
+  added to `USER-GUIDE.md`, so the athlete can see what the surface carries before enabling a write.
+  The note is in place before the first write intent is enabled.
 - No onscreen entity donation, no cross-app actions, no MCP endpoint/token/catalogue exposed to Siri.
 - Skills are advisory; they cannot override determinism or authorise a write.
 - The 9c estimate intent sends the same facts to the selected model under the existing model
@@ -267,7 +281,8 @@ Create `docs/acceptance/device/17-int-9-siri-ai.md` at acceptance and add the ro
 - Onscreen entity donation and cross-app actions.
 - MCP as a Siri transport.
 - Model estimates being applied to a prescription.
-- Bulk/profile/constraint forms by voice; Siri opens the app.
+- Bulk import and profile editing by voice; Siri opens the app. Constraint, suitability, e1RM-override
+  and declared-break forms are web/CLI-only and not Siri candidates.
 - Symptom logging, symptom write intents and an authenticated iOS symptom route (dropped 2026-12-01).
 - Watch Siri if the 27.3 API is not available there.
 
@@ -275,10 +290,10 @@ Create `docs/acceptance/device/17-int-9-siri-ai.md` at acceptance and add the ro
 
 Decided 2026-12-01: 9b-2 is prescription settings and in-workout substitution/addition;
 constraints, suitability, e1RM overrides and withdrawals, and declared breaks are web/CLI-only and
-out of Siri scope.
+out of Siri scope. The Siri privacy note is approved and published in §9; its Settings paragraph and
+user-guide section ship with the surface at adoption.
 
 1. Skills content approval (three skills, wording).
-2. The privacy note for Apple-hosted Siri and the health-class fields already in the read-only intents.
 
 ## 14. References
 

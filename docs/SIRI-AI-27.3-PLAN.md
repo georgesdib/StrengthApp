@@ -339,7 +339,7 @@ Create `docs/acceptance/device/17-int-9-siri-ai.md` at acceptance and add the ro
 - Symptom logging, symptom write intents and an authenticated iOS symptom route (dropped 2026-12-01).
 - Watch Siri if the 27.3 API is not available there.
 
-## 13. Open decisions before implementation
+## 13. Decisions recorded before implementation
 
 Decided 2026-12-01: 9b-2 is prescription settings and in-workout substitution/addition;
 constraints, suitability, e1RM overrides and withdrawals, and declared breaks are web/CLI-only and

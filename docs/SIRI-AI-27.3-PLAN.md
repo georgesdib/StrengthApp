@@ -39,7 +39,8 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
 2. iPhone on iOS 27.3; watch on watchOS 27.3 if the watch surface is included. The owner is not in
    the EU, so the preview is available.
 3. `ADR-INT-024` accepted at the adoption gate.
-4. A green baseline: `./scripts/ci.sh` on the current 27.0 project before the target change.
+4. [x] Green baseline: `./scripts/ci.sh` passed on the current 27.0 project, owner-confirmed
+   2026-12-01. Xcode version and tested commit were not captured.
 5. No preview code is written before 1–3 hold. The draft is the only artifact now.
 
 ## 3. What already exists

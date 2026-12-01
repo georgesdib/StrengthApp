@@ -22,29 +22,30 @@ that build and are superseded by the checks here.
 - [x] `scripts/ci.sh` passes: watch build, phone build, embedded watch app, and 598 unit tests
       with 1 skipped and 0 failures.
 
-### Physical device — re-run pending
+### Physical device — re-run complete (owner-confirmed 2026-12-01)
 
-- [ ] Starting a workout on the phone shows the active card immediately; opening the app during a
+- [x] Starting a workout on the phone shows the active card immediately; opening the app during a
       watch workout starts the active card when none exists.
-- [ ] With the iPhone locked and the app not open, start a set on the Apple Watch: a **Rest on
+- [x] With the iPhone locked and the app not open, start a set on the Apple Watch: a **Rest on
       Apple Watch** notification appears with the remaining time (notifications allowed).
-- [ ] Tapping it opens the app and starts the workout card with the correct remaining countdown;
+- [x] Tapping it opens the app and starts the workout card with the correct remaining countdown;
       the card survives locking the phone again.
-- [ ] The next rest on the watch updates the same card in the background with no notification or
+- [x] The next rest on the watch updates the same card in the background with no notification or
       tap, and the card shows **Next set on Apple Watch** between rests.
-- [ ] Finishing or abandoning the workout on the watch removes the card.
-- [ ] With the app open when the watch rest starts, the card starts directly without a
+- [x] Finishing or abandoning the workout on the watch removes the card.
+- [x] With the app open when the watch rest starts, the card starts directly without a
       notification.
-- [ ] Control Center **Workout card** starts the active card without opening the app when a
+- [x] Control Center **Workout card** starts the active card without opening the app when a
       workout is already active, and does nothing on a blank Today screen; a later watch rest
       updates that card with no notification.
-- [ ] A phone-owned rest shows **+15 s** / **Skip** and wins over a watch rest; a watch-owned rest
+- [x] A phone-owned rest shows **+15 s** / **Skip** and wins over a watch rest; a watch-owned rest
       shows **Rest on Apple Watch** and no controls.
-- [ ] No duplicate card after relaunch, and a rest that ended while the app was closed does not
+- [x] No duplicate card after relaunch, and a rest that ended while the app was closed does not
       leave a countdown at zero.
-- [ ] With notifications denied, no phone alert appears; the watch rest notification and watch
+- [x] With notifications denied, no phone alert appears; the watch rest notification and watch
       screen still work.
-- [ ] The notification permission prompt appears when pairing the watch, not at launch.
+- [x] The notification permission prompt appears when pairing the watch, not at launch.
+Owner confirmation: complete 2026-12-01. Device and build identifiers were not recorded.
 
 ### Limits
 

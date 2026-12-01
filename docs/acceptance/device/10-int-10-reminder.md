@@ -23,8 +23,8 @@ waived as above; this update does not re-open it.
 **Status 2026-12-01 — closed on sustained use.** The owner reports the reminder has been delivering
 correctly in ordinary use for some time and closes the remaining physical-device checks on that
 statement. The checklist below was not individually re-run; it is kept as the procedure a future
-audit would follow, not as pending work. The watch-only suppression gap recorded in the plan is
-unchanged.
+audit would follow, not as pending work. The watch-only suppression behaviour is a recorded design
+choice (no remote push), not a limitation awaiting work.
 
 ## Automated
 

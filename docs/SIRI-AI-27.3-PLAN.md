@@ -168,7 +168,8 @@ For a question about overall current training, use the training overview skill. 
 
 - Add a `SiriEvaluations` suite beside the intent unit tests. Minimum cases: last workout, overview,
   weekly review, exercise progression, average duration, an empty-window answer, an unknown exercise,
-  and one free-form paraphrase per intent.
+  and one free-form paraphrase per intent. The full matrix — cases, fixtures and pass criteria — is
+  [SIRI-EVALUATIONS.md](SIRI-EVALUATIONS.md).
 - The suite runs on the physical device, not only the simulator.
 
 ## 6. 9b — write intents
@@ -298,8 +299,8 @@ decision 2026-12-01). Bulk import and profile editing stay app-only.
 - Unit: metadata presence, parameter validation, digest formatting, snippet rendering,
   `IndexedEntity` lookup, skills-bundle validation, write-intent routing with a mocked client,
   idempotency replay, and the 400/409/410 error mapping.
-- `SiriEvaluations`: the cases in §5.5 plus one write confirmation, one validation-failure case and
-  the scheduled-deload accept/defer/dismiss states.
+- `SiriEvaluations`: the cases in [SIRI-EVALUATIONS.md](SIRI-EVALUATIONS.md), including one write
+  confirmation, one validation-failure case and the scheduled-deload accept/defer/dismiss states.
 - 9c: a fresh model call, no cache/reuse, timeout/no-key/offline returns authoritative-only, the
   label appears in the snippet, and the authoritative values match the plain intent.
 - `scripts/check-shortcut-phrases.sh` stays green; add the skills check if implemented.

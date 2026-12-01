@@ -61,6 +61,8 @@ app presents and records that authority.
   skills, Spotlight, evaluation and device-acceptance plan for INT-9.
   The canonical scope and gates are in the portfolio Training Intelligence plan; this file owns the
   client implementation detail.
+- [Siri evaluations](SIRI-EVALUATIONS.md) — the INT-9 case matrix: read-only, write, 9b-2 and 9c
+  cases with their fixtures and pass criteria. Planning only; the suite is 9a work under 27.3.
 - [Model estimates](MODEL-ESTIMATES.md) — Phase 0 (INT-14) client plan for the labelled,
   never-applied model-estimate channel: shape, display rules, surfaces, tests and privacy. The
   server/web half and the decision are in the portfolio plan and ADR-INT-025.

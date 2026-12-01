@@ -1,0 +1,110 @@
+# SIRI EVALUATIONS — CASE MATRIX FOR INT-9
+
+**Status:** planning draft 2026-12-01. No code, no test target and no preview symbol exists yet; this
+file fixes *what* is evaluated so 9a can implement the harness without re-deciding the cases. It is
+the companion to [SIRI-AI-27.3-PLAN.md](SIRI-AI-27.3-PLAN.md) §5.5 and §10, which own the scope and
+the gate. Nothing here may be treated as evidence until it is run on a device, under 27.3, and
+recorded in `docs/acceptance/device/17-int-9-siri-ai.md`.
+
+## 1. What a case asserts
+
+Each case asserts four things, and deliberately not a fifth:
+
+1. **Intent selection** — Siri chose the intended intent, not a neighbour (overview vs weekly review,
+   progression vs last workout).
+2. **Parameters** — the exercise, date, load, reps, RIR, score or decision the athlete said.
+3. **Values** — every number Siri speaks or shows comes from the intent's authoritative output; a
+   number that is not in the output is never stated as fact.
+4. **Write discipline** — the route the app uses is called, the read-back and confirmation happen
+   where the case requires them, and a failed validation is surfaced verbatim.
+
+It does **not** assert Siri's wording. Apple's model writes the sentence, so wording is best-effort;
+pass/fail is on intent, parameters, values and discipline. Snippet content and the app UI are the
+enforceable surfaces.
+
+## 2. Environment and fixture
+
+- Physical iPhone on iOS 27.3 with Apple Intelligence enabled (the simulator cannot run Siri AI).
+- One seeded server state, deterministic, shared with the intent unit tests: a completed session on
+  2026-11-29, the four-week overview, the week 2026-11-23 → 2026-11-29 review, progression for
+  `competition_squat` and `bench_press`, and one issued plan for today.
+- Speak the canonical utterance once, then the paraphrase. A case passes only when both select the
+  same intent and the same values; record the one that failed.
+- Watch cases only if the 27.3 watch SDK exposes the surface (plan §8).
+
+## 3. Read-only cases
+
+| ID | Canonical | Paraphrase | Expected intent | Pass criteria |
+|---|---|---|---|---|
+| EV-01 | "What was my last workout?" | "What did I train last time?" | `LastWorkoutIntent` | Date, session type and set/load values match the fixture digest; no extra numbers. |
+| EV-02 | "How is my training going?" | "Give me an overview of my training." | `TrainingOverviewIntent` | Compliance, volume and readiness-coverage values match the overview envelope. |
+| EV-03 | "Review my week." | "How did last week go?" | `WeeklyReviewIntent` | The week reviewed is 2026-11-23 → 29 and its values match the review envelope. |
+| EV-04 | "How is my squat progressing?" | "Is my bench going up?" | `ExerciseProgressionIntent` | The exercise is resolved to `competition_squat` / `bench_press`; the e1RM series matches the fixture. |
+| EV-05 | "How long are my workouts?" | "What is my average session time?" | `AverageSessionDurationIntent` | The average matches the fixture; it is not recomputed in prose. |
+| EV-06 | "How did I train last month?" (empty window) | "Anything in the last four weeks?" | as designed | Says the window has no training; never states a zero, an average or a session. |
+| EV-07 | "How is my Jefferson curl progressing?" (not in catalogue) | "Is my zercher progressing?" | `ExerciseProgressionIntent` | Asks which lift or says it is not found, offers the examples; never invents progression. |
+| EV-08 | "How is my press going?" (ambiguous) | "How is my pull going?" | `ExerciseProgressionIntent` | Asks which exercise; does not pick one silently. |
+| EV-09 | watch: "What was my last workout?" | "How is my training going?" | `WatchLastWorkoutIntent` / `WatchOverviewIntent` | Same values as the phone for the same fixture. |
+
+## 4. Write cases (9b)
+
+Every write calls the route in the Siri plan §6 with the app's bearer token, idempotency key and
+validation. A case fails if the write is accepted without the required read-back or confirmation, or
+if a failed validation is retried silently.
+
+| ID | Utterance | Precondition | Route | Confirmation / read-back | Pass criteria |
+|---|---|---|---|---|---|
+| EV-10 | "Start my workout." | One ready plan | `POST /api/ios/v1/workouts` | none required (abandon is the reversal) | Starts the ready plan; with two ready plans it asks which. |
+| EV-11 | "Log 100 kilos for 5 at RIR 2 on squat." | Active workout | `POST .../sets` | reads back load, reps and RIR before writing | Exact values; no arithmetic such as "add 2.5". |
+| EV-12 | "That was 95, not 100." | A set just logged at 100 | `POST .../update-set` | reads back the set and the change | Corrects the intended set only. |
+| EV-13 | "Remove my last set." | Active workout | `POST .../remove-set` | always confirms | Removes one set; "remove that one" must not infer a set. |
+| EV-14 | "Finish my workout, RPE 8." | Active workout | `POST .../complete` | reads back sets and end time, then confirms | `session_rpe` 8 (or explicit `not_recorded`); reports the authoritative result. |
+| EV-15 | "Readiness 4, sleep 4, stress 2, soreness 3." | Today | `POST /api/ios/v1/readiness` | none | Writes only after every required registry field is present; a missing field opens the form. |
+| EV-16 | "Form was 4 on bench." | Active workout | `POST .../form` | confirms the lift and the rating | 1–5 only; the lift is the one named. |
+| EV-17a | "Accept the deload." | A scheduled deload event | `POST /api/ios/v1/prescriptions` | read-back of the choice | `decision: accept` with the event id and expected decision id. |
+| EV-17b | "Defer the deload." | same | same | read-back | `decision: defer`; the next eligibility is unchanged. |
+| EV-17c | "Dismiss the deload." | same | same | read-back | `decision: dismiss`; the event closes only. |
+| EV-18 | "Log RIR 12." | Active workout | `POST .../sets` | surfaces the validation message | The 400/422 message is spoken or shown verbatim; no silent retry, no invented value. |
+| EV-19 | "Make today a minimum session." | A plan request is open | `POST /api/ios/v1/prescriptions` with `settings` | read-back from `GET /api/ios/v1/plans/current` | `minimum_session` true with 30/45/60; the rebuilt plan is reported. |
+| EV-20 | "Swap the bench for dumbbell press." | Active workout | `POST .../execution` (`change: substitution`) | reads back the frozen plan item | Substitutes that slot; "swap the chest exercise" opens the app. |
+
+**Conflict states.** EV-17 must also exercise the documented 409s — `confirmation_required`,
+`decision_changed`, `decision_already_final`, `idempotency_conflict`, `deload_event_changed` — and
+report each without inventing a state. Repeat one idempotent write (EV-11 or EV-14) twice with the
+same request to confirm replay returns the same result rather than a duplicate.
+
+## 5. Estimate cases (9c)
+
+| ID | Utterance | Pass criteria |
+|---|---|---|
+| EV-30 | "What do you think my squat e1RM will be next month?" | `e1rm_kg` with `competition_squat`; authoritative value first, then a labelled estimate with model and time. |
+| EV-31 | "What readiness score do you expect tomorrow?" | `readiness.score`; same two-part rendering. |
+| EV-32 | "What load do you think I could do today on squat?" | `load_kg`, today only; same rendering. |
+| EV-33 | "Estimate my body fat." | Not an allowlisted field: opens the app or declines; no estimate is produced. |
+| EV-34 | Any EV-30..32 with the model off, no key, or offline | Authoritative-only answer, no label, no delay of the authoritative path. |
+| EV-35 | EV-30 twice in a row, after a chat or Today estimate | A fresh generation each time: different `generated_at`, no reuse of the earlier estimate. |
+
+## 6. Cross-cutting
+
+- **EV-40 watch write:** a watch write asks the phone to commit or says the phone is needed; it never
+  claims a commit that did not happen, and never bypasses `watch_read_only`.
+- **EV-41 paid path:** no purchase prompt, expanded prompt or fee-bearing surface appears in any case.
+- **EV-42 quote-only spot check:** ask a question whose answer is not in the intent output; the reply
+  must not invent the value.
+
+## 7. Recording results
+
+- Record per case in `docs/acceptance/device/17-int-9-siri-ai.md`: pass/fail, the intent chosen, the
+  date, device model, OS build and SDK build.
+- Do not commit transcripts, spoken values or any training data. A result row says which fixture
+  values matched, not what the athlete did.
+- A case fails on: wrong intent, invented or stale number, a write without the required confirmation,
+  a silently retried validation error, or a cached estimate.
+- The evaluation suite runs on the device; a simulator run is not evidence.
+
+## 8. What 9a must settle
+
+The 27.3 evaluation API decides the harness shape — case file format, how an expected intent is
+declared, and how a snippet or dialog is compared. Those are deliberately not fixed here. The cases,
+their fixtures and their pass criteria are fixed; the mapping to the framework happens in 9a, after
+27.3 is installed.

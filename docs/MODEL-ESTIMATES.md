@@ -38,23 +38,24 @@ estimates: [
   fills them from the actual call.
 - Chat uses the JSON envelope `{answer, suggestions, estimates}`. A prose fallback omits the
   estimates; no regex or trailing-block extraction is used.
-- A number in the prose must be present in the facts or in `estimates`. On the device,
-  `NarrativeValidator` is extended to accept the estimate values as allowed numbers; every other
-  number is still rejected.
+- A number in the prose must be present in the facts or in `estimates`. On the device an
+  estimate's value grounds its own number; a number in neither is reported beside the explanation,
+  because the validator is length-only (owner decision 2026-11-30).
 - On the server, an ungrounded prose number is a **warning, not a hard failure**: the answer is
   returned with a prominent "unverified numbers" warning and that number is not shown as an
-  estimate. The iOS client displays that warning and renders only structured estimates.
+  estimate. That warning is the server's own surface; the client never receives a server estimate
+  (§3.2).
 - No rule reads `estimates`. No "use this estimate" action exists in v1.
 
 ## 3. Client surfaces and files
 
 | Surface | Shape / file | Change |
 |---|---|---|
-| Narrative (on-device) | `GeneratedNarrative` in `IntelligenceNarrative.swift` | add `estimates: [GeneratedEstimate]`; validator allows facts + estimate values |
-| Narrative (server) | `NarrativePanel` / server narration response | decode `estimates`; render the block |
+| Narrative (on-device) | `GeneratedNarrative` in `IntelligenceNarrative.swift` | carries `estimates`; the validator is length-only and grounds an estimate's value |
+| Server shape (decode only) | `ModelEstimate` in `StrengthCore` | decodes a server `estimates[]` for fixtures and the 9c intent; no live iOS route consumes it |
 | Chat (on-device) | `ChatAnswer` in `IntelligenceChat.swift` | add `estimates`; keep `suggestions` separate |
-| Chat (DeepSeek/server) | `DeepSeekChatGenerator.swift`, `TrainingChatModel` | decode server `estimates`; render the block |
-| Today summary | `GeneratedTodaySummary` in `TodaySummaryGenerators.swift` | add `estimates`; the card already allows numbers and keeps its model footer |
+| Chat (DeepSeek) | `DeepSeekChatGenerator.swift` | asks for the same envelope and applies the rules locally; renders the block |
+| Today summary | `GeneratedTodaySummary` in `TodaySummaryGenerators.swift` | `estimates` on-device and in the DeepSeek `{overview, encouragement, estimates}` envelope, with the two-line prose fallback; the card keeps its model footer |
 | Views | `NarrativePanel`, `TrainingChatView`, Today views | labelled estimates block; authoritative-first ordering; model/time line |
 
 A shared `ModelEstimate` value type in `StrengthCore` is the decoded form. The `@Generable`

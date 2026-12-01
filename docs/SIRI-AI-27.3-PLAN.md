@@ -40,7 +40,10 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
    the EU, so the preview is available.
 3. `ADR-INT-024` accepted at the adoption gate.
 4. [x] Green baseline: `./scripts/ci.sh` passed on the current 27.0 project, owner-confirmed
-   2026-12-01. Xcode version and tested commit were not captured.
+   2026-12-01. Recorded evidence from this workspace: Xcode 27.2 (27B52), iOS 27.2 simulator runtime,
+   tree of `9afc12e` — the last commit touching app or test sources; every later commit is
+   documentation. 647 tests, 4 skipped, 0 failures. Hosted iOS CI is also green on `development` at
+   `acfb315`.
 5. No preview code is written before 1–3 hold. The draft is the only artifact now.
 
 ## 3. What already exists

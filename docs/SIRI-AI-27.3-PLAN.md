@@ -15,8 +15,8 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
   27.3; use the preview symbols directly, with no `@available` guards and no dual code path.
 - Annotate every existing intent as a Siri tool, and add Siri **write** intents for the confirmed
   contracts. The existing finish intent stays an open-finish action; a new finish intent collects
-  sRPE and completes. The symptom intent waits for a new authenticated iOS route. Every write calls
-  the same route and validation as the app.
+  sRPE and completes. Every write calls the same route and validation as the app. Symptom logging is
+  not planned (owner decision 2026-12-01).
 - Ship a `Skills.skillsbundle`, host the existing snippet views in `CardSnippet`, use the 27.3
   semantic Spotlight index, and add a `SiriEvaluations` suite.
 - Python remains the only authority for training numbers. Siri may quote the values in the intent
@@ -124,8 +124,8 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
 idempotency key, validation and device rules. No Siri-only route, no client-side training
 calculation, no fabricated values. Siri reads back the parsed action and asks for confirmation when
 the action is irreversible, destructive or ambiguous. A failed validation is surfaced verbatim, never
-retried silently. Only actions with confirmed contracts are in 9b; finish semantics and symptom
-persistence are gated as shown.
+retried silently. Only actions with confirmed contracts are in 9b; finish semantics are gated as
+shown below, and symptom logging is out of scope.
 
 | Action | Intent | Route | Confirmation / notes |
 |---|---|---|---|
@@ -138,7 +138,6 @@ persistence are gated as shown.
 | Record readiness | `RecordReadinessIntent` | `POST /api/ios/v1/readiness` | Values are validated against the effective registry; if a required field is missing, open the form rather than guess |
 | Form rating | `RecordFormIntent` | `POST .../form` | 1–5 plus optional note; confirm the lift and rating |
 | Scheduled deload | `ScheduledDeloadIntent` | `POST /api/ios/v1/prescriptions` with `scheduled_deload_decision: {event_id, decision, expected_decision_id}` | Accept/defer/dismiss; the current contract has **no defer date** (date-based postponement retired); the idempotency header is the operation identity; handle 409 `confirmation_required`, `decision_changed`, `decision_already_final`, `idempotency_conflict`, `deload_event_changed` without inventing a state. |
-| Symptom | `LogSymptomIntent` — **blocked** | **new authenticated iOS route required** | Backend prerequisite: bearer + Idempotency-Key, existing validation and attribution, append-only persistence. `POST /api/state/symptom` is the unauthenticated web/CLI surface and is not acceptable. Confirm region, level, timing, settle answer and optional attribution before appending. |
 
 **Verified contract note (2026-11-29).** The scheduled-deload field is implemented: the backend
 `POST /api/ios/v1/prescriptions` accepts `scheduled_deload_decision: {event_id, decision,
@@ -146,11 +145,10 @@ expected_decision_id}`, and `API.md` documents it. `confirmations` accepts only 
 deload decision. There is no defer date in the current contract. The missing piece was the plan's
 state mapping, now in the table above.
 
-**Backend prerequisite — authenticated iOS symptom write.** Add `POST /api/ios/v1/symptoms` (name
-to be fixed in the contract) with device bearer auth, Idempotency-Key, the existing symptom and
-attribution validation, and the same append-only persistence as the web/CLI path; update the iOS
-contract, server tests and the iOS client service. Only then can `LogSymptomIntent` exist. This is
-not an action the app already supports on iOS and is not part of the first write cut.
+**Symptom logging is not planned.** The app has no iOS symptom capture, and the owner dropped the
+feature on 2026-12-01. No authenticated iOS symptom route, client service, contract change or
+`LogSymptomIntent` is added. `POST /api/state/symptom` stays the web/CLI surface, unchanged, and the
+Progress screen keeps displaying the server-computed back-symptom summary.
 
 **Watch.** Execution writes stay phone-committed. A watch Siri write either asks the phone to commit
 or reports that the phone is needed; it never bypasses `watch_read_only`.
@@ -212,11 +210,10 @@ read back safely. Bulk import and profile editing stay app-only; Siri opens the 
 ## 9. Privacy and security
 
 - Siri AI is an Apple-hosted surface. Record which envelopes and parameters it may see. The
-  read-only intents already expose readiness and training context; the planned symptom intent will
-  carry the region, level, timing, settle answer, optional note and attribution the athlete
-  dictates. The bearer token and pairing credential stay in the app's API client and are never
-  intent parameters. The privacy note enumerates those parameters and the OS consent before the
-  symptom intent is enabled.
+  read-only intents already expose readiness and training context. No intent carries a symptom, a
+  free-text note or a clinical detail: symptom logging was dropped on 2026-12-01. The bearer token
+  and pairing credential stay in the app's API client and are never intent parameters. The privacy
+  note enumerates the parameters an intent may carry and the OS consent.
 - No onscreen entity donation, no cross-app actions, no MCP endpoint/token/catalogue exposed to Siri.
 - Skills are advisory; they cannot override determinism or authorise a write.
 - The 9c estimate intent sends the same facts to the selected model under the existing model
@@ -252,8 +249,6 @@ Create `docs/acceptance/device/16-int-9-siri-ai.md` at acceptance and add the ro
       `session_rpe` or explicit `not_recorded`, reads back, confirms and reports the completion.
 - [ ] Readiness, form rating and scheduled-deload writes round-trip and reject bad input; the deload
       accept/defer/dismiss states and the 409 conflict states are exercised.
-- [ ] The symptom intent is absent until the authenticated iOS route exists and passes its own
-      contract tests; then the symptom write round-trips.
 - [ ] The 9c estimate intent returns a fresh labelled estimate with the authoritative value; a
       timeout/no-key/offline run returns authoritative-only; no prior estimate is reused.
 - [ ] Watch Siri (if included) answers and defers execution writes to the phone.
@@ -268,15 +263,14 @@ Create `docs/acceptance/device/16-int-9-siri-ai.md` at acceptance and add the ro
 - MCP as a Siri transport.
 - Model estimates being applied to a prescription.
 - Bulk/profile/constraint forms by voice; Siri opens the app.
+- Symptom logging, symptom write intents and an authenticated iOS symptom route (dropped 2026-12-01).
 - Watch Siri if the 27.3 API is not available there.
 
 ## 13. Open decisions before implementation
 
-1. The authenticated iOS symptom route is a backend prerequisite (name, contract, tests); it is not
-   a Siri-only change.
-2. The exact 9b-2 set (constraints, suitability, e1RM overrides, breaks) after the first write cut.
-3. Skills content approval (three skills, wording).
-4. The privacy note for Apple-hosted Siri and the health-class fields already in the read-only intents.
+1. The exact 9b-2 set (constraints, suitability, e1RM overrides, breaks) after the first write cut.
+2. Skills content approval (three skills, wording).
+3. The privacy note for Apple-hosted Siri and the health-class fields already in the read-only intents.
 
 ## 14. References
 

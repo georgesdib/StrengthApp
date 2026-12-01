@@ -20,6 +20,12 @@ genuinely week-stable statement may cover later days. Automated tests cover the 
 300-character limit, and both later-day reuse and the day-scoped fallback. Physical delivery remains
 waived as above; this update does not re-open it.
 
+**Status 2026-12-01 — closed on sustained use.** The owner reports the reminder has been delivering
+correctly in ordinary use for some time and closes the remaining physical-device checks on that
+statement. The checklist below was not individually re-run; it is kept as the procedure a future
+audit would follow, not as pending work. The watch-only suppression gap recorded in the plan is
+unchanged.
+
 ## Automated
 
 - [x] `xcodebuild test -only-testing:StrengthAppTests/NudgeSchedulerTests` — 18 tests, 0 failures.

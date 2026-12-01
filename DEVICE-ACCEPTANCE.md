@@ -19,10 +19,10 @@ Split on 2026-11-21; no record content was changed.
 | INT-7b-2 HomeKit scenes | Complete, owner-confirmed 2026-11-15 | [07-int-7b-2-homekit.md](docs/acceptance/device/07-int-7b-2-homekit.md) |
 | INT-7b-3 Action button and watch Siri | Complete, owner-confirmed 2026-11-15 | [08-int-7b-3-action-watch-siri.md](docs/acceptance/device/08-int-7b-3-action-watch-siri.md) |
 | INT-7c Shortcuts start and finish | Complete, owner-confirmed 2026-11-15 | [09-int-7c-shortcuts.md](docs/acceptance/device/09-int-7c-shortcuts.md) |
-| INT-10 Daily reminder | Implemented 2026-11-16; server cue added 2026-11-29; physical delivery still waived 2026-11-18 | [10-int-10-reminder.md](docs/acceptance/device/10-int-10-reminder.md) |
+| INT-10 Daily reminder | Implemented 2026-11-16; server cue 2026-11-29; **closed 2026-12-01** on sustained correct use (owner); watch-only suppression gap documented | [10-int-10-reminder.md](docs/acceptance/device/10-int-10-reminder.md) |
 | INT-13 Today summary | Closed by owner decision 2026-11-17 | [11-int-13-today-summary.md](docs/acceptance/device/11-int-13-today-summary.md) |
 | INT-11 Explain | Closed by owner decision 2026-11-17 | [12-int-11-explain.md](docs/acceptance/device/12-int-11-explain.md) |
 | Watch rest mirror and Home scene diagnostics | Rest-mirror re-run and Home scene device checks complete, owner-confirmed 2026-12-01 | [13-watch-rest-mirror.md](docs/acceptance/device/13-watch-rest-mirror.md) |
 | Unified offline execution | Physical user testing done, owner-confirmed 2026-11-25 | [14-offline-execution.md](docs/acceptance/device/14-offline-execution.md) |
 | Readiness registry | **Waived by owner 2026-11-25** — installation declined; simulator live acceptance passed | [15-readiness-registry.md](docs/acceptance/device/15-readiness-registry.md) |
-| INT-14 model estimates | **Closed by owner decision 2026-12-01** — no device run; automated and simulator coverage only | [16-int-14-model-estimates.md](docs/acceptance/device/16-int-14-model-estimates.md) |
+| INT-14 model estimates | **Closed 2026-12-01 by owner decision** — no device run; automated and simulator coverage only; no further acceptance planned | [16-int-14-model-estimates.md](docs/acceptance/device/16-int-14-model-estimates.md) |

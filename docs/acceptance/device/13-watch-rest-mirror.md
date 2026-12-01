@@ -1,5 +1,12 @@
 _Part of the device acceptance record. Index: [DEVICE-ACCEPTANCE.md](../../../DEVICE-ACCEPTANCE.md). Content preserved verbatim._
 
+## 2026-12-01 — Home scene issue fixed (owner-confirmed)
+
+The owner confirms the Home scene issue is fixed. No device/build identifiers or separate physical
+re-run results were supplied. The scene-change and workout start/end checkboxes in the historical
+2026-11-21 record below remain unchecked because completion of those specific hardware checks was
+not separately confirmed.
+
 ## 2026-11-26 — first physical run failed; workout-scoped card and notification fallback
 
 **Status 2026-11-26:** the owner reported that logging a set on the Apple Watch and resting produced

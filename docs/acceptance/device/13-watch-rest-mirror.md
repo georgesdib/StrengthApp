@@ -2,10 +2,9 @@ _Part of the device acceptance record. Index: [DEVICE-ACCEPTANCE.md](../../../DE
 
 ## 2026-12-01 — Home scene issue fixed (owner-confirmed)
 
-The owner confirms the Home scene issue is fixed. No device/build identifiers or separate physical
-re-run results were supplied. The scene-change and workout start/end checkboxes in the historical
-2026-11-21 record below remain unchecked because completion of those specific hardware checks was
-not separately confirmed.
+The owner confirms the Home scene fix and reports testing the phone-to-watch scene change and
+watch-triggered workout start/end scenes; all pass. This closes the remaining Home scene hardware
+checks. Device and build identifiers were not recorded.
 
 ## 2026-11-26 — first physical run failed; workout-scoped card and notification fallback
 
@@ -61,7 +60,7 @@ Owner confirmation: complete 2026-12-01. Device and build identifiers were not r
 - A rest that ends while the phone is suspended can leave the resting card showing **Ready** until
   the next watch message, the app opens, or the card is dismissed.
 
-# Watch rest mirror and Home scene diagnostics — implemented, device run pending (2026-11-21)
+# Watch rest mirror and Home scene diagnostics — status as of 2026-11-21
 
 **Status 2026-11-21:** the phone now mirrors a rest that starts on the Apple Watch as its Live
 Activity, and the watch reports what it knows about the phone's Home scenes so a scene that does not
@@ -90,7 +89,7 @@ build installed, Test start scene ran the scene from the watch alone.
       `ran` / `homeMissing` / `sceneMissing` / `failed` with a line the watch can show.
 - [x] `scripts/ci.sh` (watch build, phone build, embedded watch): 529 tests, 1 skipped, 0 failures.
 
-## Physical device — not run
+## Physical device — Home scene checks complete; rest-mirror checks superseded by 2026-11-26 re-run
 
 - [ ] Start a set on the Apple Watch; within a few seconds the phone's Lock Screen shows the rest
       countdown with **Rest on Apple Watch** and no **+15 s** / **Skip**.
@@ -100,10 +99,11 @@ build installed, Test start scene ran the scene from the watch alone.
 - [ ] A rest started on the phone is not replaced by a watch rest, and vice versa.
 - [x] The watch shows the Home scene mapping the phone chose (now under watch **Settings**, after
       the Today screen was returned to training).
-- [ ] Changing the scene on the phone reaches the watch within a few seconds without re-pairing.
+- [x] Changing the scene on the phone reaches the watch within a few seconds without re-pairing.
 - [x] **Test start scene** runs the scene from the watch alone (watch **Settings** → Test start scene).
-- [ ] Starting a workout on the watch runs the start scene; finishing or discarding runs the end scene.
+- [x] Starting a workout on the watch runs the start scene; finishing or discarding runs the end scene.
 - [x] If a scene does not run, the watch names the case instead of failing silently.
 
-Owner confirmation: partial, 2026-11-21 · Build 07c2725 (phone and watch) · iPhone 16 Pro Max +
-Apple Watch · mapping and Test start scene pass; rest mirror and workout transitions still pending.
+Owner confirmation as of 2026-11-21: partial · Build 07c2725 (phone and watch) · iPhone 16 Pro Max +
+Apple Watch · mapping and Test start scene pass. The later Home scene test completion is recorded
+above; rest-mirror coverage is recorded in the 2026-11-26 re-run section.

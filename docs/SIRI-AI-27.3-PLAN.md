@@ -97,6 +97,59 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
   and forbidden numeric claims; wire it into `scripts/ci.sh` if the bundle format allows a stable
   check.
 
+**Owner-approved wording (2026-12-01; planning draft only, not yet packaged in the app).**
+
+`Skills/training-overview/SKILL.md`:
+
+````markdown
+---
+name: training-overview
+description: Use when the athlete asks for a broad summary of current training or how training is going.
+---
+
+# Training overview
+
+For a broad question about current training, use `TrainingOverviewIntent`.
+
+Answer from the facts returned by the app. You may summarize those facts, but do not calculate, extrapolate, or invent training values, readiness judgments, or prescriptions. Do not present an estimate as an authoritative result.
+
+If the app returns incomplete or empty information, say so plainly rather than filling in missing details. For a question about a particular exercise or a completed week, use the corresponding skill instead.
+````
+
+`Skills/exercise-progression/SKILL.md`:
+
+````markdown
+---
+name: exercise-progression
+description: Use when the athlete asks how a particular exercise or lift is progressing.
+---
+
+# Exercise progression
+
+For a question about the progression of a particular exercise or lift, use `ExerciseProgressionIntent`.
+
+If the exercise is unclear, ask which one the athlete means. Answer only with the progression facts returned by the app. Do not calculate a trend, infer a cause, recommend a load, or turn an observed change into a training prescription.
+
+If the app cannot resolve the exercise or does not return progression information, say so and offer to open the app.
+````
+
+`Skills/weekly-review/SKILL.md`:
+
+````markdown
+---
+name: weekly-review
+description: Use when the athlete asks for a review of a completed training week.
+---
+
+# Weekly review
+
+For a review of a completed training week, use `WeeklyReviewIntent`.
+
+Summarize only the facts returned by the app. Do not fill gaps, calculate additional totals, infer readiness, or create a prescription. If the result does not cover what the athlete asked about, explain that and offer to open the app.
+
+For a question about overall current training, use the training overview skill. For a question about a particular exercise, use the exercise progression skill.
+````
+
 ### 5.3 Snippet cards
 
 - Wrap the existing value-in snippet views in `CardSnippet`. The views already render through
@@ -293,7 +346,8 @@ constraints, suitability, e1RM overrides and withdrawals, and declared breaks ar
 out of Siri scope. The Siri privacy note is approved and published in §9; its Settings paragraph and
 user-guide section ship with the surface at adoption.
 
-1. Skills content approval (three skills, wording).
+**Resolved 2026-12-01:** owner approved the three Skills wording drafts in §5.2; bundle implementation
+remains gated with INT-9.
 
 ## 14. References
 

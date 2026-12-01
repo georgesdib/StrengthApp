@@ -236,7 +236,7 @@ read back safely. Bulk import and profile editing stay app-only; Siri opens the 
 
 ## 11. Device acceptance
 
-Create `docs/acceptance/device/16-int-9-siri-ai.md` at acceptance and add the row to
+Create `docs/acceptance/device/17-int-9-siri-ai.md` at acceptance and add the row to
 `DEVICE-ACCEPTANCE.md`. Checklist:
 
 - [ ] Install and launch on iOS 27.3; the app still builds from a clean checkout on Xcode 27.3.

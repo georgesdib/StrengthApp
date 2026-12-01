@@ -1,11 +1,12 @@
 # SIRI AI 27.3 — IMPLEMENTATION, TEST AND DEVICE-ACCEPTANCE PLAN
 
-**Status:** draft 2026-11-29. **Not started.** Work happens on branch `siri-intelligence` in this
-repository, with the coordinated portfolio branch of the same name. The branch was merged to
-`development` on 2026-11-30 carrying only INT-14 (`MODEL-ESTIMATES.md`) and this draft; **no Siri
-preview code merges until the adoption gate is accepted.** Gated on Xcode 27.3 and iOS 27.3 being
-installed on the owner's iPhone (and watch, if 27.3 exposes Siri AI there), and on acceptance of
-portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in the
+**Status:** draft 2026-11-29; SDK-independent prework in progress. **27.3-specific implementation
+and adoption not started.** Work happens on branch `siri-intelligence` in this repository, with the
+coordinated portfolio branch of the same name. The branch was merged to `development` on 2026-11-30
+carrying only INT-14 (`MODEL-ESTIMATES.md`) and this draft; **no Siri preview code merges until the
+adoption gate is accepted.** Gated on Xcode 27.3 and iOS 27.3 being installed on the owner's iPhone
+(and watch, if 27.3 exposes Siri AI there), and on acceptance of portfolio `ADR-INT-024`. The
+canonical cross-repository scope and gates are in the
 [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/TRAINING-INTELLIGENCE.md)
 §INT-9; this file owns the client build, tests and physical-device acceptance.
 
@@ -28,23 +29,32 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
 ## 2. Branch, preconditions and environment
 
 - Siri work continues on branch `siri-intelligence`; the matching portfolio branch carries the plan
-  and ADR. The Siri surface merges only after the adoption gate and owner acceptance. The branch was
-  merged to `development` on 2026-11-30 with INT-14 only, because INT-14 has no 27.3 dependency.
+  and ADR. SDK-independent preparation may proceed on this branch before adoption, but the Siri
+  preview surface merges only after the adoption gate and owner acceptance. The branch was merged to
+  `development` on 2026-11-30 with INT-14 only, because INT-14 has no 27.3 dependency.
 - No preview code is written on `development`.
+- Keep all pre-27.3 preparation branch-only; it is not adoption evidence and must preserve the 27.0
+  deployment targets and CI's existing Xcode/SDK/destination configuration. Source-level static
+  validation may be wired into `scripts/ci.sh` without changing that configuration.
 - Cross-repository links point at `development`, where these documents now live.
 
-**Preconditions.**
+**Preconditions for 27.3-specific implementation and adoption.**
 
 1. Xcode 27.3 with the 27.3 SDK on the MacBook.
 2. iPhone on iOS 27.3; watch on watchOS 27.3 if the watch surface is included. The owner is not in
    the EU, so the preview is available.
 3. `ADR-INT-024` accepted at the adoption gate.
-4. [x] Green baseline: `./scripts/ci.sh` passed on the current 27.0 project, owner-confirmed
-   2026-12-01. Recorded evidence from this workspace: Xcode 27.2 (27B52), iOS 27.2 simulator runtime,
-   tree of `9afc12e` — the last commit touching app or test sources; every later commit is
-   documentation. 647 tests, 4 skipped, 0 failures. Hosted iOS CI is also green on `development` at
-   `acfb315`.
-5. No preview code is written before 1–3 hold. The draft is the only artifact now.
+4. [x] Green baseline on the 27.0 project, owner-confirmed 2026-12-01: `./scripts/ci.sh` passed at
+   source/test tree `9afc12e` using Xcode 27.2 (27B52) and the iOS 27.2 simulator runtime: 647 tests,
+   4 skipped, 0 failures. This baseline predates the Skills prework and CI lint hook; the static
+   validator and shell syntax pass separately, but full Xcode CI has not been rerun with them.
+   Hosted iOS CI is also green on `development` at `acfb315`.
+
+Before 1–3 hold, SDK-independent preparation may proceed only on `siri-intelligence`. This includes
+the static Skills bundle and validator, documentation, fixtures and tests that use no 27.3 symbols.
+Do not change deployment targets, CI SDK selection, entitlements or preview runtime behavior; do not
+claim device acceptance. 27.3-specific APIs, integrated preview behavior, device acceptance,
+adoption and merging remain gated on 1–3.
 
 ## 3. What already exists
 
@@ -60,8 +70,10 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
   `WatchProgressionIntent`.
 - Snippet views, intent unit tests, metadata merging into `StrengthApp.app`, and
   `scripts/check-shortcut-phrases.sh`.
-- `CardSnippet`, the skills bundle, the semantic Spotlight index and `SiriEvaluations` do **not**
-  exist yet; they are 9a.
+- SDK-independent prework now includes the approved Skills markdown files and a static validator on
+  this branch. Xcode packaging and runtime consumption remain unverified until the 27.3 SDK is
+  available. `CardSnippet`, the semantic Spotlight index and the `SiriEvaluations` harness remain
+  unimplemented; their 27.3-specific work is in 9a.
 
 ## 4. Project and CI changes
 
@@ -94,13 +106,11 @@ portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in t
   only `name` and `description`, Markdown body ≤10,000 characters, no scripts or reference files.
 - Three narrow skills: **training overview**, **exercise progression**, **weekly review**. Each says
   when to use which intent and that spoken values come from the app.
-- No number is hardcoded in a skill. No skill states a load, e1RM, RIR, set count, readiness verdict,
-  gate or prescription as static text.
-- Add a small validation script (for example `scripts/check-siri-skills.sh`) for frontmatter, size,
-  and forbidden numeric claims; wire it into `scripts/ci.sh` if the bundle format allows a stable
-  check.
+- `scripts/check-siri-skills.sh` validates the exact bundle contents, frontmatter, approved
+  descriptions and body size; `scripts/ci.sh` runs it before the Xcode builds.
 
-**Owner-approved wording (2026-12-01; planning draft only, not yet packaged in the app).**
+**Owner-approved wording (2026-12-01; copied into `StrengthApp/Skills.skillsbundle/` as branch-only
+prework; Xcode packaging and 27.3 runtime behavior remain unverified).**
 
 `Skills/training-overview/SKILL.md`:
 

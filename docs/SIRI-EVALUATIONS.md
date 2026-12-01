@@ -1,10 +1,11 @@
 # SIRI EVALUATIONS — CASE MATRIX FOR INT-9
 
-**Status:** planning draft 2026-12-01. No code, no test target and no preview symbol exists yet; this
-file fixes *what* is evaluated so 9a can implement the harness without re-deciding the cases. It is
-the companion to [SIRI-AI-27.3-PLAN.md](SIRI-AI-27.3-PLAN.md) §5.5 and §10, which own the scope and
-the gate. Nothing here may be treated as evidence until it is run on a device, under 27.3, and
-recorded in `docs/acceptance/device/17-int-9-siri-ai.md`.
+**Status:** case matrix drafted 2026-12-01. SDK-independent Skills content and its static validator
+are prework; the evaluation harness, test target and preview symbols do not exist yet. This file fixes
+*what* is evaluated so 9a can implement the harness without re-deciding the cases. It is the
+companion to [SIRI-AI-27.3-PLAN.md](SIRI-AI-27.3-PLAN.md) §5.5 and §10, which own the scope and the
+gate. Nothing here may be treated as evidence until it is run on a device, under 27.3, and recorded
+in `docs/acceptance/device/17-int-9-siri-ai.md`.
 
 ## 1. What a case asserts
 

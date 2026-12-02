@@ -5,16 +5,17 @@ and adoption not started.** Work happens on branch `siri-intelligence` in this r
 coordinated portfolio branch of the same name. The branch was merged to `development` on 2026-11-30
 carrying only INT-14 (`MODEL-ESTIMATES.md`) and this draft, and again on 2026-12-02 carrying the
 SDK-independent prework (skills bundle, validator, write-contract tests); **no Siri preview code
-merges until the adoption gate is accepted.** Gated on Xcode 27.3 and iOS 27.3 being installed on the owner's iPhone
-(and watch, if 27.3 exposes Siri AI there), and on acceptance of portfolio `ADR-INT-024`. The
-canonical cross-repository scope and gates are in the
+merges until the adoption gate is accepted.** Gated on Xcode 27.3 and iOS 27.3 being installed on
+the owner's iPhone (the watch has no Siri surface; watchOS 27.3 does not receive the Siri SDK), and
+on acceptance of portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in the
 [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/TRAINING-INTELLIGENCE.md)
 §INT-9; this file owns the client build, tests and physical-device acceptance.
 
 ## 1. Decision summary
 
-- The owner's iPhone and watch are the only targets. Raise both deployment targets from 27.0 to
-  27.3; use the preview symbols directly, with no `@available` guards and no dual code path.
+- The owner's iPhone is the only Siri target. Raise the iPhone deployment target from 27.0 to 27.3;
+  the watch stays at 27.0 because watchOS 27.3 does not receive the Siri SDK. Use the preview symbols
+  directly, with no `@available` guards and no dual code path.
 - Annotate the five read-only intents in 9a, and the lifecycle and Siri **write** intents in 9b, for
   the confirmed contracts. The existing finish intent stays an open-finish action; a new finish intent
   collects sRPE and completes. Every write calls the same route and validation as the app. Symptom logging is
@@ -43,8 +44,8 @@ canonical cross-repository scope and gates are in the
 **Preconditions for 27.3-specific implementation and adoption.**
 
 1. Xcode 27.3 with the 27.3 SDK on the MacBook.
-2. iPhone on iOS 27.3; watch on watchOS 27.3 if the watch surface is included. The owner is not in
-   the EU, so the preview is available.
+2. iPhone on iOS 27.3 (the watch is not a Siri target; watchOS 27.3 does not receive the SDK). The
+   owner is not in the EU, so the preview is available.
 3. `ADR-INT-024` accepted at the adoption gate.
 4. [x] Green baseline on the 27.0 project, owner-confirmed 2026-12-01: `./scripts/ci.sh` passed at
    source/test tree `9afc12e` using Xcode 27.2 (27B52) and the iOS 27.2 simulator runtime: 647 tests,
@@ -83,8 +84,9 @@ adoption and merging remain gated on 1–3.
 
 ## 4. Project and CI changes
 
-- `StrengthApp.xcodeproj/project.xcproj`: `IPHONEOS_DEPLOYMENT_TARGET` 27.0 → 27.3 and
-  `WATCHOS_DEPLOYMENT_TARGET` 27.0 → 27.3. Do not add per-declaration availability guards.
+- `StrengthApp.xcodeproj/project.xcproj`: `IPHONEOS_DEPLOYMENT_TARGET` 27.0 → 27.3. Leave
+  `WATCHOS_DEPLOYMENT_TARGET` at 27.0: watchOS 27.3 does not receive the Siri SDK, so the watch app
+  keeps its existing stable intents. Do not add per-declaration availability guards.
 - `.github/workflows/ios-ci.yml`: move `DEVELOPER_DIR` to the Xcode 27.3 application once the
   runner image provides it; keep the Xcode 27 project format.
 - `scripts/ci.sh`: no destination change expected; confirm after the SDK change.
@@ -108,6 +110,7 @@ adoption and merging remain gated on 1–3.
 - Read-only `perform()` stays side-effect-free. Lifecycle effects remain the user-configured
   HomeKit/Shortcuts actions, not training mutations.
 - `RestActivityIntents` are `LiveActivityIntent`s, not Siri tools; leave them unannotated.
+- The watch intents are not annotated: watchOS 27.3 does not receive the Siri SDK (§8).
 
 ### 5.2 Skills bundle
 
@@ -189,7 +192,7 @@ For a question about overall current training, use the training overview skill. 
 
 - Wrap the existing value-in snippet views in `CardSnippet`. The views already render through
   `ImageRenderer`; this is a host wrapper, not a redesign.
-- Snippets stay on the phone if the watch SDK does not expose `CardSnippet`.
+- Snippets stay on the phone; the watch has no Siri surface (§8).
 
 ### 5.4 Spotlight
 
@@ -239,8 +242,8 @@ feature on 2026-12-01. No authenticated iOS symptom route, client service, contr
 `LogSymptomIntent` is added. `POST /api/state/symptom` stays the web/CLI surface, unchanged, and the
 Progress screen keeps displaying the server-computed back-symptom summary.
 
-**Watch.** Execution writes stay phone-committed. A watch Siri write either asks the phone to commit
-or reports that the phone is needed; it never bypasses `watch_read_only`.
+**Watch.** Out of scope. watchOS 27.3 does not receive the Siri SDK, so there is no watch Siri read
+or write surface; execution writes stay phone-committed through the app, unchanged.
 
 **Offline.** Reuse the existing offline ledger where the app already supports it. If a write cannot
 be made durable, say so; do not accept and drop it.
@@ -334,10 +337,11 @@ decision 2026-12-01). Bulk import and profile editing stay app-only.
 
 ## 8. Watch
 
-- Include watch Siri only if the 27.3 SDK exposes the API there. Raise the watch target with the
-  phone. Intents are dialog-only; snippets stay on the phone. Execution writes remain phone-committed.
-- If the API is absent, keep the watch on the existing stable intents and record the verification;
-  do not claim a watch Siri surface.
+- **Out of scope.** watchOS 27.3 does not receive the Siri SDK, so this pass claims no watch Siri
+  surface. The watch keeps its existing stable intents (Action button, open-finish, and the watch
+  overview/progression/review intents), its own app, and its snippets stay on the phone.
+- The watch deployment target stays at 27.0; no watch intent is annotated, evaluated or accepted for
+  Siri, and this is recorded rather than left conditional.
 
 ## 9. Privacy and security
 
@@ -413,7 +417,6 @@ Create `docs/acceptance/device/17-int-9-siri-ai.md` at acceptance and add the ro
       slot, confirm, write, and report the effective settings read back afterwards.
 - [ ] The 9c estimate intent returns a fresh labelled estimate with the authoritative value; a
       timeout/no-key/offline run returns authoritative-only; no prior estimate is reused.
-- [ ] Watch Siri (if included) answers and defers execution writes to the phone.
 - [ ] No paid/expanded prompt or purchase appears.
 
 ## 12. Out of scope / deferred
@@ -426,7 +429,8 @@ Create `docs/acceptance/device/17-int-9-siri-ai.md` at acceptance and add the ro
 - Bulk import and profile editing by voice; Siri opens the app. Constraint, suitability, e1RM-override
   and declared-break forms are web/CLI-only and not Siri candidates.
 - Symptom logging, symptom write intents and an authenticated iOS symptom route (dropped 2026-12-01).
-- Watch Siri if the 27.3 API is not available there.
+- Watch Siri: watchOS 27.3 does not receive the Siri SDK, so there is no watch surface (decided
+  2026-12-02).
 
 ## 13. Decisions recorded before implementation
 
@@ -442,6 +446,9 @@ remains gated with INT-9.
 finish and form-rating contracts carry a note only when the athlete dictates it, and the privacy note
 is loosened to match. The set-identification, readiness-registry and settings/substitution protocols
 in §6 are normative, and skills runtime acceptance is separate from static validation.
+
+**Decided 2026-12-02:** watchOS 27.3 does not receive the Siri SDK. Watch Siri is out of scope, the
+watch deployment target stays at 27.0, and no watch intent is annotated or accepted for Siri.
 
 ## 14. References
 

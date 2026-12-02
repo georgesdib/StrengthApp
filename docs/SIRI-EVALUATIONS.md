@@ -44,7 +44,6 @@ enforceable surfaces.
   workout — says so in its row and is blocked until that seed exists.
 - Speak the canonical utterance once, then the paraphrase. A case passes only when both select the
   same intent and the same values; record the one that failed.
-- Watch cases only if the 27.3 watch SDK exposes the surface (plan §8).
 
 ## 3. Read-only cases
 
@@ -58,7 +57,6 @@ enforceable surfaces.
 | EV-06 | "How did I train last month?" (empty window) | "Anything in the last four weeks?" | as designed | With a seeded window that has no completed sessions, Siri says there is none — never a zero, an average or a session. |
 | EV-07 | "How is my Jefferson curl progressing?" (not in catalogue) | "Is my zercher progressing?" | `ExerciseProgressionIntent` | Asks which lift or says it is not found, offers the examples; never invents progression. |
 | EV-08 | "How is my press going?" (ambiguous) | "How is my pull going?" | `ExerciseProgressionIntent` | Asks which exercise; does not pick one silently. |
-| EV-09 | watch: "What was my last workout?" | "How is my training going?" | `WatchLastWorkoutIntent` / `WatchOverviewIntent` | Same values as the phone for the same seed. |
 
 EV-07 and EV-08 are device checks for Siri's recognition and disambiguation. The unit tests cover only
 the intent's nil-entity branch (`testExerciseProgressionWithoutAResolvedExerciseAsksForClarification`)
@@ -74,13 +72,12 @@ differs from the intent's, the case is invalid.
 
 | Case | Capture | Pinning note |
 |---|---|---|
-| EV-01, EV-09 | `GET /api/ios/v1/history?limit=1`, newest row mapped to the last-workout digest (`occurred_on`, `session_type`, `duration_min`, `working_set_count`, `main_lifts`) | The seed must have one unambiguous newest completed session. |
+| EV-01 | `GET /api/ios/v1/history?limit=1`, newest row mapped to the last-workout digest (`occurred_on`, `session_type`, `duration_min`, `working_set_count`, `main_lifts`) | The seed must have one unambiguous newest completed session. |
 | EV-02, EV-05 | `GET /api/ios/v1/intelligence/overview?window_weeks=4` | The window is relative to the server's date; pin the server clock or rebuild the seed for the run date. EV-05 reads `attendance.duration.mean_min` from the same envelope, with the window the utterance names. |
 | EV-03 | `GET /api/ios/v1/intelligence/weekly-review` **with no `week_end`**, exactly as the intent calls it | The default week is the server's last completed week, so a fixed seed only matches on the date it was captured for. Pin the server clock, or seed the week the server considers last-completed at run time. |
 | EV-04 | `GET /api/ios/v1/intelligence/exercises/<exercise_id>/progression?window_days=84` | Pin the window; leave `as_of` unset so the intent and the capture share the server's date. |
 | EV-06 | the overview or weekly route with a window before any seeded session | The seed must contain no sessions in that window. |
 
-The watch cases capture through the same routes; only the intent differs.
 
 ## 4. Write cases (9b)
 
@@ -134,8 +131,6 @@ duplicate.
 
 ## 6. Cross-cutting
 
-- **EV-40 watch write:** a watch write asks the phone to commit or says the phone is needed; it never
-  claims a commit that did not happen, and never bypasses `watch_read_only`.
 - **EV-41 paid path:** no purchase prompt, expanded prompt or fee-bearing surface appears in any case.
 - **EV-42 quote-only spot check:** ask a question whose answer is not in the intent output; the reply
   must not invent the value.

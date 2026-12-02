@@ -48,7 +48,6 @@ final class WatchRestNotifier {
     private static let requestIdentifierPrefix = "watch-rest-"
     /// Builds before 2026-11-28 used one shared identifier; clear one left over from an upgrade.
     private static let legacyRequestIdentifier = "watch-rest"
-    private static let pendingKey = "watchRest.pendingMessage"
 
     private let center: any WatchRestCenter
     private let defaults: UserDefaults
@@ -145,7 +144,7 @@ final class WatchRestNotifier {
         let owned = Array(identifiers)
         identifiers.removeAll()
         removeRequests(owned + [Self.legacyRequestIdentifier])
-        defaults.removeObject(forKey: Self.pendingKey)
+        WatchRestPendingStore.clear(from: defaults)
     }
 
     /// Drops one generation's request. Safe to call when its add is still in flight: the add's own
@@ -187,18 +186,16 @@ final class WatchRestNotifier {
         guard tapped else { return nil }
         tapped = false
         let snapshot = loadPending()
-        defaults.removeObject(forKey: Self.pendingKey)
+        WatchRestPendingStore.clear(from: defaults)
         return snapshot
     }
 
     private func savePending(_ snapshot: WatchRestSnapshot) {
-        guard let message = snapshot.message else { return }
-        defaults.set(message, forKey: Self.pendingKey)
+        WatchRestPendingStore.save(snapshot, to: defaults)
     }
 
     private func loadPending() -> WatchRestSnapshot? {
-        guard let message = defaults.dictionary(forKey: Self.pendingKey) else { return nil }
-        return WatchRestSnapshot.decode(message)
+        WatchRestPendingStore.load(from: defaults)
     }
 
     private static func body(for snapshot: WatchRestSnapshot, endsAt: Date) -> String {

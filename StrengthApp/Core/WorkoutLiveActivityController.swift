@@ -25,6 +25,10 @@ final class WorkoutLiveActivityController {
     /// logged immediately after the workout started. It is applied once the request returns.
     private var pendingState: WorkoutActivityAttributes.ContentState?
     private var isStarting = false
+    /// Set when a start was refused because the app was not active, or when ActivityKit threw.
+    /// The next foreground activation retries it, so a rest logged during a transition does not
+    /// lose its card for the rest of the session.
+    private var retryPendingStart = false
     private let log = Logger(subsystem: "com.georgesdibpersonalteam.StrengthApp", category: "WorkoutActivity")
 
     /// The activity the system still lists. An activity ended outside this object — for example by
@@ -38,6 +42,9 @@ final class WorkoutLiveActivityController {
     }
 
     var hasActivity: Bool { activity != nil }
+    /// A request is in flight. A caller that wants to start a different state must leave the
+    /// in-flight start alone; the controller applies the latest state when the request returns.
+    var isStartingCard: Bool { isStarting }
     var isShowingPhoneRest: Bool {
         activity != nil && currentState?.phase == .resting && currentState?.source == .phone
     }
@@ -70,6 +77,7 @@ final class WorkoutLiveActivityController {
         guard let first = activities.first else { return }
         stored = first
         currentState = first.content.state
+        retryPendingStart = false
         for extra in activities.dropFirst() {
             Task { await extra.end(nil, dismissalPolicy: .immediate) }
         }
@@ -118,6 +126,9 @@ final class WorkoutLiveActivityController {
 
     private func show(_ state: WorkoutActivityAttributes.ContentState) -> Bool {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            // The setting can be changed in iOS Settings while the app is parked; a later
+            // foreground activation re-checks it instead of writing the rest off permanently.
+            retryPendingStart = true
             log.error("Live Activities are disabled for Strength")
             return false
         }
@@ -126,6 +137,7 @@ final class WorkoutLiveActivityController {
             // A card now exists, so any watch rest prompt it supersedes is stale.
             WatchRestNotifier.shared.cancel()
             currentState = state
+            retryPendingStart = false
             let content = content(for: state)
             Task { await current.update(content) }
             return true
@@ -133,7 +145,13 @@ final class WorkoutLiveActivityController {
         // Starting is foreground-only; a background start is refused by ActivityKit and must be
         // replaced by the notification fallback instead of failing silently.
         guard UIApplication.shared.applicationState == .active else {
-            log.debug("Workout card start skipped: the app is not active")
+            // Keep the most recent state and try again once the scene is active. This is the
+            // case where a rest is logged just as an alert, Control Centre or the app switcher
+            // takes the scene out of the active state.
+            currentState = state
+            pendingState = state
+            retryPendingStart = true
+            log.debug("Workout card start deferred: the app is not active")
             return false
         }
         WatchRestNotifier.shared.cancel()
@@ -160,6 +178,7 @@ final class WorkoutLiveActivityController {
                 }
                 self.stored = requested
                 self.isStarting = false
+                self.retryPendingStart = false
                 self.log.info(
                     "Started workout Live Activity for \(state.workoutId, privacy: .public)"
                 )
@@ -172,13 +191,23 @@ final class WorkoutLiveActivityController {
                 }
             } catch {
                 self?.stored = nil
-                self?.currentState = nil
                 self?.isStarting = false
-                self?.pendingState = nil
+                self?.retryPendingStart = true
                 self?.log.error("Could not start the workout Live Activity: \(error.localizedDescription, privacy: .public)")
             }
         }
         return true
+    }
+
+    /// Retries a start that was deferred while the scene was inactive or that ActivityKit
+    /// refused. Called on every foreground activation. A missing card is the only case that
+    /// retries; an existing card is already current.
+    func retryPendingStartIfNeeded() {
+        guard retryPendingStart, !isStarting, activity == nil, let state = currentState else {
+            return
+        }
+        retryPendingStart = false
+        _ = show(state)
     }
 
     // MARK: - Active
@@ -213,12 +242,14 @@ final class WorkoutLiveActivityController {
         guard workoutId.isEmpty || showing.isEmpty || showing == workoutId else { return }
         stored = nil
         currentState = nil
+        retryPendingStart = false
         Task { await current.end(nil, dismissalPolicy: .immediate) }
     }
 
     func endAll() {
         stored = nil
         currentState = nil
+        retryPendingStart = false
         Task { await Self.closeAll() }
     }
 

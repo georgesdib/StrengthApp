@@ -44,6 +44,26 @@ final class WatchRestMirrorTests: XCTestCase {
         )
     }
 
+    func testPendingStoreRoundTripsTheNewestRestAndClears() throws {
+        let suite = "watch-rest-pending-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let snapshot = WatchRestSnapshot(
+            launchId: "L1",
+            sequence: 7,
+            sessionId: "S1",
+            endsAt: Date(timeIntervalSince1970: 1_800_000_000),
+            exerciseLabel: "Bench Press",
+            workoutId: "W1"
+        )
+
+        WatchRestPendingStore.save(snapshot, to: defaults)
+
+        XCTAssertEqual(WatchRestPendingStore.load(from: defaults), snapshot)
+        WatchRestPendingStore.clear(from: defaults)
+        XCTAssertNil(WatchRestPendingStore.load(from: defaults))
+    }
+
     // MARK: - Policy
 
     private let now = Date(timeIntervalSince1970: 1_800_000_000)

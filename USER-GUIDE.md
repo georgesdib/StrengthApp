@@ -220,7 +220,8 @@ the Apple Watch uses one extra step for the first rest:
   starting the card, and the notification is replaced at each rest until a card exists;
 - tap the notification (or its **Show countdown** action) to open the app and start the workout
   card, anchored to the rest's original end time so the countdown is correct even if the tap was
-  late;
+  late; if the **Workout card** control is in Control Center or on the Action button, it starts the
+  same countdown without opening the app;
 - after that the card stays for the workout and later rests, extensions and skips update it in the
   background with no further taps or notifications;
 - if the app is already open when the watch reports a rest, the card starts directly;
@@ -246,7 +247,8 @@ The first rest timer asks for notification permission. If allowed, the app sched
 notification for the rest end. The same permission lets a watch rest alert the phone when it
 cannot start the workout card:
 
-- the notification plays the system sound and follows the phone's vibration/silent settings;
+- the notification is time-sensitive, plays the system sound and follows the phone's
+  vibration/silent settings, so a Focus mode does not silently delay it;
 - it carries a **Done** action; tapping either the action or the notification opens the app and
   clears the alert (it does not yet deep-link directly into the active workout);
 - extension reschedules the notification;
@@ -366,6 +368,8 @@ still comes from the server's recorded sets.
 - **HealthKit** — opt-in readiness import.
 - **Daily reminder** — one nudge a day at a time you choose.
 - **Today summary** — the two-part prose block at the top of Today.
+- **Live Activities** — whether the Lock Screen and Dynamic Island workout card can start; when
+  iOS has it off for Strength, the row links straight to the iOS setting.
 - **Model estimates** — labelled model numbers beside the plan's values, on by default.
 - **Forget this device** — removes the local token; the server-side device record is managed
   separately with the server CLI.
@@ -376,7 +380,9 @@ The top of **Today** can carry a short block in two parts: **Where you stand**, 
 your readiness and the session in front of you, and **Nudge**, a line or two of direct coaching from
 the server's coaching cue. It uses the same model you selected for Chat: Apple Intelligence on the
 iPhone, or DeepSeek. The model writes the Nudge from the cue; when the model is unavailable, the cue
-is shown as written.
+is shown as written. Once you finish a workout, the facts include the session you actually
+completed — the working sets, tonnage, duration and main lifts from your server — so **Where you
+stand** discusses that workout instead of a plan that has already been consumed.
 
 With DeepSeek selected, loading the card sends your readiness (including the readiness cue) and
 four-week training facts to DeepSeek.

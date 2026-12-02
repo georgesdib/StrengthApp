@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import XCTest
 
 @testable import StrengthApp
@@ -61,6 +62,33 @@ final class InMemoryTokenStore: TokenStoring {
 
     func load() -> String? {
         token
+    }
+
+    func delete() {
+        token = nil
+    }
+}
+
+/// Mimics the Keychain before the first unlock: the token exists, but a read returns nil. This is
+/// how a background launch used to look like an unpaired device.
+final class LockableTokenStore: TokenStoring {
+    var token: String?
+    var isLocked: Bool
+
+    init(token: String? = nil, isLocked: Bool = false) {
+        self.token = token
+        self.isLocked = isLocked
+    }
+
+    func save(_ token: String) throws {
+        guard !isLocked else {
+            throw KeychainError.unexpectedStatus(errSecInteractionNotAllowed)
+        }
+        self.token = token
+    }
+
+    func load() -> String? {
+        isLocked ? nil : token
     }
 
     func delete() {

@@ -1141,9 +1141,56 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Recovers a pairing that was stored but unreadable at launch, instead of asking for a new
+    /// code. The token is device-only and readable only while unlocked, so a background wake
+    /// before the first unlock makes `tokens.load()` return nil: `onLaunch` then showed Pair
+    /// iPhone and left the owner there until the app was killed and reopened. On the first
+    /// foreground pass the token is readable again, so adopt it and carry on with the stored
+    /// device. A deliberate forget deletes the token, so it never resurrects here.
+    private func resumeStoredPairingIfNeeded() -> Bool {
+        guard phase == .pairing,
+              let token = tokens.load(),
+              let pairedDevice = store.device,
+              let savedURL = store.serverURL,
+              let baseURL = try? IOSAPIClient.validatedBaseURL(savedURL) else {
+            return false
+        }
+        session = IOSSession(
+            baseURL: baseURL,
+            token: token,
+            deviceID: pairedDevice.deviceID
+        )
+        device = pairedDevice
+        serverURLText = savedURL
+        pairedServerURL = savedURL
+        pairingLabelText = pairedDevice.label
+        pairingError = nil
+        phase = .paired
+        if let session {
+            watchPairing.currentWorkout = { [weak self] in self?.activeWorkout }
+            watchPairing.onRelayedWorkout = { [weak self] workout in
+                self?.adoptRelayedWorkout(workout)
+            }
+            watchPairing.onWatchStatus = { [weak self] status in
+                Task { @MainActor in
+                    await self?.settleWatchReconciliation(status)
+                }
+            }
+            watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
+        }
+        ensureWorkoutCard()
+        return true
+    }
+
     func appBecameActive() async {
+        // A background wake can create this model before the phone is unlocked. Recover the stored
+        // pairing before the ordinary launch path can decide the device is unpaired.
+        if resumeStoredPairingIfNeeded() {
+            await refresh()
+        }
         await reauthorizeHealthKitIfNeeded()
         drainRestActivityChanges()
+        WorkoutLiveActivityController.shared.retryPendingStartIfNeeded()
         // The scene is active now, so a card that could not start during launch or a transition
         // gets another chance.
         ensureWorkoutCard()
@@ -1308,6 +1355,10 @@ final class AppModel: ObservableObject {
         var overview: String?
         var longevityFacts: String?
         await loadLongevity()
+        var completedWorkout: String?
+        if consent.includesPlanData {
+            completedWorkout = await completedWorkoutFactText()
+        }
         if consent.includesPlanData, let session {
             let toolbox = ChatToolbox(client: client, session: session)
             overview = try? await toolbox.trainingOverview(asOf: nil, windowWeeks: 4)
@@ -1328,9 +1379,61 @@ final class AppModel: ObservableObject {
             leadLift: planned?.focusName,
             leadLoadKg: planned?.focusLoadKg,
             overviewFacts: overview,
+            completedWorkout: completedWorkout,
             longevity: longevityFacts,
             cue: consent.includesPlanData ? today?.coaching : nil
         )
+    }
+
+    /// The server's compact history row for the session completed today. The summary card needs
+    /// this because the plan is consumed at workout start: after a finish the facts otherwise
+    /// describe a day with no session, and the model writes as if the training were still ahead.
+    private func completedWorkoutFactText() async -> String? {
+        let day = today?.date ?? Self.isoDate()
+        if let completed = sessions.first(where: { $0.occurredOn == day }) {
+            return Self.completedWorkoutText(completed)
+        }
+        guard let session else { return nil }
+        guard let page = try? await client.history(session: session, limit: 5) else {
+            return nil
+        }
+        guard let completed = page.sessions.first(where: { $0.occurredOn == day }) else {
+            return nil
+        }
+        return Self.completedWorkoutText(completed)
+    }
+
+    private static func completedWorkoutText(_ session: HistorySession) -> String {
+        var parts: [String] = []
+        if let label = session.workoutLabel, !label.isEmpty {
+            parts.append(label)
+        } else if let type = session.sessionType, !type.isEmpty {
+            parts.append(sessionLabel(type))
+        } else {
+            parts.append("Workout")
+        }
+        if let working = session.workingSetCount {
+            parts.append("\(working) working sets")
+        } else if let sets = session.setCount {
+            parts.append("\(sets) sets")
+        }
+        if let tonnage = session.tonnageKg, tonnage > 0 {
+            parts.append("\(summaryNumber(tonnage)) kg tonnage")
+        }
+        if let minutes = session.durationMin, minutes > 0 {
+            parts.append("\(summaryNumber(minutes)) min")
+        }
+        var text = parts.joined(separator: ", ")
+        if let lifts = session.mainLifts, !lifts.isEmpty {
+            // The summary prompt forbids canonical ids; hand it ordinary names from the start so
+            // the model cannot leak one into the card.
+            text += ". Main lifts: " + lifts.map(sessionLabel).joined(separator: ", ")
+        }
+        return text + "."
+    }
+
+    private static func summaryNumber(_ value: Double) -> String {
+        value == value.rounded() ? String(Int(value)) : String(format: "%.1f", value)
     }
 
     /// The day, the readiness answer, the issued plan, the consent choices, the server cue and the
@@ -1347,8 +1450,12 @@ final class AppModel: ObservableObject {
             planId = "-"
         }
         let cue = today?.coaching
+        let completedWorkout = sessions.first {
+            $0.occurredOn == (today?.date ?? "")
+        }?.sessionId ?? "-"
         return [
             today?.date ?? "",
+            completedWorkout,
             String(today?.readiness?.hasEntry ?? false),
             String(today?.readiness?.isLogged ?? false),
             score,
@@ -1570,6 +1677,7 @@ final class AppModel: ObservableObject {
         guard let workout = activeWorkout,
               workout.status == "in_progress",
               !offlineFinishPending else { return false }
+        guard !WorkoutLiveActivityController.shared.isStartingCard else { return true }
         guard !WorkoutLiveActivityController.shared.hasActivity else { return true }
         if let endDate = restTimer.endDate, restTimer.isRunning {
             return WorkoutLiveActivityController.shared.startRest(

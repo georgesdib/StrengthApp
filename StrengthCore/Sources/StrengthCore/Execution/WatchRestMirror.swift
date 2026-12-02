@@ -55,6 +55,30 @@ public struct WatchRestSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+/// The newest watch rest the phone could not turn into a card yet. It is the fallback the
+/// Lock Screen notification points at, and Control Center reads it to start the card without
+/// waiting for a tap on that notification.
+public enum WatchRestPendingStore {
+    public static let key = "watchRest.pendingMessage"
+
+    public static func save(
+        _ snapshot: WatchRestSnapshot,
+        to defaults: UserDefaults = .standard
+    ) {
+        guard let message = snapshot.message else { return }
+        defaults.set(message, forKey: key)
+    }
+
+    public static func load(from defaults: UserDefaults = .standard) -> WatchRestSnapshot? {
+        guard let message = defaults.dictionary(forKey: key) else { return nil }
+        return WatchRestSnapshot.decode(message)
+    }
+
+    public static func clear(from defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key)
+    }
+}
+
 /// What the phone does with one delivery.
 public enum WatchRestMirrorPolicy {
     public enum Action: Equatable, Sendable {

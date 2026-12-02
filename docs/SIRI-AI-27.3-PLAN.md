@@ -14,9 +14,9 @@ canonical cross-repository scope and gates are in the
 
 - The owner's iPhone and watch are the only targets. Raise both deployment targets from 27.0 to
   27.3; use the preview symbols directly, with no `@available` guards and no dual code path.
-- Annotate every existing intent as a Siri tool, and add Siri **write** intents for the confirmed
-  contracts. The existing finish intent stays an open-finish action; a new finish intent collects
-  sRPE and completes. Every write calls the same route and validation as the app. Symptom logging is
+- Annotate the five read-only intents in 9a, and the lifecycle and Siri **write** intents in 9b, for
+  the confirmed contracts. The existing finish intent stays an open-finish action; a new finish intent
+  collects sRPE and completes. Every write calls the same route and validation as the app. Symptom logging is
   not planned (owner decision 2026-12-01).
 - Ship a `Skills.skillsbundle`, host the existing snippet views in `CardSnippet`, use the 27.3
   semantic Spotlight index, and add a `SiriEvaluations` suite.
@@ -435,6 +435,11 @@ user-guide section ship with the surface at adoption.
 
 **Resolved 2026-12-01:** owner approved the three Skills wording drafts in §5.2; bundle implementation
 remains gated with INT-9.
+
+**Resolved 2026-12-02 (plan audit):** 9a is read-only; start, open-finish and every write are 9b. The
+finish and form-rating contracts carry a note only when the athlete dictates it, and the privacy note
+is loosened to match. The set-identification, readiness-registry and settings/substitution protocols
+in §6 are normative, and skills runtime acceptance is separate from static validation.
 
 ## 14. References
 

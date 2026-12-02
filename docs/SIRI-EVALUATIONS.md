@@ -1,7 +1,8 @@
 # SIRI EVALUATIONS — CASE MATRIX FOR INT-9
 
-**Status:** case matrix drafted 2026-12-01, revised 2026-12-02 to bind the read-only cases to the
-fixtures that actually exist and to mark the one value assertion that has none. SDK-independent Skills
+**Status:** case matrix drafted 2026-12-01, revised 2026-12-02: first to bind the read-only cases to
+the fixtures that actually exist, then to capture expected values from a recorded seed instead of
+pinning numbers. SDK-independent Skills
 content and its static validator are prework; the evaluation harness, test target and preview symbols
 do not exist yet. This file fixes
 *what* is evaluated so 9a can implement the harness without re-deciding the cases. It is the
@@ -25,7 +26,7 @@ It does **not** assert Siri's wording. Apple's model writes the sentence, so wor
 pass/fail is on intent, parameters, values and discipline. Snippet content and the app UI are the
 enforceable surfaces.
 
-## 2. Environment and fixture
+## 2. Environment and seed
 
 - Physical iPhone on iOS 27.3 with Apple Intelligence enabled (the simulator cannot run Siri AI).
 - **Seed.** A disposable server on the phone's network, seeded with a deterministic scenario and paired

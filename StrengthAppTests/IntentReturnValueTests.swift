@@ -26,5 +26,15 @@ final class IntentReturnValueTests: XCTestCase {
         XCTAssertEqual(answer.value, "Workout started.")
     }
 
+    func testExerciseProgressionWithoutAResolvedExerciseAsksForClarification() async throws {
+        let provider = StubIntentProvider()
+        IntentServices.register(provider)
+
+        let result = try await ExerciseProgressionIntent().perform()
+
+        XCTAssertEqual(result.value, "Name an exercise, for example your main lift.")
+        XCTAssertTrue(provider.progressionCalls.isEmpty)
+    }
+
     private func requireStringOutput<I: AppIntent>(_: I) where I.PerformResult: ReturnsValue<String> {}
 }

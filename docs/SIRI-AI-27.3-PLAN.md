@@ -46,9 +46,12 @@ canonical cross-repository scope and gates are in the
 3. `ADR-INT-024` accepted at the adoption gate.
 4. [x] Green baseline on the 27.0 project, owner-confirmed 2026-12-01: `./scripts/ci.sh` passed at
    source/test tree `9afc12e` using Xcode 27.2 (27B52) and the iOS 27.2 simulator runtime: 647 tests,
-   4 skipped, 0 failures. This baseline predates the Skills prework and CI lint hook; the static
-   validator and shell syntax pass separately, but full Xcode CI has not been rerun with them.
+   4 skipped, 0 failures. This original baseline predates the Skills prework and CI lint hook.
    Hosted iOS CI is also green on `development` at `acfb315`.
+   **Post-prework CI rerun (owner-confirmed 2026-12-02):** CI passed on `siri-intelligence` after the
+   Skills validator and client-test additions, including commit `2cda693` (`test(siri): cover
+   remove-set API contract`). The confirmation did not include the Xcode/simulator versions or test
+   count.
 
 Before 1–3 hold, SDK-independent preparation may proceed only on `siri-intelligence`. This includes
 the static Skills bundle and validator, documentation, fixtures and tests that use no 27.3 symbols.

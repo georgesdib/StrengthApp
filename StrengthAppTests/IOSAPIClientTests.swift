@@ -273,7 +273,11 @@ final class IOSAPIClientTests: XCTestCase {
         XCTAssertEqual(history.offset, 0)
         XCTAssertEqual(history.sessions.count, 2)
         XCTAssertEqual(history.sessions[0].sessionId, "s2")
+        XCTAssertEqual(history.sessions[0].occurredOn, "2026-11-06")
+        XCTAssertEqual(history.sessions[0].sessionType, "squat")
         XCTAssertEqual(history.sessions[0].setCount, 12)
+        XCTAssertEqual(history.sessions[0].workingSetCount, 9)
+        XCTAssertEqual(history.sessions[0].tonnageKg, 3450.5)
         XCTAssertEqual(history.sessions[1].mainLifts, ["Competition Deadlift"])
         XCTAssertEqual(history.sessions[1].needsReview, 1)
 

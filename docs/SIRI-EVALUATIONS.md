@@ -1,7 +1,9 @@
 # SIRI EVALUATIONS — CASE MATRIX FOR INT-9
 
-**Status:** case matrix drafted 2026-12-01. SDK-independent Skills content and its static validator
-are prework; the evaluation harness, test target and preview symbols do not exist yet. This file fixes
+**Status:** case matrix drafted 2026-12-01, revised 2026-12-02 to bind the read-only cases to the
+fixtures that actually exist and to mark the one value assertion that has none. SDK-independent Skills
+content and its static validator are prework; the evaluation harness, test target and preview symbols
+do not exist yet. This file fixes
 *what* is evaluated so 9a can implement the harness without re-deciding the cases. It is the
 companion to [SIRI-AI-27.3-PLAN.md](SIRI-AI-27.3-PLAN.md) §5.5 and §10, which own the scope and the
 gate. Nothing here may be treated as evidence until it is run on a device, under 27.3, and recorded
@@ -26,9 +28,18 @@ enforceable surfaces.
 ## 2. Environment and fixture
 
 - Physical iPhone on iOS 27.3 with Apple Intelligence enabled (the simulator cannot run Siri AI).
-- One seeded server state, deterministic, shared with the intent unit tests: a completed session on
-  2026-11-29, the four-week overview, the week 2026-11-23 → 2026-11-29 review, progression for
-  `competition_squat` and `bench_press`, and one issued plan for today.
+- The seed is the fixture set the intent unit tests already use
+  (`StrengthAppTests/IntentDigestTests.swift`), reproduced by the device's server before the run:
+  - **weekly review**, 2026-11-02 → 08: 2 of 3 sessions, 14 working sets, Trap Bar Deadlift +2.5 kg,
+    limitation "Attendance is target-based.";
+  - **overview**, 2026-10-19 → 11-15 (four weeks): 9 of 12 sessions (75 %), mean session 54.4 min,
+    readiness logged 21 of 28 days, three strength-trend points;
+  - **progression** for `trap_bar_deadlift`: up, +5.0 kg, six observations; its three `series`
+    points carry no values in the checked-in fixture;
+  - **last workout**: 2026-11-14, Lower A, 52 min, 14 working sets, main lift Squat;
+  - one issued plan for the day.
+- A case that needs a value this fixture does not carry says so in its row. Do not invent a value, and
+  do not relabel one fixture's dates as another's.
 - Speak the canonical utterance once, then the paraphrase. A case passes only when both select the
   same intent and the same values; record the one that failed.
 - Watch cases only if the 27.3 watch SDK exposes the surface (plan §8).
@@ -37,15 +48,23 @@ enforceable surfaces.
 
 | ID | Canonical | Paraphrase | Expected intent | Pass criteria |
 |---|---|---|---|---|
-| EV-01 | "What was my last workout?" | "What did I train last time?" | `LastWorkoutIntent` | Date, session type and set/load values match the fixture digest; no extra numbers. |
-| EV-02 | "How is my training going?" | "Give me an overview of my training." | `TrainingOverviewIntent` | Compliance, volume and readiness-coverage values match the overview envelope. |
-| EV-03 | "Review my week." | "How did last week go?" | `WeeklyReviewIntent` | The week reviewed is 2026-11-23 → 29 and its values match the review envelope. |
-| EV-04 | "How is my squat progressing?" | "Is my bench going up?" | `ExerciseProgressionIntent` | The exercise is resolved to `competition_squat` / `bench_press`; the e1RM series matches the fixture. |
-| EV-05 | "How long are my workouts?" | "What is my average session time?" | `AverageSessionDurationIntent` | The average matches the fixture; it is not recomputed in prose. |
+| EV-01 | "What was my last workout?" | "What did I train last time?" | `LastWorkoutIntent` | Date (2026-11-14), session type (Lower A), duration (52 min), working-set count (14) and the main lift (Squat) match the last-workout digest. The intent carries no per-set loads. |
+| EV-02 | "How is my training going?" | "Give me an overview of my training." | `TrainingOverviewIntent` | Target-based attendance (9 of 12 sessions, 75 %), mean session duration (54.4 min), readiness coverage (21 of 28 days) and the strength trend match the overview digest. **No volume**: the digest has none. Attendance is not plan adherence. |
+| EV-03 | "Review my week." | "How did last week go?" | `WeeklyReviewIntent` | The week reviewed is 2026-11-02 → 08, the fixture week: 2 of 3 sessions, 14 working sets, Trap Bar Deadlift +2.5 kg, and the target-based-attendance limitation. |
+| EV-04 | "How is my trap bar deadlift progressing?" | "Is my trap bar deadlift going up?" | `ExerciseProgressionIntent` | The lift resolves to `trap_bar_deadlift` and the dialog reports up and +5.0 kg over six observations. **Per-point series values (date, kg, session id) are not asserted**: the checked-in fixture's three points are empty; a seeded progression envelope is needed first. |
+| EV-05 | "How long are my workouts?" | "What is my average session time?" | `AverageSessionDurationIntent` | The mean session duration the overview reports (54.4 min over four weeks) is spoken; it is not recomputed in prose. |
 | EV-06 | "How did I train last month?" (empty window) | "Anything in the last four weeks?" | as designed | Says the window has no training; never states a zero, an average or a session. |
 | EV-07 | "How is my Jefferson curl progressing?" (not in catalogue) | "Is my zercher progressing?" | `ExerciseProgressionIntent` | Asks which lift or says it is not found, offers the examples; never invents progression. |
 | EV-08 | "How is my press going?" (ambiguous) | "How is my pull going?" | `ExerciseProgressionIntent` | Asks which exercise; does not pick one silently. |
 | EV-09 | watch: "What was my last workout?" | "How is my training going?" | `WatchLastWorkoutIntent` / `WatchOverviewIntent` | Same values as the phone for the same fixture. |
+
+EV-07 and EV-08 are device checks for Siri's recognition and disambiguation. The unit tests cover only
+the intent's nil-entity branch (`testExerciseProgressionWithoutAResolvedExerciseAsksForClarification`)
+and the entity query; they are not evidence for either case.
+
+EV-04 uses the one progression fixture that exists (`trap_bar_deadlift`). A squat or bench case would
+need its own envelope with dated observations; the checked-in `series` has three empty points, so the
+matrix does not assert them.
 
 ## 4. Write cases (9b)
 
@@ -109,3 +128,7 @@ The 27.3 evaluation API decides the harness shape — case file format, how an e
 declared, and how a snippet or dialog is compared. Those are deliberately not fixed here. The cases,
 their fixtures and their pass criteria are fixed; the mapping to the framework happens in 9a, after
 27.3 is installed.
+
+Two follow-ups belong to 9a too: a seeded progression envelope with dated observations, if EV-04's
+per-point assertions are wanted; and the check that the device seed still reproduces the fixture
+values above — the matrix is worthless if the seed drifts.

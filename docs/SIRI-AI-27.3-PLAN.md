@@ -48,10 +48,11 @@ canonical cross-repository scope and gates are in the
    source/test tree `9afc12e` using Xcode 27.2 (27B52) and the iOS 27.2 simulator runtime: 647 tests,
    4 skipped, 0 failures. This original baseline predates the Skills prework and CI lint hook.
    Hosted iOS CI is also green on `development` at `acfb315`.
-   **Post-prework CI rerun (owner-confirmed 2026-12-02):** CI passed on `siri-intelligence` after the
-   Skills validator and client-test additions, including commit `2cda693` (`test(siri): cover
-   remove-set API contract`). The confirmation did not include the Xcode/simulator versions or test
-   count.
+   **Post-prework CI rerun (2026-12-02):** `scripts/ci.sh` passed on `siri-intelligence` at the tree
+   committed as `2465137`, using Xcode 27.2 (27B52) and the iOS 27.2 simulator runtime: 656 tests,
+   4 skipped, 0 failures, zero compiler warnings (one permitted AppIntents tool notice). The Skills
+   bundle validator passed, and the run includes the write-contract tests added for the 9b routes
+   (`d0d139e`, `2cda693`, `838b077`, `2465137`). Documentation-only commits followed the build.
 
 Before 1–3 hold, SDK-independent preparation may proceed only on `siri-intelligence`. This includes
 the static Skills bundle and validator, documentation, fixtures and tests that use no 27.3 symbols.

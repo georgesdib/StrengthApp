@@ -3,7 +3,7 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-bundle="${1:-$root/StrengthApp/Skills.skillsbundle}"
+bundle="${1:-$root/Skills.skillsbundle}"
 
 python3 - "$bundle" <<'PY'
 from pathlib import Path

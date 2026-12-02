@@ -104,13 +104,17 @@ adoption and merging remain gated on 1–3.
 
 - One `Skills.skillsbundle` in the app target; `Skills/<name>/SKILL.md` files: YAML frontmatter with
   only `name` and `description`, Markdown body ≤10,000 characters, no scripts or reference files.
+  Until 9a the bundle lives at the repository root, outside the `StrengthApp/` folder that the app
+  target includes wholesale: Xcode flattens nested resources into the app root, so keeping it there
+  produced three colliding `SKILL.md` copies. 9a adds it as a folder reference so the directory
+  structure survives packaging.
 - Three narrow skills: **training overview**, **exercise progression**, **weekly review**. Each says
   when to use which intent and that spoken values come from the app.
 - `scripts/check-siri-skills.sh` validates the exact bundle contents, frontmatter, approved
   descriptions and body size; `scripts/ci.sh` runs it before the Xcode builds.
 
-**Owner-approved wording (2026-12-01; copied into `StrengthApp/Skills.skillsbundle/` as branch-only
-prework; Xcode packaging and 27.3 runtime behavior remain unverified).**
+**Owner-approved wording (2026-12-01; checked in at `Skills.skillsbundle/` as branch-only prework;
+Xcode packaging and 27.3 runtime behavior remain unverified).**
 
 `Skills/training-overview/SKILL.md`:
 

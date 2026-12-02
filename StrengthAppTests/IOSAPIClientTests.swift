@@ -316,6 +316,70 @@ final class IOSAPIClientTests: XCTestCase {
         }
     }
 
+    func testWritePreservesStructured400409And410ErrorsWithoutRetry() async throws {
+        let cases: [(status: Int, code: String, message: String)] = [
+            (400, "validation_error", "RIR is outside the allowed range"),
+            (409, "idempotency_conflict", "operation key was already used"),
+            (410, "resource_gone", "workout is no longer writable"),
+        ]
+
+        for scenario in cases {
+            let responseBody = try JSONSerialization.data(withJSONObject: [
+                "error": scenario.message,
+                "code": scenario.code,
+                "fields": ["rir": "must be between 0 and 10"],
+                "details": ["source": "server-validation"],
+            ])
+            let (client, transport) = makeClient { request in
+                XCTAssertEqual(request.httpMethod, "POST")
+                XCTAssertEqual(
+                    request.url?.path,
+                    "/api/ios/v1/workouts/workout-1/sets"
+                )
+                XCTAssertEqual(
+                    request.value(forHTTPHeaderField: "Idempotency-Key"),
+                    "write-\(scenario.status)"
+                )
+                return (scenario.status, responseBody)
+            }
+
+            do {
+                _ = try await client.addSet(
+                    workoutId: "workout-1",
+                    body: AddSetRequest(
+                        exerciseId: "competition_squat",
+                        loadKg: 140,
+                        reps: 3,
+                        rir: 11,
+                        velocityMps: nil,
+                        setIndex: 1,
+                        planItemIndex: 0
+                    ),
+                    session: session,
+                    idempotencyKey: "write-\(scenario.status)"
+                )
+                XCTFail("expected HTTP \(scenario.status) to be surfaced")
+            } catch let error as APIError {
+                guard case .server(let status, let code, let message, let fields, let details) = error else {
+                    return XCTFail("expected a structured server error, got \(error)")
+                }
+                XCTAssertEqual(status, scenario.status)
+                XCTAssertEqual(code, scenario.code)
+                XCTAssertEqual(message, scenario.message)
+                XCTAssertEqual(fields["rir"], "must be between 0 and 10")
+                XCTAssertEqual(details["source"]?.stringValue, "server-validation")
+            } catch {
+                XCTFail("unexpected error: \(error)")
+            }
+
+            XCTAssertEqual(
+                transport.requests.count,
+                1,
+                "a server rejection must not be retried (HTTP \(scenario.status))"
+            )
+        }
+    }
+
     func test500UsesTheGenericClientMessage() async {
         let body = #"{"error":"traceback with a local path"}"#
         let (client, _) = makeClient { _ in (500, Data(body.utf8)) }

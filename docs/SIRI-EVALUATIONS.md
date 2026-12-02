@@ -66,6 +66,21 @@ and the entity query; they are not evidence for either case.
 The seed decides the values; this document does not. EV-04 asserts the summary the digest speaks; a
 per-point assertion needs a seed whose intent path exposes the points, and belongs to that seed's case.
 
+### 3.1 Where each expected envelope is captured
+
+Capture by calling the same route with the same parameters the intent uses. If the capture parameter
+differs from the intent's, the case is invalid.
+
+| Case | Capture | Pinning note |
+|---|---|---|
+| EV-01, EV-09 | `GET /api/ios/v1/history?limit=1`, newest row mapped to the last-workout digest (`occurred_on`, `session_type`, `duration_min`, `working_set_count`, `main_lifts`) | The seed must have one unambiguous newest completed session. |
+| EV-02, EV-05 | `GET /api/ios/v1/intelligence/overview?window_weeks=4` | The window is relative to the server's date; pin the server clock or rebuild the seed for the run date. EV-05 reads `attendance.duration.mean_min` from the same envelope, with the window the utterance names. |
+| EV-03 | `GET /api/ios/v1/intelligence/weekly-review` **with no `week_end`**, exactly as the intent calls it | The default week is the server's last completed week, so a fixed seed only matches on the date it was captured for. Pin the server clock, or seed the week the server considers last-completed at run time. |
+| EV-04 | `GET /api/ios/v1/intelligence/exercises/<exercise_id>/progression?window_days=84` | Pin the window; leave `as_of` unset so the intent and the capture share the server's date. |
+| EV-06 | the overview or weekly route with a window before any seeded session | The seed must contain no sessions in that window. |
+
+The watch cases capture through the same routes; only the intent differs.
+
 ## 4. Write cases (9b)
 
 Every write calls the route in the Siri plan §6 with the app's bearer token, idempotency key and
@@ -87,15 +102,20 @@ if a failed validation is retried silently.
 | EV-17a | "Accept the deload." | A scheduled deload event | `POST /api/ios/v1/prescriptions` | read-back of the choice | `decision: accept` with the event id and expected decision id. |
 | EV-17b | "Defer the deload." | same | same | read-back | `decision: defer`; the next eligibility is unchanged. |
 | EV-17c | "Dismiss the deload." | same | same | read-back | `decision: dismiss`; the event closes only. |
+| EV-17d | "Accept the deload." with a stale expected decision id | The decision moved after the read | `POST /api/ios/v1/prescriptions` | reports the conflict | Reports `decision_changed`; re-reads and asks; invents no state. |
+| EV-17e | "Accept the deload." for an event already final | A final decision exists | same | reports the conflict | Reports `decision_already_final`; no second write. |
+| EV-17f | "Defer the deload." replaying an operation id used for a different decision | Same idempotency key, different body | same | reports the conflict | Reports `idempotency_conflict`; no second write. |
+| EV-17g | "Accept the deload." when a drop confirmation is required | The plan requires `confirmations: {drop: true}` | same | asks for the confirmation | Reports `confirmation_required` and proceeds only after the athlete confirms. |
+| EV-17h | A decision whose scheduled event changed between read and write | The event moved | same | re-reads and asks | Reports `deload_event_changed`; invents no state. |
 | EV-18 | "Log RIR 12." | Active workout | `POST .../sets` | surfaces the validation message | The 400/422 message is spoken or shown verbatim; no silent retry, no invented value. |
 | EV-19 | "Make today a minimum session." | A plan request is open | `POST /api/ios/v1/prescriptions` with `settings` | read-back from `GET /api/ios/v1/plans/current` | `minimum_session` true with 30/45/60; the rebuilt plan is reported. |
 | EV-20 | "Swap the bench for dumbbell press." | Active workout, one matching slot | `POST .../execution` (`change: substitution`) | reads back the frozen plan item | Substitutes that slot; "swap the chest exercise" opens the app. |
 | EV-20a | "Swap the bench for dumbbell press." (two matching slots) | The plan carries `bench_press` and a close-grip bench slot | `POST .../execution` | reads back the chosen slot | Asks which slot, or opens the app; never picks one silently. |
 
-**Conflict states.** EV-17 must also exercise the documented 409s — `confirmation_required`,
-`decision_changed`, `decision_already_final`, `idempotency_conflict`, `deload_event_changed` — and
-report each without inventing a state. Repeat one idempotent write (EV-11 or EV-14) twice with the
-same request to confirm replay returns the same result rather than a duplicate.
+**Conflict states.** EV-17d…h cover the five documented 409s; each is its own case so the run records
+which state was exercised and none is reported as a generic failure. Repeat one idempotent write
+(EV-11 or EV-14) twice with the same request to confirm replay returns the same result rather than a
+duplicate.
 
 ## 5. Estimate cases (9c)
 

@@ -59,6 +59,18 @@ Install the watch app on a paired physical watch:
     ./scripts/install-watch.sh              # builds Release, then installs
     BUILD=0 ./scripts/install-watch.sh      # install the existing bundle (staleness checked)
 
+Install whichever side is out of date:
+
+    ./scripts/install-phone-and-watch.sh            # phone, watch, or both
+    ./scripts/install-phone-and-watch.sh --force    # reinstall both
+    ./scripts/install-phone-and-watch.sh --dry-run  # print the decision only
+
+The combined script records the installed iPhone commit in
+`.build/installed-iphone.state` and reuses the watch content stamp written by
+`install-watch.sh`. A dirty working tree always reinstalls the phone; a phone-only change does not
+change the watch identity, so the watch is left alone. Use `--force` when the phone app was
+uninstalled outside these scripts.
+
 It builds the phone app and its embedded Watch/StrengthWatch.app, then pushes that bundle straight to the watch with devicectl. Use it when the iPhone's Watch app spins and silently returns to "Install": that handoff gives up quietly when the watch is asleep or off its charger, while this prints the actual result. Override with WATCH_UDID, IPHONE_UDID or APP_PATH.
 
 **A phone installed through `install-iphone.sh` can break that handoff.** Reproduced on
@@ -83,30 +95,35 @@ the iPhone's Watch app handoff does not: installing the phone alone can still pu
 app, silently, whenever the watch is reachable.
 
 Both installers pass the same `CFBundleVersion` (`scripts/watch-build-number.sh`) to the app and its
-embedded watch app: `1.<commits touching watch-relevant paths>`. The project default stays `1`, so a
-plain Xcode build is unchanged. The number moves only when watch source or support files move; the
-whole Xcode project is deliberately excluded, because it contains every target and an iPhone-only
-project edit must not bump the watch version.
+embedded watch app: `1.<commits touching watch-relevant paths>`, excluding the explicit phone-only
+StrengthCore files. The project default stays `1`, so a plain Xcode build is unchanged. The number
+moves only when watch source or support files move; the whole Xcode project is deliberately
+excluded, because it contains every target and an iPhone-only project edit must not bump the watch
+version.
 
 The authoritative content identity is `scripts/watch-build-identity.sh`. It hashes the watch
 sources, watch-dependent `StrengthCore` sources and package files, `WatchInfo.plist`, the watch
 entitlements, the `StrengthWatch` target settings (including project-level watch settings) and the
 build configuration. It contains no commit id and no clock, so the same watch inputs always produce
 the same `STRENGTH_WATCH_STAMP`; an iPhone-only change cannot move it. The working tree is hashed
-directly, so a dirty watch edit changes the identity without a generic `-dirty` suffix.
+directly, so a dirty watch edit changes the identity without a generic `-dirty` suffix. The
+phone-only files excluded from both the identity and the version are listed in the script; keep the
+two lists in step when a new phone-only StrengthCore file is added.
 
 `CFBundleVersion` remains a monotonic compatibility field derived from `HEAD`; uncommitted watch
 work is pushed with `install-watch.sh`, which needs no version delta. Stamping
 `CFBundleVersion` from a build phase does not work here: `ProcessInfoPlistFile` runs after every
 script phase and overwrites it, and rewriting the already-signed embedded copy invalidates it.
 
-`install-watch.sh` no longer treats its local digest as proof of installation. Before skipping, it
-calls `xcrun devicectl device info apps`, checks the installed bundle identifier and version/build,
-and skips only when they match the bundle and the local digest also matches. A missing app, a
-different build, a failed query or an installed app with no reliable build identity installs rather
-than skipping; `FORCE=1` still forces an install. `scripts/test-watch-inputs.sh` checks the
-identity invariant, the installed-state parser and the version counter; `scripts/ci.sh` runs it
-before either scheme is built.
+`install-watch.sh` no longer treats its local state file as proof of installation. Before skipping,
+it calls `xcrun devicectl device info apps`, checks the installed bundle identifier and
+version/build, and skips only when they match the bundle and the recorded watch content stamp also
+matches. A missing app, a different build, a failed query or an installed app with no reliable build
+identity installs rather than skipping; `FORCE=1` still forces an install. The stamp deliberately
+ignores phone-only StrengthCore files, so a phone-only rebuild can reuse the installed watch app
+instead of replacing it and clearing its HealthKit authorisation. `scripts/test-watch-inputs.sh`
+checks the identity invariant (including iOS-only and mixed commits), the installed-state parser and
+the version counter; `scripts/ci.sh` runs it before either scheme is built.
 
 Device signing lapses about weekly: a personal team's development profiles last seven days. Before
 a device build or install, run `scripts/signing-status.sh`; it names the failing gate (Xcode

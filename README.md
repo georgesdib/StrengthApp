@@ -266,6 +266,8 @@ Install on the paired physical iPhone (device build plus CoreDevice):
 CONFIGURATION=Debug ./scripts/install-iphone.sh   # opt into an unoptimised build
 DRY_RUN=1 ./scripts/install-iphone.sh  # print the device and profile expiry, build nothing
 PROFILE_RESIGN_HOURS=0 ./scripts/install-iphone.sh   # never force the clean re-sign
+./scripts/install-phone-and-watch.sh   # install only the phone, watch or both that changed
+./scripts/install-phone-and-watch.sh --force   # reinstall both
 ```
 
 The script picks the paired physical iPhone from `xcrun devicectl list devices` (simulators are

@@ -381,6 +381,22 @@ fi
 echo "installing..."
 xcrun devicectl device install app --device "$IPHONE_UDID" "$APP_PATH"
 
+# Record the commit the installed app came from, so install-phone-and-watch.sh can skip an iPhone
+# that is already current. The build stamp is timestamp-commit[-dirty]; only the commit part is
+# the state key. A dirty tree is recorded too, but the combined script always reinstalls while the
+# tree is dirty so an edit cannot masquerade as the build it was made after.
+state_key="${built_stamp#*-}"
+if [[ -z "$state_key" || "$state_key" == "$built_stamp" ]]; then
+  state_key="$(git -C "$BUILD_ROOT" rev-parse --short HEAD 2>/dev/null || true)"
+  if [[ -n "$(git -C "$BUILD_ROOT" status --porcelain 2>/dev/null)" ]]; then
+    state_key="${state_key}-dirty"
+  fi
+fi
+if [[ -n "$state_key" ]]; then
+  mkdir -p "$PWD/.build"
+  printf '%s\n' "$state_key" > "$PWD/.build/installed-iphone.state"
+fi
+
 if [[ "$LAUNCH" == "1" ]]; then
   if [[ -z "$bundle_id" ]]; then
     echo "error: cannot read CFBundleIdentifier from $APP_PATH/Info.plist" >&2

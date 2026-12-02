@@ -481,6 +481,11 @@ and heart rate show at the top of the exercise screen; heart rate follows the la
 sample and clears after 10 seconds without a new one. The watch saves one HealthKit workout for
 the session and writes the session sRPE as the workout's Apple effort score.
 
+Installing a new watch build replaces the watch app, and watchOS clears its Health permission.
+Open Strength on the watch once after an install and answer the Health prompt there; it appears
+when the app opens, before a workout is started. If it was denied, re-enable it under the watch's
+**Settings → Health → Apps → Strength**.
+
 A swap re-solves the replacement from its own history and calibration: load, warm-up ramps and
 VBT target when available. It never copies the old lift's load. If no load can be derived, the
 replacement shows **Load not set** rather than **bodyweight**, remains startable, and accepts a

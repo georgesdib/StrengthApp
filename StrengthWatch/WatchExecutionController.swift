@@ -168,11 +168,14 @@ final class WatchExecutionController: ObservableObject {
         sync()
         startPathMonitor()
         Task {
-            authorization = WatchSmokeMode.isEnabled ? .authorized : await anchor.authorizationStatus()
-            // A replaced watch bundle no longer holds its HealthKit record, and the session
-            // start is a bad place to discover that: the workout cannot begin until the sheet
-            // is answered. Ask here instead, so the one prompt happens when the app opens.
-            if !WatchSmokeMode.isEnabled, authorization == .notDetermined {
+            if WatchSmokeMode.isEnabled {
+                authorization = .authorized
+            } else {
+                // Ask on every launch, exactly as the workout-start path does. Read permission
+                // cannot be queried per type, and a replaced watch bundle can leave the workout
+                // *write* status reading authorized while the read types are undetermined. The
+                // old gate on authorizationStatus therefore skipped the request at app open and
+                // the first prompt appeared only when a workout was started.
                 authorization = await anchor.requestAuthorization()
             }
             // A finished session must not start a new builder: that builder belongs to this

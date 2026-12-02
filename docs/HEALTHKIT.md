@@ -106,7 +106,11 @@ last workout.
 
 - Read authorisation cannot be queried per type: a denied read is indistinguishable from an empty
   result. Missing data is therefore modelled as unknown, never as zero.
-- Write authorisation *is* queryable and is used.
+- Write authorisation *is* queryable and is used, but it is not a proxy for the read scopes. The
+  watch therefore asks on every launch, not only when the workout-write status is undetermined. A
+  replaced watch bundle can leave the write status reading authorized while the read types need a
+  fresh grant; gating the launch request on write status hid that prompt until the first workout
+  start. HealthKit only prompts for types that are still undetermined.
 - The app cannot enumerate what was granted; coverage is established by what arrives.
 - Values cross the trusted home LAN to the local server; nothing is sent anywhere else.
 

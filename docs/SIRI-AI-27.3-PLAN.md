@@ -3,8 +3,9 @@
 **Status:** draft 2026-11-29; SDK-independent prework in progress. **27.3-specific implementation
 and adoption not started.** Work happens on branch `siri-intelligence` in this repository, with the
 coordinated portfolio branch of the same name. The branch was merged to `development` on 2026-11-30
-carrying only INT-14 (`MODEL-ESTIMATES.md`) and this draft; **no Siri preview code merges until the
-adoption gate is accepted.** Gated on Xcode 27.3 and iOS 27.3 being installed on the owner's iPhone
+carrying only INT-14 (`MODEL-ESTIMATES.md`) and this draft, and again on 2026-12-02 carrying the
+SDK-independent prework (skills bundle, validator, write-contract tests); **no Siri preview code
+merges until the adoption gate is accepted.** Gated on Xcode 27.3 and iOS 27.3 being installed on the owner's iPhone
 (and watch, if 27.3 exposes Siri AI there), and on acceptance of portfolio `ADR-INT-024`. The
 canonical cross-repository scope and gates are in the
 [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/TRAINING-INTELLIGENCE.md)
@@ -33,9 +34,10 @@ canonical cross-repository scope and gates are in the
   preview surface merges only after the adoption gate and owner acceptance. The branch was merged to
   `development` on 2026-11-30 with INT-14 only, because INT-14 has no 27.3 dependency.
 - No preview code is written on `development`.
-- Keep all pre-27.3 preparation branch-only; it is not adoption evidence and must preserve the 27.0
-  deployment targets and CI's existing Xcode/SDK/destination configuration. Source-level static
-  validation may be wired into `scripts/ci.sh` without changing that configuration.
+- SDK-independent preparation is not adoption evidence. It may merge to `development` once its own
+  CI is green (owner decision 2026-12-02), but it must preserve the 27.0 deployment targets and CI's
+  existing Xcode/SDK/destination configuration. Source-level static validation may be wired into
+  `scripts/ci.sh` without changing that configuration.
 - Cross-repository links point at `development`, where these documents now live.
 
 **Preconditions for 27.3-specific implementation and adoption.**

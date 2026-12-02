@@ -58,6 +58,98 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.pairingError, APIError.forbidden.errorDescription)
     }
 
+    func testAStoredPairingIsRecoveredWhenTheKeychainBecomesReadable() async {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PairedStore(defaults: defaults)
+        store.serverURL = "http://127.0.0.1:8000"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        // The token is still on the device; only the pre-unlock read fails.
+        let tokens = LockableTokenStore(token: "token-abc", isLocked: true)
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport),
+            tokens: tokens,
+            store: store
+        )
+
+        await model.onLaunch()
+
+        XCTAssertEqual(model.phase, .pairing)
+        XCTAssertEqual(tokens.token, "token-abc", "a locked read must not delete the credential")
+
+        tokens.isLocked = false
+        await model.appBecameActive()
+
+        XCTAssertEqual(model.phase, .paired)
+        XCTAssertNil(model.pairingError)
+        XCTAssertEqual(store.device?.deviceID, "device-1")
+    }
+
+    func testTodaySummaryFactsCarryTheSessionCompletedToday() async {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PairedStore(defaults: defaults)
+        store.serverURL = "http://127.0.0.1:8000"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        let tokens = InMemoryTokenStore(token: "token-abc")
+        let history = #"""
+        {
+          "total": 1,
+          "limit": 50,
+          "offset": 0,
+          "sessions": [
+            {
+              "session_id": "session-1",
+              "occurred_on": "2026-11-07",
+              "session_type": "lower",
+              "workout_label": "Lower",
+              "set_count": 20,
+              "working_set_count": 18,
+              "tonnage_kg": 5420,
+              "duration_min": 52,
+              "main_lifts": ["competition_squat", "bench_press"]
+            }
+          ]
+        }
+        """#
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            case "/api/ios/v1/history":
+                return (200, Data(history.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport),
+            tokens: tokens,
+            store: store
+        )
+        await model.onLaunch()
+
+        let facts = await model.todaySummaryFacts()
+
+        let completed = try? XCTUnwrap(facts.completedWorkout)
+        XCTAssertTrue(completed?.contains("18 working sets") == true, completed ?? "nil")
+        XCTAssertTrue(completed?.contains("5420 kg tonnage") == true, completed ?? "nil")
+        XCTAssertTrue(completed?.contains("52 min") == true, completed ?? "nil")
+        XCTAssertTrue(completed?.contains("Competition Squat") == true, completed ?? "nil")
+    }
+
     func testCachedReadinessSchemaIsAvailableOfflineAndAbsenceUsesTheFallback() throws {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

@@ -3,6 +3,34 @@ import ActivityKit
 import AppIntents
 import Foundation
 
+/// The newest watch rest the phone could not turn into a card yet. It is the fallback the Lock
+/// Screen notification points at, and Control Center reads it to start the card without waiting
+/// for a tap on that notification.
+///
+/// This lives in the iOS-only file on purpose: it is phone state, and keeping it out of shared
+/// watch sources stops a phone-only edit from changing the watch bundle and clearing its Health
+/// authorization on the next install.
+public enum WatchRestPendingStore {
+    public static let key = "watchRest.pendingMessage"
+
+    public static func save(
+        _ snapshot: WatchRestSnapshot,
+        to defaults: UserDefaults = .standard
+    ) {
+        guard let message = snapshot.message else { return }
+        defaults.set(message, forKey: key)
+    }
+
+    public static func load(from defaults: UserDefaults = .standard) -> WatchRestSnapshot? {
+        guard let message = defaults.dictionary(forKey: key) else { return nil }
+        return WatchRestSnapshot.decode(message)
+    }
+
+    public static func clear(from defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key)
+    }
+}
+
 /// The two controls the rest Live Activity offers. They are `LiveActivityIntent`s, so the system
 /// runs them in the app's process without opening the app or unlocking the phone: the interval is
 /// extended or closed at the tap, and the widget re-renders from the persisted end date.
@@ -39,9 +67,13 @@ public struct SkipRestIntent: LiveActivityIntent {
 
 /// Starts the workout card from Control Center or the Action button without opening the app.
 ///
-/// It only acts when the phone already has an active workout in its persisted capture: the card
-/// needs a real workout id, and inventing one would leave a card that cannot be matched to a
-/// session. A tap with no active workout does nothing.
+/// It first looks for a rest still running in the persisted interval, which is the case where a
+/// set was logged and the app went to the background before ActivityKit could start the card. It
+/// then checks the newest rest reported by the watch but not yet shown, which is the case where
+/// the phone app was closed when the set ended. Otherwise it uses the active workout in the
+/// persisted capture: the card needs a real workout id, and inventing one would leave a card that
+/// cannot be matched to a session. A tap with neither a running rest nor an active workout does
+/// nothing.
 @available(iOS 17.0, *)
 public struct StartWorkoutCardIntent: LiveActivityIntent {
     public static var title: LocalizedStringResource = "Show workout card"
@@ -51,8 +83,55 @@ public struct StartWorkoutCardIntent: LiveActivityIntent {
 
     public func perform() async throws -> some IntentResult {
         guard ActivityAuthorizationInfo().areActivitiesEnabled,
-              Activity<WorkoutActivityAttributes>.activities.isEmpty,
-              let workout = (try? OfflineCaptureStore().load())?.activeWorkout,
+              Activity<WorkoutActivityAttributes>.activities.isEmpty else {
+            return .result()
+        }
+        // A rest can be running while the app is closed, and the persisted interval is the
+        // source of truth for it. Start the countdown card from that record rather than showing
+        // the generic active card (or nothing, when the capture has not been refreshed yet).
+        if let rest = RestActivityStore.load(), !rest.isComplete(at: Date()) {
+            let state = WorkoutActivityAttributes.ContentState(
+                phase: .resting,
+                source: .phone,
+                workoutId: rest.workoutId ?? "",
+                endDate: rest.endsAt,
+                exerciseLabel: rest.exerciseLabel
+            )
+            let content = ActivityContent(
+                state: state,
+                staleDate: rest.endsAt.addingTimeInterval(600)
+            )
+            _ = try? Activity.request(
+                attributes: WorkoutActivityAttributes(),
+                content: content
+            )
+            return .result()
+        }
+        // A rest running on the wrist is stored here when the background start was refused and a
+        // notification was posted. Starting it from the control is the same recovery as tapping
+        // that notification, without requiring the phone app to have been opened first.
+        if let watchRest = WatchRestPendingStore.load(),
+           let endsAt = watchRest.endsAt, endsAt > Date() {
+            let label = watchRest.exerciseLabel?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let state = WorkoutActivityAttributes.ContentState(
+                phase: .resting,
+                source: .watch,
+                workoutId: watchRest.workoutId ?? watchRest.sessionId,
+                endDate: endsAt,
+                exerciseLabel: label.isEmpty ? "Rest" : label
+            )
+            let content = ActivityContent(
+                state: state,
+                staleDate: endsAt.addingTimeInterval(600)
+            )
+            _ = try? Activity.request(
+                attributes: WorkoutActivityAttributes(),
+                content: content
+            )
+            return .result()
+        }
+        guard let workout = (try? OfflineCaptureStore().load())?.activeWorkout,
               !workout.workoutId.isEmpty else {
             return .result()
         }

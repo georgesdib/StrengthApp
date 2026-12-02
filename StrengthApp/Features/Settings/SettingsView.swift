@@ -1,8 +1,12 @@
+import ActivityKit
 import SwiftUI
+import UIKit
 import StrengthCore
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
     @State private var confirmingForget = false
     @State private var isSavingServerSettings = false
     @State private var serverSaveMessage: String?
@@ -496,6 +500,22 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     LabeledContent("App version", value: model.appVersion)
+                    LabeledContent(
+                        "Live Activities",
+                        value: liveActivitiesEnabled ? "On" : "Off"
+                    )
+                    if !liveActivitiesEnabled {
+                        Text("The Lock Screen and Dynamic Island card cannot start while Live "
+                             + "Activities are off for Strength in iOS Settings.")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                        Button("Open iOS Settings") {
+                            guard let url = URL(
+                                string: UIApplication.openSettingsURLString
+                            ) else { return }
+                            UIApplication.shared.open(url)
+                        }
+                    }
                 }
 
                 Section {
@@ -516,6 +536,13 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .onAppear {
+                liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+            }
             .onChange(of: model.homeServerText) { _, _ in serverSaveMessage = nil }
             .onChange(of: model.awayServerText) { _, _ in serverSaveMessage = nil }
             .onChange(of: model.preferHome) { _, _ in serverSaveMessage = nil }

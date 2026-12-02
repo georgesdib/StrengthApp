@@ -22,7 +22,46 @@ set -eu
 
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 watch_paths="StrengthWatch StrengthCore/Sources StrengthCore/Package.swift Support/WatchInfo.plist Support/StrengthWatch.entitlements"
+# Phone-only files that are not watch inputs. A commit that touches only these must not raise
+# CFBundleVersion: the companion would replace the watch app and clear its HealthKit
+# authorization for a change the watch cannot use. Keep in step with watch-build-identity.sh.
+watch_excludes=":(exclude)StrengthCore/Sources/StrengthCore/Execution/RestActivityIntents.swift :(exclude)StrengthCore/Sources/StrengthCore/Execution/WorkoutActivityAttributes.swift :(exclude)StrengthCore/Sources/StrengthCore/Intelligence/TodaySummary.swift :(exclude)StrengthCore/Sources/StrengthCore/Intelligence/TodaySummaryGenerators.swift"
+
+excluded_paths="StrengthCore/Sources/StrengthCore/Execution/RestActivityIntents.swift StrengthCore/Sources/StrengthCore/Execution/WorkoutActivityAttributes.swift StrengthCore/Sources/StrengthCore/Intelligence/TodaySummary.swift StrengthCore/Sources/StrengthCore/Intelligence/TodaySummaryGenerators.swift"
 
 # shellcheck disable=SC2086 # the path list is intentionally word-split for git pathspecs
-commits=$(git -C "$root" rev-list --count HEAD -- $watch_paths 2>/dev/null || echo 0)
-printf '1.%s\n' "$commits"
+all_commits=$(git -C "$root" rev-list --count HEAD -- $watch_paths 2>/dev/null || echo 0)
+# Count commits whose watch-path change is entirely inside the phone-only files. Subtracting
+# those from the all-path count avoids pathspec exclusions dropping a mixed commit that also
+# changed a real watch input.
+phone_only_commits=$(
+  git -C "$root" log --format='commit %H' --name-only -- $watch_paths 2>/dev/null |
+    python3 -c '
+import sys
+excluded = set(sys.argv[1].split())
+count = 0
+has_files = False
+only_excluded = True
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    if line.startswith("commit "):
+        if has_files and only_excluded:
+            count += 1
+        has_files = False
+        only_excluded = True
+    elif line.strip():
+        has_files = True
+        if line.strip() not in excluded:
+            only_excluded = False
+if has_files and only_excluded:
+    count += 1
+print(count)
+' "$excluded_paths"
+)
+commits=$((all_commits - phone_only_commits))
+# The pre-exclusion history had five phone-only commits. Keep their contribution as a fixed
+# offset so the switch does not lower CFBundleVersion: it was 1.176 when the offset was
+# introduced, and all_commits - phone_only_commits was 171. Future phone-only commits add
+# nothing; any commit touching a real watch input still advances the number.
+legacy_phone_only_commits=5
+printf '1.%s\n' "$((commits + legacy_phone_only_commits))"

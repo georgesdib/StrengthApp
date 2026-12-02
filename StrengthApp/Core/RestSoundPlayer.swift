@@ -32,12 +32,14 @@ final class RestSoundPlayer {
     private func play() async {
         guard await prepareEngine() else {
             AudioServicesPlayAlertSound(1005)
+            AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
             return
         }
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1),
               let buffer = chime(format: format) else {
             await deactivateSession()
             AudioServicesPlayAlertSound(1005)
+            AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
             return
         }
         schedule(buffer)
@@ -87,6 +89,9 @@ final class RestSoundPlayer {
                 try engine.connectNode(player, to: engine.mainMixerNode, format: format)
                 isConnected = true
             }
+            // The chime is the only output; keep it at full scale so a noisy gym does not hide it.
+            engine.mainMixerNode.outputVolume = 1
+            player.volume = 1
             if !engine.isRunning {
                 try engine.start()
             }
@@ -100,7 +105,7 @@ final class RestSoundPlayer {
 
     /// A two-note rising chime with a soft attack and decay: audible without being harsh.
     private func chime(format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        let duration = 0.9
+        let duration = 1.2
         let frameCount = AVAudioFrameCount(format.sampleRate * duration)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount),
               let channel = buffer.floatChannelData?[0] else { return nil }
@@ -112,7 +117,7 @@ final class RestSoundPlayer {
             let attack = min(1, t / 0.01)
             let sinceTone = t < split ? t : t - split
             let decay = exp(-sinceTone * 4.5)
-            let sample = sin(2 * .pi * frequency * t) * 0.32 * attack * decay
+            let sample = sin(2 * .pi * frequency * t) * 0.5 * attack * decay
             channel[frame] = Float(sample)
         }
         return buffer

@@ -63,6 +63,19 @@ watch_files = [
 ]
 prune = {".build", ".swiftpm", "xcuserdata", "DerivedData", ".git"}
 
+# Files that are compiled only for iOS, or whose phone-only models no watch target
+# references. Editing them must not change the watch bundle identity: the companion would
+# otherwise replace the watch app for a phone-only fix, and a replacement clears the watch's
+# HealthKit authorization. Keep this list narrow and explicit; anything watch code can reach
+# belongs in the hash.
+excluded = {
+    "StrengthCore/Sources/StrengthCore/Execution/RestActivityIntents.swift",
+    "StrengthCore/Sources/StrengthCore/Execution/WorkoutActivityAttributes.swift",
+    "StrengthCore/Sources/StrengthCore/Intelligence/TodaySummary.swift",
+    "StrengthCore/Sources/StrengthCore/Intelligence/TodaySummaryGenerators.swift",
+}
+excluded = {os.path.normpath(path) for path in excluded}
+
 paths = []
 for directory in watch_roots:
     for current, dirs, files in os.walk(directory):
@@ -70,7 +83,10 @@ for directory in watch_roots:
         for name in files:
             if name == ".DS_Store":
                 continue
-            paths.append(os.path.join(current, name))
+            path = os.path.join(current, name)
+            if os.path.relpath(path, root) in excluded:
+                continue
+            paths.append(path)
 for path in watch_files:
     if os.path.isfile(path):
         paths.append(path)

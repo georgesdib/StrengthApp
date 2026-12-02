@@ -93,6 +93,10 @@ final class RestNotificationManager {
             content.title = "Rest complete"
             content.body = "Time for your next set."
             content.sound = .default
+            // Time-sensitive so a Focus mode does not turn the end of a rest into a silent,
+            // delayed banner. The Ring/Silent switch still governs the sound, as it must.
+            content.interruptionLevel = .timeSensitive
+            content.threadIdentifier = Self.categoryIdentifier
             content.categoryIdentifier = Self.categoryIdentifier
             content.userInfo = ["kind": "rest_end"]
             let trigger = UNTimeIntervalNotificationTrigger(

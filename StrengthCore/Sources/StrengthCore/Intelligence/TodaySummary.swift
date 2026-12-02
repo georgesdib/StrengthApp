@@ -54,6 +54,10 @@ public struct TodaySummaryFacts: Sendable, Equatable {
     public let leadLift: String?
     public let leadLoadKg: Double?
     public let overviewFacts: String?
+    /// The workout the athlete finished today, in the server's own words. Nil before the first
+    /// completed session; the summary otherwise talks only about the plan, which reads as if the
+    /// training had not happened yet.
+    public let completedWorkout: String?
     /// Aerobic and fitness facts. Nil when the athlete has not consented to sending health data to
     /// an off-device model; on-device generation always includes them (DEC-LONGEVITY-02).
     public let longevity: String?
@@ -71,6 +75,7 @@ public struct TodaySummaryFacts: Sendable, Equatable {
         leadLift: String? = nil,
         leadLoadKg: Double? = nil,
         overviewFacts: String? = nil,
+        completedWorkout: String? = nil,
         longevity: String? = nil,
         cue: CoachingCue? = nil
     ) {
@@ -83,6 +88,7 @@ public struct TodaySummaryFacts: Sendable, Equatable {
         self.leadLift = leadLift
         self.leadLoadKg = leadLoadKg
         self.overviewFacts = overviewFacts
+        self.completedWorkout = completedWorkout
         self.longevity = longevity
         self.cue = cue
     }
@@ -104,7 +110,7 @@ public struct TodaySummaryFacts: Sendable, Equatable {
             var session = "Planned session: \(sessionLabel)"
             if let exerciseCount { session += ", \(exerciseCount) exercises" }
             lines.append(session + ".")
-        } else {
+        } else if completedWorkout == nil {
             lines.append("No session has been issued yet.")
         }
         if let leadLift {
@@ -117,6 +123,10 @@ public struct TodaySummaryFacts: Sendable, Equatable {
         if let cue {
             lines.append("Coaching cue (from the server; use it as the nudge):")
             lines.append("\(cue.title). \(cue.body)")
+        }
+        if let completedWorkout, !completedWorkout.isEmpty {
+            lines.append("Workout completed today (server facts):")
+            lines.append(completedWorkout)
         }
         if let overviewFacts, !overviewFacts.isEmpty {
             lines.append("Four-week overview (server facts):")
@@ -142,6 +152,9 @@ public enum TodaySummaryPrompt {
         + "list every number, and never print a canonical exercise id such as "
         + "barbell_bench_press: translate ids to ordinary exercise names and mention a lift only "
         + "when it explains the point. Mention only the numbers that change the decision. "
+        + "When the facts include a workout completed today, Passage one is about that workout: "
+        + "what was actually trained, how the work went and what its numbers mean. Do not describe "
+        + "that workout as still planned. "
         + "Passage two is direct coaching: name the readiness or training fact that matters today, "
         + "then say what to do about it. Include medical advice, program recommendations and a "
         + "direct push to do more when the facts and coaching cue support it. "

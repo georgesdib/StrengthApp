@@ -203,11 +203,32 @@ final class TodaySummaryFactsTests: XCTestCase {
         XCTAssertFalse(partial.factText.contains("not logged yet"))
     }
 
+    func testFactTextCarriesTheWorkoutCompletedToday() {
+        let completed = TodaySummaryFacts(
+            date: "2026-11-16",
+            readinessLogged: true,
+            sessionLabel: nil,
+            completedWorkout: "Lower, 18 working sets, 5,420 kg tonnage, 52 min. "
+                + "Main lifts: Competition Squat, Bench Press."
+        )
+        let text = completed.factText
+        XCTAssertTrue(text.contains("Workout completed today"))
+        XCTAssertTrue(text.contains("18 working sets"))
+        XCTAssertTrue(text.contains("5,420 kg tonnage"))
+        XCTAssertFalse(text.contains("No session has been issued yet."))
+    }
+
     func testPromptAsksForAnalysisAndOrdinaryLiftNames() {
         let instructions = TodaySummaryPrompt.instructions
         XCTAssertTrue(instructions.contains("analysis"))
         XCTAssertTrue(instructions.contains("canonical exercise id"))
         XCTAssertTrue(instructions.contains("ordinary exercise names"))
+    }
+
+    func testPromptTurnsACompletedWorkoutIntoTheSubject() {
+        let instructions = TodaySummaryPrompt.instructions
+        XCTAssertTrue(instructions.contains("workout completed today"))
+        XCTAssertTrue(instructions.contains("what was actually trained"))
     }
 
     func testValidatorEnforcesLengthAndContent() throws {

@@ -117,7 +117,7 @@ if [[ "$phone_needed" == "1" ]]; then
   fi
   # BUILD=1 is explicit: the combined script always builds the app before deciding what to
   # install, so an old .build/device bundle cannot be mistaken for the current commit.
-  if ! BUILD=1 CONFIGURATION="$CONFIGURATION" "$ROOT/scripts/install-iphone.sh" "${phone_args[@]}"; then
+  if ! BUILD=1 CONFIGURATION="$CONFIGURATION" "$ROOT/scripts/install-iphone.sh" ${phone_args[@]+"${phone_args[@]}"}; then
     echo "error: the iPhone install failed" >&2
     exit 1
   fi
@@ -153,7 +153,7 @@ if [[ "$watch_needed" == "1" ]]; then
 
   log="$(mktemp)"
   set +e
-  env "${watch_env[@]}" "$ROOT/scripts/install-watch.sh" "${watch_args[@]}" >"$log" 2>&1
+  env "${watch_env[@]}" "$ROOT/scripts/install-watch.sh" ${watch_args[@]+"${watch_args[@]}"} >"$log" 2>&1
   status=$?
   set -e
   cat "$log"
@@ -164,7 +164,7 @@ if [[ "$watch_needed" == "1" ]]; then
        grep -q -e 'predates the current watch sources' -e 'StrengthWatch.app not found' "$log"; then
       echo "watch bundle was stale; rebuilding and retrying..." >&2
       if ! env BUILD=1 CONFIGURATION="$CONFIGURATION" FORCE="${FORCE}" \
-        "$ROOT/scripts/install-watch.sh" "${watch_args[@]}"; then
+        "$ROOT/scripts/install-watch.sh" ${watch_args[@]+"${watch_args[@]}"}; then
         rm -f "$log"
         echo "error: the watch install failed" >&2
         exit 1

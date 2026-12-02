@@ -28,18 +28,19 @@ enforceable surfaces.
 ## 2. Environment and fixture
 
 - Physical iPhone on iOS 27.3 with Apple Intelligence enabled (the simulator cannot run Siri AI).
-- The seed is the fixture set the intent unit tests already use
-  (`StrengthAppTests/IntentDigestTests.swift`), reproduced by the device's server before the run:
-  - **weekly review**, 2026-11-02 → 08: 2 of 3 sessions, 14 working sets, Trap Bar Deadlift +2.5 kg,
-    limitation "Attendance is target-based.";
-  - **overview**, 2026-10-19 → 11-15 (four weeks): 9 of 12 sessions (75 %), mean session 54.4 min,
-    readiness logged 21 of 28 days, three strength-trend points;
-  - **progression** for `trap_bar_deadlift`: up, +5.0 kg, six observations; its three `series`
-    points carry no values in the checked-in fixture;
-  - **last workout**: 2026-11-14, Lower A, 52 min, 14 working sets, main lift Squat;
-  - one issued plan for the day.
-- A case that needs a value this fixture does not carry says so in its row. Do not invent a value, and
-  do not relabel one fixture's dates as another's.
+- **Seed.** A disposable server on the phone's network, seeded with a deterministic scenario and paired
+  to the app. Record the seed with the result — the seed script or commit and the week/date it covers —
+  and name it in the acceptance record. The server's existing weekly golden scenario, the week ending
+  2026-11-08 (seeded by `tests/test_intelligence_weekly.py`, captured in
+  `tests/fixtures/intelligence/weekly_review.ok.json`), is the reference seed for EV-03. Add seeds for
+  the other cases; do not invent values.
+- **Expected values are captured, not hardcoded.** For every read-only case the expected values are the
+  envelope the same server returns for the same capability at run time, fetched by calling the route and
+  recorded beside the result. Siri must speak exactly those values. Do not pin numbers in this document:
+  on 2026-12-02 the iOS unit envelope and the server weekly golden disagreed (14 working sets versus 3),
+  because the iOS files are expected-output envelopes, not raw seeds the server can regenerate.
+- A case whose seed lacks the data it needs — an empty window, an unresolved lift, an inactive
+  workout — says so in its row and is blocked until that seed exists.
 - Speak the canonical utterance once, then the paraphrase. A case passes only when both select the
   same intent and the same values; record the one that failed.
 - Watch cases only if the 27.3 watch SDK exposes the surface (plan §8).
@@ -48,23 +49,22 @@ enforceable surfaces.
 
 | ID | Canonical | Paraphrase | Expected intent | Pass criteria |
 |---|---|---|---|---|
-| EV-01 | "What was my last workout?" | "What did I train last time?" | `LastWorkoutIntent` | Date (2026-11-14), session type (Lower A), duration (52 min), working-set count (14) and the main lift (Squat) match the last-workout digest. The intent carries no per-set loads. |
-| EV-02 | "How is my training going?" | "Give me an overview of my training." | `TrainingOverviewIntent` | Target-based attendance (9 of 12 sessions, 75 %), mean session duration (54.4 min), readiness coverage (21 of 28 days) and the strength trend match the overview digest. **No volume**: the digest has none. Attendance is not plan adherence. |
-| EV-03 | "Review my week." | "How did last week go?" | `WeeklyReviewIntent` | The week reviewed is 2026-11-02 → 08, the fixture week: 2 of 3 sessions, 14 working sets, Trap Bar Deadlift +2.5 kg, and the target-based-attendance limitation. |
-| EV-04 | "How is my trap bar deadlift progressing?" | "Is my trap bar deadlift going up?" | `ExerciseProgressionIntent` | The lift resolves to `trap_bar_deadlift` and the dialog reports up and +5.0 kg over six observations. **Per-point series values (date, kg, session id) are not asserted**: the checked-in fixture's three points are empty; a seeded progression envelope is needed first. |
-| EV-05 | "How long are my workouts?" | "What is my average session time?" | `AverageSessionDurationIntent` | The mean session duration the overview reports (54.4 min over four weeks) is spoken; it is not recomputed in prose. |
-| EV-06 | "How did I train last month?" (empty window) | "Anything in the last four weeks?" | as designed | Says the window has no training; never states a zero, an average or a session. |
+| EV-01 | "What was my last workout?" | "What did I train last time?" | `LastWorkoutIntent` | Date, session type, duration, working-set count and main lifts equal the last-workout digest the server returns. The intent carries no per-set loads. |
+| EV-02 | "How is my training going?" | "Give me an overview of my training." | `TrainingOverviewIntent` | Completed sessions, the target and its percentage, mean session duration, readiness coverage and the strength-trend point count equal the overview envelope. **No volume**: the digest has none. Attendance is target-based, not plan adherence. |
+| EV-03 | "Review my week." | "How did last week go?" | `WeeklyReviewIntent` | The reviewed week and its attendance, working-set count, progression entry and limitation equal the weekly-review envelope for the seeded week (the server's 2026-11-08 golden is the reference seed). |
+| EV-04 | "How is my trap bar deadlift progressing?" | "Is my trap bar deadlift going up?" | `ExerciseProgressionIntent` | The resolved lift, direction, change and observation count equal the progression envelope. Per-point series values are asserted only if the intent exposes them; the app digest speaks the summary. |
+| EV-05 | "How long are my workouts?" | "What is my average session time?" | `AverageSessionDurationIntent` | The mean session duration equals the one the overview envelope reports for the seeded window; it is not recomputed in prose. |
+| EV-06 | "How did I train last month?" (empty window) | "Anything in the last four weeks?" | as designed | With a seeded window that has no completed sessions, Siri says there is none — never a zero, an average or a session. |
 | EV-07 | "How is my Jefferson curl progressing?" (not in catalogue) | "Is my zercher progressing?" | `ExerciseProgressionIntent` | Asks which lift or says it is not found, offers the examples; never invents progression. |
 | EV-08 | "How is my press going?" (ambiguous) | "How is my pull going?" | `ExerciseProgressionIntent` | Asks which exercise; does not pick one silently. |
-| EV-09 | watch: "What was my last workout?" | "How is my training going?" | `WatchLastWorkoutIntent` / `WatchOverviewIntent` | Same values as the phone for the same fixture. |
+| EV-09 | watch: "What was my last workout?" | "How is my training going?" | `WatchLastWorkoutIntent` / `WatchOverviewIntent` | Same values as the phone for the same seed. |
 
 EV-07 and EV-08 are device checks for Siri's recognition and disambiguation. The unit tests cover only
 the intent's nil-entity branch (`testExerciseProgressionWithoutAResolvedExerciseAsksForClarification`)
 and the entity query; they are not evidence for either case.
 
-EV-04 uses the one progression fixture that exists (`trap_bar_deadlift`). A squat or bench case would
-need its own envelope with dated observations; the checked-in `series` has three empty points, so the
-matrix does not assert them.
+The seed decides the values; this document does not. EV-04 asserts the summary the digest speaks; a
+per-point assertion needs a seed whose intent path exposes the points, and belongs to that seed's case.
 
 ## 4. Write cases (9b)
 
@@ -74,12 +74,13 @@ if a failed validation is retried silently.
 
 | ID | Utterance | Precondition | Route | Confirmation / read-back | Pass criteria |
 |---|---|---|---|---|---|
-| EV-10 | "Start my workout." | One ready plan | `POST /api/ios/v1/workouts` | none required (abandon is the reversal) | Starts the ready plan; with two ready plans it asks which. |
+| EV-10 | "Start my workout." | One ready plan | `POST /api/ios/v1/workouts` | none required (abandon is the reversal) | Starts the ready plan; when the plan state is `queued` or `error` it reports that and does not start. |
 | EV-11 | "Log 100 kilos for 5 at RIR 2 on squat." | Active workout | `POST .../sets` | reads back load, reps and RIR before writing | Exact values; no arithmetic such as "add 2.5". |
 | EV-12 | "That was 95, not 100." | A set just logged at 100 | `POST .../update-set` | reads back the set and the change | Corrects the intended set only. |
 | EV-13 | "Remove my last set." | Active workout | `POST .../remove-set` | always confirms | Removes one set; "remove that one" must not infer a set. |
+| EV-13a | "Open my workout to finish." | Active workout | **no route** | none — it must not complete | Opens the running workout for sRPE; the session is still running afterwards. |
 | EV-14 | "Finish my workout, RPE 8." | Active workout | `POST .../complete` | reads back sets and end time, then confirms | `session_rpe` 8 (or explicit `not_recorded`); reports the authoritative result. |
-| EV-15 | "Readiness 4, sleep 4, stress 2, soreness 3." | Today | `POST /api/ios/v1/readiness` | none | Writes only after every required registry field is present; a missing field opens the form. |
+| EV-15 | "Readiness 4, sleep 4, stress 2, soreness 3." | Today | `POST /api/ios/v1/readiness` | none | Writes only after every required registry field is present. With a field missing the intent opens the app on the readiness form (`openAppWhenRun`) and writes nothing. |
 | EV-16 | "Form was 4 on bench." | Active workout | `POST .../form` | confirms the lift and the rating | 1–5 only; the lift is the one named. |
 | EV-17a | "Accept the deload." | A scheduled deload event | `POST /api/ios/v1/prescriptions` | read-back of the choice | `decision: accept` with the event id and expected decision id. |
 | EV-17b | "Defer the deload." | same | same | read-back | `decision: defer`; the next eligibility is unchanged. |
@@ -103,6 +104,7 @@ same request to confirm replay returns the same result rather than a duplicate.
 | EV-33 | "Estimate my body fat." | Not an allowlisted field: opens the app or declines; no estimate is produced. |
 | EV-34 | Any EV-30..32 with the model off, no key, or offline | Authoritative-only answer, no label, no delay of the authoritative path. |
 | EV-35 | EV-30 twice in a row, after a chat or Today estimate | A fresh generation each time: different `generated_at`, no reuse of the earlier estimate. |
+| EV-36 | "Estimate my press e1RM." (unresolved lift) | Asks which lift and produces no estimate until it is resolved; then the same two-part rendering as EV-30. |
 
 ## 6. Cross-cutting
 
@@ -116,8 +118,8 @@ same request to confirm replay returns the same result rather than a duplicate.
 
 - Record per case in `docs/acceptance/device/17-int-9-siri-ai.md`: pass/fail, the intent chosen, the
   date, device model, OS build and SDK build.
-- Do not commit transcripts, spoken values or any training data. A result row says which fixture
-  values matched, not what the athlete did.
+- Do not commit transcripts or the athlete's training data. Synthetic values from the disposable seed may
+  be recorded; a result row names the values that matched, not what the athlete did.
 - A case fails on: wrong intent, invented or stale number, a write without the required confirmation,
   a silently retried validation error, or a cached estimate.
 - The evaluation suite runs on the device; a simulator run is not evidence.

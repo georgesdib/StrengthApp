@@ -19,7 +19,13 @@ final class RestSoundPlayer {
 
     private init() {}
 
+    /// The chime is not under test, and activating an audio session inside a simulator test host can
+    /// wedge the audio HAL, which then blocks the host before the next test's RPC. The test host is
+    /// also where XCTest is loaded into the app process, so this is reliable for app-hosted tests.
+    private static let isRunningTests = NSClassFromString("XCTestCase") != nil
+
     func playCompletion() {
+        guard !Self.isRunningTests else { return }
         Task { await play() }
     }
 

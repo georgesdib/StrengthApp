@@ -319,6 +319,10 @@ decision 2026-12-01). Bulk import and profile editing stay app-only.
 - Unit: metadata presence, parameter validation, digest formatting, snippet rendering,
   `IndexedEntity` lookup, skills-bundle validation, write-intent routing with a mocked client,
   idempotency replay, and the 400/409/410 error mapping.
+- Write-contract tests (SDK-independent, already on the branch) pin the method, path, bearer and
+  idempotency headers and the snake_case body for start, log a set, correct, remove, readiness,
+  form rating, finish (including the explicit `not_recorded` flag), scheduled deload and plan
+  settings. Every route a 9b intent will call is covered before the intent exists.
 - `SiriEvaluations`: the cases in [SIRI-EVALUATIONS.md](SIRI-EVALUATIONS.md), including one write
   confirmation, one validation-failure case and the scheduled-deload accept/defer/dismiss states.
 - 9c: a fresh model call, no cache/reuse, timeout/no-key/offline returns authoritative-only, the

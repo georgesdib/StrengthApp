@@ -157,6 +157,207 @@ final class IOSAPIClientTests: XCTestCase {
         XCTAssertEqual(transport.requests.count, 1)
     }
 
+    // MARK: Write contracts (9b route candidates)
+
+    func testStartWorkoutPostsIssuedPlanExecutionAndStart() async throws {
+        let (client, transport) = makeClient { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/workouts")
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Authorization"),
+                "Bearer token-abc"
+            )
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Idempotency-Key"),
+                "start-1"
+            )
+            let object = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            XCTAssertEqual(object?.count, 3)
+            XCTAssertEqual(object?["issued_plan_id"] as? String, "plan-1")
+            XCTAssertEqual(object?["execution_id"] as? String, "exec-1")
+            XCTAssertEqual(object?["started_at"] as? String, "2026-12-02T06:00:00Z")
+            return (200, Data(Fixtures.workoutInProgress.utf8))
+        }
+
+        let workout = try await client.startWorkout(
+            issuedPlanId: "plan-1",
+            executionId: "exec-1",
+            startedAt: "2026-12-02T06:00:00Z",
+            session: session,
+            idempotencyKey: "start-1"
+        )
+
+        XCTAssertEqual(workout.workoutId, "workout-1")
+        XCTAssertEqual(workout.status, "in_progress")
+        XCTAssertEqual(transport.requests.count, 1)
+    }
+
+    func testAddSetPostsTheExplicitLoadRepsAndRIR() async throws {
+        let (client, transport) = makeClient { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/workouts/workout-1/sets")
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Idempotency-Key"),
+                "set-1"
+            )
+            let object = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            XCTAssertEqual(object?["exercise_id"] as? String, "competition_squat")
+            XCTAssertEqual((object?["load_kg"] as? NSNumber)?.doubleValue, 100)
+            XCTAssertEqual(object?["reps"] as? Int, 5)
+            XCTAssertEqual(object?["rir"] as? Int, 2)
+            XCTAssertEqual(object?["plan_item_index"] as? Int, 1)
+            XCTAssertNil(object?["performed_at"])
+            return (200, Data(Fixtures.workoutWithSet.utf8))
+        }
+
+        _ = try await client.addSet(
+            workoutId: "workout-1",
+            body: AddSetRequest(
+                exerciseId: "competition_squat",
+                loadKg: 100,
+                reps: 5,
+                rir: 2,
+                velocityMps: nil,
+                setIndex: nil,
+                planItemIndex: 1
+            ),
+            session: session,
+            idempotencyKey: "set-1"
+        )
+
+        XCTAssertEqual(transport.requests.count, 1)
+    }
+
+    func testWriteReadinessPostsTheDictatedValues() async throws {
+        let (client, _) = makeClient { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/readiness")
+            let object = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            let values = object?["values"] as? [String: Any]
+            XCTAssertEqual((values?["sleep"] as? NSNumber)?.doubleValue, 4)
+            XCTAssertEqual((values?["stress"] as? NSNumber)?.doubleValue, 2)
+            XCTAssertEqual(object?["note"] as? String, "late night")
+            return (200, Data(Fixtures.readinessWrite.utf8))
+        }
+
+        let payload = try await client.writeReadiness(
+            ReadinessWriteRequest(values: ["sleep": 4, "stress": 2], note: "late night"),
+            session: session,
+            idempotencyKey: "readiness-1"
+        )
+
+        XCTAssertEqual(payload.onDate, "2026-11-07")
+        XCTAssertEqual(payload.score?.status, "ready")
+    }
+
+    func testFormRatingPostsTheLiftAndRating() async throws {
+        let (client, _) = makeClient { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/workouts/workout-1/form")
+            let object = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            XCTAssertEqual(object?["exercise_id"] as? String, "bench_press")
+            XCTAssertEqual(object?["rating"] as? Int, 4)
+            XCTAssertEqual(object?["note"] as? String, "elbows tucked")
+            return (200, Data(Fixtures.workoutInProgress.utf8))
+        }
+
+        _ = try await client.rateForm(
+            workoutId: "workout-1",
+            body: FormRatingRequest(
+                exerciseId: "bench_press", rating: 4, note: "elbows tucked"
+            ),
+            session: session,
+            idempotencyKey: "form-1"
+        )
+    }
+
+    func testCompleteWorkoutPostsSessionRPEOrTheExplicitNotRecordedFlag() async throws {
+        let (rpeClient, rpeTransport) = makeClient { request in
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/workouts/workout-1/complete")
+            let object = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            XCTAssertEqual((object?["session_rpe"] as? NSNumber)?.doubleValue, 8)
+            XCTAssertEqual(object?["not_recorded"] as? Bool, false)
+            return (200, Data(Fixtures.workoutCompleted.utf8))
+        }
+
+        _ = try await rpeClient.completeWorkout(
+            workoutId: "workout-1",
+            body: CompleteWorkoutRequest(
+                sessionRpe: 8, notRecorded: false, durationMin: 62, notes: nil
+            ),
+            session: session,
+            idempotencyKey: "finish-1"
+        )
+        XCTAssertEqual(rpeTransport.requests.count, 1)
+
+        let (skipClient, skipTransport) = makeClient { request in
+            let object = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            XCTAssertNil(object?["session_rpe"])
+            XCTAssertEqual(object?["not_recorded"] as? Bool, true)
+            return (200, Data(Fixtures.workoutCompleted.utf8))
+        }
+
+        _ = try await skipClient.completeWorkout(
+            workoutId: "workout-1",
+            body: CompleteWorkoutRequest(
+                sessionRpe: nil, notRecorded: true, durationMin: nil, notes: nil
+            ),
+            session: session,
+            idempotencyKey: "finish-2"
+        )
+        XCTAssertEqual(skipTransport.requests.count, 1)
+    }
+
+    func testPlanSettingsUseThePrescriptionSettingsContract() async throws {
+        let (client, _) = makeClient { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/prescriptions")
+            let object = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            let settings = object?["settings"] as? [String: Any]
+            XCTAssertEqual(settings?["session_type"] as? String, "lower")
+            XCTAssertEqual(settings?["minimum_session"] as? Bool, true)
+            XCTAssertEqual(settings?["minimum_target_minutes"] as? Int, 45)
+            XCTAssertEqual(settings?["top_set_intent"] as? String, "preferred")
+            XCTAssertEqual(settings?["technique_throttle"] as? Bool, true)
+            XCTAssertEqual(object?["readiness_ack"] as? Bool, false)
+            XCTAssertNil(object?["scheduled_deload_decision"])
+            return (202, Data(Fixtures.planAck.utf8))
+        }
+
+        let ack = try await client.issuePrescription(
+            IssuePrescriptionRequest(
+                readinessAck: false,
+                confirmations: nil,
+                settings: PlanSettings(
+                    sessionType: "lower",
+                    minimumSession: true,
+                    minimumTargetMinutes: 45,
+                    topSetIntent: .preferred,
+                    techniqueThrottle: true
+                )
+            ),
+            session: session,
+            idempotencyKey: "settings-1"
+        )
+
+        XCTAssertEqual(ack.issuedPlanId, "plan-1")
+        XCTAssertEqual(ack.status, "queued")
+    }
+
     // MARK: Decoding
 
     func testBootstrapDecodesAndSendsTheBearerToken() async throws {

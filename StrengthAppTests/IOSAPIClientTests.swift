@@ -41,6 +41,42 @@ final class IOSAPIClientTests: XCTestCase {
         XCTAssertEqual(transport.requests.count, 1)
     }
 
+    func testRemoveSetPostsOnlyTheSelectedSetIDAndReturnsServerState() async throws {
+        let (client, transport) = makeClient { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(
+                request.url?.path,
+                "/api/ios/v1/workouts/workout-1/remove-set"
+            )
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Authorization"),
+                "Bearer token-abc"
+            )
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Idempotency-Key"),
+                "remove-1"
+            )
+            let object = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            XCTAssertEqual(object?.count, 1)
+            XCTAssertEqual(object?["set_id"] as? Int, 42)
+            return (200, Data(Fixtures.workoutInProgress.utf8))
+        }
+
+        let result = try await client.removeSet(
+            workoutId: "workout-1",
+            body: RemoveSetRequest(setId: 42),
+            session: session,
+            idempotencyKey: "remove-1"
+        )
+
+        XCTAssertEqual(result.workoutId, "workout-1")
+        XCTAssertEqual(result.status, "in_progress")
+        XCTAssertEqual(result.sets?.count, 0)
+        XCTAssertEqual(transport.requests.count, 1)
+    }
+
     func testExecutionChangePostsThePhoneAuthoredChange() async throws {
         let (client, transport) = makeClient { request in
             XCTAssertEqual(

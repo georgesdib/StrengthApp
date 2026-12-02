@@ -3,6 +3,34 @@ import ActivityKit
 import AppIntents
 import Foundation
 
+/// The newest watch rest the phone could not turn into a card yet. It is the fallback the Lock
+/// Screen notification points at, and Control Center reads it to start the card without waiting
+/// for a tap on that notification.
+///
+/// This lives in the iOS-only file on purpose: it is phone state, and keeping it out of shared
+/// watch sources stops a phone-only edit from changing the watch bundle and clearing its Health
+/// authorization on the next install.
+public enum WatchRestPendingStore {
+    public static let key = "watchRest.pendingMessage"
+
+    public static func save(
+        _ snapshot: WatchRestSnapshot,
+        to defaults: UserDefaults = .standard
+    ) {
+        guard let message = snapshot.message else { return }
+        defaults.set(message, forKey: key)
+    }
+
+    public static func load(from defaults: UserDefaults = .standard) -> WatchRestSnapshot? {
+        guard let message = defaults.dictionary(forKey: key) else { return nil }
+        return WatchRestSnapshot.decode(message)
+    }
+
+    public static func clear(from defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key)
+    }
+}
+
 /// The two controls the rest Live Activity offers. They are `LiveActivityIntent`s, so the system
 /// runs them in the app's process without opening the app or unlocking the phone: the interval is
 /// extended or closed at the tap, and the widget re-renders from the persisted end date.

@@ -12,11 +12,12 @@
 # success, and the watch kept running stale code while the change was debugged in the wrong
 # place. The build and the staleness guard below are the fix for that trap.
 #
-# It also avoids reinstalling an identical bundle: every install replaces the watch app, and a
-# replacement clears its HealthKit authorisation, so re-pushing unchanged code costs a re-grant
+# It also avoids reinstalling unchanged watch content: every install replaces the watch app, and
+# a replacement clears its HealthKit authorisation, so re-pushing unchanged code costs a re-grant
 # for nothing. It skips only after CoreDevice confirms the expected bundle and version are
-# actually installed. FORCE=1 reinstalls. The bundle carries a watch-content stamp (no clock)
-# so the watch and the phone can both name the build actually installed on the wrist.
+# actually installed, and the watch-content stamp (which ignores phone-only StrengthCore files)
+# matches. FORCE=1 reinstalls. The stamp has no clock, so the watch and the phone can both name
+# the build actually installed on the wrist.
 #
 # Usage:
 #   ./scripts/install-watch.sh              # Release build + install
@@ -219,10 +220,14 @@ stale_source=""
 if [[ -f "$WATCH_BINARY" ]]; then
   # Generated directories are pruned: Xcode rewrites .swiftpm and xcuserdata on every open, so
   # their timestamps say nothing about whether the watch sources changed.
+  # Phone-only StrengthCore files are excluded for the same reason as the build identity: they
+  # must not block an install of an otherwise current watch bundle.
   stale_source=$(find StrengthWatch StrengthCore Support/WatchInfo.plist StrengthApp.xcodeproj \
     \( -name .swiftpm -o -name .build -o -name xcuserdata -o -name DerivedData -o -name .git \) -prune -o \
     -type f \( -name '*.swift' -o -name '*.plist' -o -name '*.xcproj' \) \
-    -newer "$WATCH_BINARY" -print -quit 2>/dev/null || true)
+    -newer "$WATCH_BINARY" -print 2>/dev/null |
+    grep -v -E '/(RestActivityIntents|WorkoutActivityAttributes|TodaySummary|TodaySummaryGenerators)\.swift$' |
+    head -1 || true)
 fi
 
 built_at=$(date -r "$WATCH_BINARY" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "unknown")
@@ -239,23 +244,17 @@ if [[ "$BUILD" == "1" && "$installed_stamp" != "$WATCH_STAMP" ]]; then
 fi
 
 # An install replaces the watch app, and a replacement clears its HealthKit authorisation. Skip
-# the byte-identical bundle a rebuild produces, so the athlete pays that re-grant only when the
-# watch code actually changed. FORCE=1 reinstalls on purpose (a re-paired watch needs it).
-WATCH_DIGEST_FILE="$PWD/.build/installed-watch-${WATCH_UDID}.digest"
-bundle_digest() {
-  ( cd "$1" && find . -type f \
-      ! -path './_CodeSignature/*' \
-      ! -name embedded.mobileprovision \
-      -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256 ) \
-    | shasum -a 256 | cut -d' ' -f1
-}
-digest="$(bundle_digest "$APP_PATH")"
+# when the built bundle and the watch content identity are already installed, so the athlete pays
+# that re-grant only when the watch code actually changed. FORCE=1 reinstalls on purpose (a
+# re-paired watch needs it). The identity deliberately ignores phone-only StrengthCore files, so
+# a phone-only rebuild can reuse the installed watch app instead of replacing it.
+WATCH_STATE_FILE="$PWD/.build/installed-watch-${WATCH_UDID}.stamp"
 bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist" 2>/dev/null || true)
 bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist" 2>/dev/null || true)
 bundle_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist" 2>/dev/null || true)
 
-# The local digest is not proof of installation: the app can be uninstalled or the watch erased.
-# Ask CoreDevice what is actually installed. "unknown" is conservative and installs.
+# The local state file is not proof of installation: the app can be uninstalled or the watch
+# erased. Ask CoreDevice what is actually installed. "unknown" is conservative and installs.
 installed_state="unknown"
 if [[ -n "$bundle_id" && -n "$bundle_build" ]]; then
   installed_apps=$(mktemp)
@@ -265,8 +264,8 @@ if [[ -n "$bundle_id" && -n "$bundle_build" ]]; then
   rm -f "$installed_apps"
 fi
 
-if [[ "$FORCE" != "1" && "$installed_state" == "match" && -f "$WATCH_DIGEST_FILE" && "$(cat "$WATCH_DIGEST_FILE")" == "$digest" ]]; then
-  echo "skip:   this exact bundle is verified as installed on the watch"
+if [[ "$FORCE" != "1" && "$installed_state" == "match" && -f "$WATCH_STATE_FILE" && "$(cat "$WATCH_STATE_FILE")" == "$WATCH_STAMP" ]]; then
+  echo "skip:   this watch build is verified as installed on the watch"
   echo "        (FORCE=1 to reinstall; a re-paired or erased watch needs one)"
   if [[ "$DRY_RUN" == "1" ]]; then
     echo "dry run: no install performed"
@@ -310,10 +309,10 @@ until xcrun devicectl device install app --device "$WATCH_UDID" "$APP_PATH"; do
   sleep 5
 done
 
-# Only record the digest after the device accepted the bundle: a failed install must not make the
-# next run believe this code is already on the wrist.
-mkdir -p "$(dirname "$WATCH_DIGEST_FILE")"
-printf '%s' "$digest" > "$WATCH_DIGEST_FILE"
+# Only record the identity after the device accepted the bundle: a failed install must not make
+# the next run believe this code is already on the wrist.
+mkdir -p "$(dirname "$WATCH_STATE_FILE")"
+printf '%s' "$WATCH_STAMP" > "$WATCH_STATE_FILE"
 
 if [[ "$LAUNCH" == "1" ]]; then
   bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist" 2>/dev/null || echo "com.georgesdibpersonalteam.StrengthApp.watchkitapp")

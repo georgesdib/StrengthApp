@@ -128,10 +128,13 @@ final class IntentDigestTests: XCTestCase {
         XCTAssertEqual(digest.completedSessions, 9)
         XCTAssertEqual(digest.targetSessions, 12)
         XCTAssertEqual(digest.readinessDaysObserved, 21)
+        XCTAssertEqual(digest.readinessWindowDays, 28)
         XCTAssertEqual(digest.meanSessionMinutes, 54.4)
         XCTAssertTrue(digest.dialog.contains("9 of 12 sessions completed"))
         XCTAssertTrue(digest.dialog.contains("54.4 minutes"))
+        XCTAssertTrue(digest.dialog.contains("21 of 28 days"))
         XCTAssertTrue(digest.lines.contains { $0.label == "Adherence" && $0.value == "75%" })
+        XCTAssertTrue(digest.lines.contains { $0.label == "Readiness days" && $0.value == "21 of 28" })
     }
 
     func testOverviewDigestSaysWhenThereIsNoData() throws {
@@ -145,7 +148,9 @@ final class IntentDigestTests: XCTestCase {
         let digest = OverviewDigest(envelope: try decode(empty))
 
         XCTAssertNil(digest.completedSessions)
-        XCTAssertTrue(digest.dialog.contains("not enough training data"))
+        XCTAssertNil(digest.meanSessionMinutes)
+        XCTAssertEqual(digest.dialog, "There is not enough training data in this window yet.")
+        XCTAssertTrue(digest.lines.isEmpty)
     }
 
     func testProgressionDialogUsesTheEntityNameWhenTheEnvelopeOmitsIt() throws {
@@ -210,6 +215,8 @@ final class IntentDigestTests: XCTestCase {
         provider.catalogue = [
             ExerciseEntity(id: "trap_bar_deadlift", name: "Trap Bar Deadlift"),
             ExerciseEntity(id: "squat", name: "Squat"),
+            ExerciseEntity(id: "competition_squat", name: "Competition Squat"),
+            ExerciseEntity(id: "bench_press", name: "Bench Press"),
         ]
         IntentServices.register(provider)
 
@@ -220,6 +227,14 @@ final class IntentDigestTests: XCTestCase {
         // Indexed for Spotlight: the default attribute set carries the display name as its title.
         let attributes = try XCTUnwrap(entities.first?.attributeSet)
         XCTAssertEqual(attributes.title ?? attributes.displayName, "Squat")
+
+        let evaluationEntities = try await ExerciseEntityQuery().entities(
+            for: ["competition_squat", "bench_press"]
+        )
+        XCTAssertEqual(
+            Set(evaluationEntities.map(\.id)),
+            Set(["competition_squat", "bench_press"])
+        )
     }
 }
 
@@ -227,6 +242,7 @@ final class IntentDigestTests: XCTestCase {
 final class StubIntentProvider: IntentDataProviding {
     var catalogue: [ExerciseEntity] = []
     var catalogueCalls = 0
+    var progressionCalls: [String] = []
 
     func overview(windowWeeks: Int) async throws -> IntelligenceEnvelope {
         throw IntentServiceError.notPaired
@@ -237,6 +253,7 @@ final class StubIntentProvider: IntentDataProviding {
     }
 
     func progression(exerciseID: String) async throws -> IntelligenceEnvelope {
+        progressionCalls.append(exerciseID)
         throw IntentServiceError.notPaired
     }
 

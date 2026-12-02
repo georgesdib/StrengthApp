@@ -42,6 +42,9 @@ done
 # App Shortcuts phrases must carry the app-name token; malformed ones are dropped silently.
 "$(dirname "$0")/check-shortcut-phrases.sh"
 
+# The approved Siri Skills content is static and can be validated before the 27.3 SDK is available.
+"$(dirname "$0")/check-siri-skills.sh"
+
 # The watch identity and installed-state checks are pure shell; run them before the builds.
 "$(dirname "$0")/test-watch-inputs.sh"
 

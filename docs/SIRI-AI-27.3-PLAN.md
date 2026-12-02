@@ -94,10 +94,13 @@ adoption and merging remain gated on 1–3.
 
 ### 5.1 Tool annotations and metadata
 
-- Add `@AppIntent(.tool)` to the read-only intents and the lifecycle intents. The existing
-  `FinishWorkoutShortcutIntent` is an **open-finish** action: relabel it and annotate it as that,
-  never as completion. The separate `FinishWorkoutIntent` is added in 9b. Use
-  `@AppIntent(.tool, schema:)` only where a schema is Shortcuts-only.
+- Add `@AppIntent(.tool)` to the five **read-only** intents only. **No training mutation is exposed in
+  9a.** Start, finish, set writes, readiness, form rating and deload stay undiscoverable by Siri until
+  their 9b contract and acceptance pass. The existing `FinishWorkoutShortcutIntent` (open-finish) is
+  9b too: it changes no state but opens a training surface. The separate `FinishWorkoutIntent` is
+  also 9b. Use `@AppIntent(.tool, schema:)` only where a schema is Shortcuts-only.
+- Annotating an intent must not change its Shortcuts behaviour, identifier or phrase list. Existing
+  Shortcuts keep working whether or not the Siri tool surface is enabled.
 - Every intent keeps a `title`, a `description`, and a `description` on each parameter; every entity
   keeps a `title` and a `description` on each `@Property`.
 - Read-only `perform()` stays side-effect-free. Lifecycle effects remain the user-configured
@@ -116,6 +119,15 @@ adoption and merging remain gated on 1–3.
   when to use which intent and that spoken values come from the app.
 - `scripts/check-siri-skills.sh` validates the exact bundle contents, frontmatter, approved
   descriptions and body size; `scripts/ci.sh` runs it before the Xcode builds.
+- **Static validation and runtime acceptance are separate criteria.** The script proves structure,
+  frontmatter, wording and size; it cannot prove Siri behaviour. At adoption, on the device:
+  - inspect the built `.app` to confirm Xcode preserved `Skills/<name>/SKILL.md` as a directory
+    reference rather than flattened files;
+  - confirm Siri discovers the app's skills;
+  - ask one paraphrased question per skill and confirm the correct skill is selected and directs Siri
+    to the intended intent;
+  - confirm a skill cannot override a deterministic value or authorise a write: the intent still
+    refuses, and no skill text changes a spoken number.
 
 **Owner-approved wording (2026-12-01; checked in at `Skills.skillsbundle/` as branch-only prework;
 Xcode packaging and 27.3 runtime behavior remain unverified).**
@@ -205,13 +217,13 @@ shown below, and symptom logging is out of scope.
 | Action | Intent | Route | Confirmation / notes |
 |---|---|---|---|
 | Open finish surface (existing) | `FinishWorkoutShortcutIntent` — keep it, relabel title/description | **no route** | It opens the running workout for sRPE and Finish; it does not complete. Do not reuse its identifier for the completion action. Existing Shortcuts keep working. |
-| Finish workout (new) | `FinishWorkoutIntent` | `POST /api/ios/v1/workouts/<id>/complete` | Requires `session_rpe` 1–10 or explicit `not_recorded: true`; optional `duration_min`, `notes`, `ended_at`, `productivity`, `pending_devices`; read back sets and end time; explicit confirmation; report the authoritative result. |
-| Start workout | `StartWorkoutShortcutIntent` (annotate existing) | `POST /api/ios/v1/workouts` | Start is reversible via abandon; ask which plan if more than one is ready |
+| Finish workout (new) | `FinishWorkoutIntent` | `POST /api/ios/v1/workouts/<id>/complete` | **Canonical contract:** `session_rpe` 1–10 or explicit `not_recorded: true`; `duration_min` only when the athlete states it and the route supports it; `productivity` optional and explicitly dictated; `ended_at` and `pending_devices` are derived by the app from its own state, never asked; **notes are excluded from Siri initially**. Read back the proposed completion, confirm, then report the authoritative server result instead of reconstructing completion state locally. |
+| Start workout | `StartWorkoutShortcutIntent` (annotate existing) | `POST /api/ios/v1/workouts` | Start is reversible via abandon; when the plan state is queued or error, report it and do not start |
 | Log a set | `LogSetIntent` | `POST /api/ios/v1/workouts/<id>/sets` | Phone-only; requires an active workout; explicit load/reps/RIR; no "add 2.5" arithmetic |
 | Correct a set | `CorrectSetIntent` | `POST .../update-set` | Read back the set and the change |
 | Remove a set | `RemoveSetIntent` | `POST .../remove-set` | Always confirm; never infer the set from a vague phrase |
 | Record readiness | `RecordReadinessIntent` | `POST /api/ios/v1/readiness` | Values are validated against the effective registry; if a required field is missing, open the form rather than guess |
-| Form rating | `RecordFormIntent` | `POST .../form` | 1–5 plus optional note; confirm the lift and rating |
+| Form rating | `RecordFormIntent` | `POST .../form` | 1–5, no free-text note (notes are excluded from Siri); confirm the lift and rating |
 | Scheduled deload | `ScheduledDeloadIntent` | `POST /api/ios/v1/prescriptions` with `scheduled_deload_decision: {event_id, decision, expected_decision_id}` | Accept/defer/dismiss; the current contract has **no defer date** (date-based postponement retired); the idempotency header is the operation identity; handle 409 `confirmation_required`, `decision_changed`, `decision_already_final`, `idempotency_conflict`, `deload_event_changed` without inventing a state. |
 
 **Verified contract note (2026-11-29).** The scheduled-deload field is implemented: the backend
@@ -230,6 +242,44 @@ or reports that the phone is needed; it never bypasses `watch_read_only`.
 
 **Offline.** Reuse the existing offline ledger where the app already supports it. If a write cannot
 be made durable, say so; do not accept and drop it.
+
+**Set identification and disambiguation.** No write intent may construct a set identity from the
+conversation. Correct, remove and any future set write share one protocol:
+
+1. Fetch the active workout and its recorded sets through the same route the app uses.
+2. Resolve the phrase to a **server-issued `set_id`** from that response. The model may propose a
+   candidate; it never supplies the identity.
+3. If more than one set matches — the same lift and load twice, a repeated rep count — ask a follow-up
+   that names the candidates and choose nothing.
+4. Read the exact old and proposed values back (load, reps, RIR) before a correction.
+5. Require explicit confirmation before a removal, always.
+6. Use one idempotency key per logical operation and keep it across retries; a new key is a new
+   operation.
+7. Surface a failed write verbatim; never retry it with a different body.
+
+**Readiness registry validation.** The effective registry is the authority, not a built-in field list:
+
+- respect required-one-of groups and enabled/disabled metrics;
+- validate each value against the registry's scale and range before writing;
+- read the schema through the same route the app uses; a stale cached schema is a reason to refresh,
+  not to guess;
+- distinguish an unknown field (refuse) from a missing required field (open the form);
+- surface server validation errors verbatim and invent no default;
+- when the required information cannot be collected safely by voice, open the app form
+  (`openAppWhenRun`) and write nothing.
+
+**Prescription settings and substitutions.** Settings changes and in-workout substitutions are
+confirmed operations, not fire-and-forget:
+
+1. Read the current effective settings — `GET /api/ios/v1/plans/current` for a plan request, the
+   frozen plan item for a substitution.
+2. Resolve the requested modification against those values.
+3. Present the resulting settings, or the exact frozen slot, before writing.
+4. Obtain explicit confirmation.
+5. Submit through the existing route (`POST /api/ios/v1/prescriptions` with `settings`, or
+   `POST .../execution`).
+6. Read the effective settings back after the write and report those, never the values the athlete
+   asked for as if they had been applied.
 
 **After the first write cut (9b-2).** The second cut is prescription settings and in-workout
 substitution, both already on the app's routes: `POST /api/ios/v1/prescriptions` with `settings`
@@ -302,8 +352,9 @@ decision 2026-12-01). Bulk import and profile editing stay app-only.
     answers, the deload decision, prescription settings, a substitution choice — plus the server's
     response and the read-back.
   It also records what never leaves: the bearer token and pairing credential (they stay in the app's
-  API client and are never intent parameters), any symptom, note or clinical text (symptom logging
-  was dropped on 2026-12-01), the MCP endpoint, token and tool catalogue, and raw HealthKit samples.
+  API client and are never intent parameters), any symptom, note or clinical text (symptom logging was
+  dropped on 2026-12-01, and the Siri write contracts exclude free-text notes for exactly this
+  reason), the MCP endpoint, token and tool catalogue, and raw HealthKit samples.
 - **Placement.** This section and `ADR-INT-024` are the canonical note. At adoption, one paragraph is
   added under **Settings → Intelligence**, shown with the Siri integration, and a short section is
   added to `USER-GUIDE.md`, so the athlete can see what the surface carries before enabling a write.
@@ -342,11 +393,21 @@ Create `docs/acceptance/device/17-int-9-siri-ai.md` at acceptance and add the ro
       shortcut phrases.
 - [ ] Snippet cards render; Spotlight finds an exercise and opens the app.
 - [ ] Skills bundle validates at build time; the evaluation suite passes on the device.
+- [ ] Skills runtime: the built app carries `Skills/<name>/SKILL.md` under the directory reference,
+      Siri discovers the skills, a paraphrased question selects the right one and routes to the
+      intended intent, and no skill overrides a value or authorises a write.
 - [ ] Start, log, correct and remove a workout set through Siri, with confirmation read-backs.
+- [ ] An ambiguous set reference asks a follow-up and never guesses; a correction reads back the old
+      and proposed values; a removal asks for explicit confirmation.
 - [ ] The existing open-finish action opens the running workout; the new finish intent collects
       `session_rpe` or explicit `not_recorded`, reads back, confirms and reports the completion.
 - [ ] Readiness, form rating and scheduled-deload writes round-trip and reject bad input; the deload
       accept/defer/dismiss states and the 409 conflict states are exercised.
+- [ ] Readiness follows the effective registry: a required-one-of group, a disabled metric, a stale
+      schema, and an unknown versus missing field each behave as specified; a missing required field
+      opens the form and writes nothing.
+- [ ] Prescription settings and in-workout substitutions present the resulting settings or the frozen
+      slot, confirm, write, and report the effective settings read back afterwards.
 - [ ] The 9c estimate intent returns a fresh labelled estimate with the authoritative value; a
       timeout/no-key/offline run returns authoritative-only; no prior estimate is reused.
 - [ ] Watch Siri (if included) answers and defers execution writes to the phone.

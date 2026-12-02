@@ -217,13 +217,13 @@ shown below, and symptom logging is out of scope.
 | Action | Intent | Route | Confirmation / notes |
 |---|---|---|---|
 | Open finish surface (existing) | `FinishWorkoutShortcutIntent` — keep it, relabel title/description | **no route** | It opens the running workout for sRPE and Finish; it does not complete. Do not reuse its identifier for the completion action. Existing Shortcuts keep working. |
-| Finish workout (new) | `FinishWorkoutIntent` | `POST /api/ios/v1/workouts/<id>/complete` | **Canonical contract:** `session_rpe` 1–10 or explicit `not_recorded: true`; `duration_min` only when the athlete states it and the route supports it; `productivity` optional and explicitly dictated; `ended_at` and `pending_devices` are derived by the app from its own state, never asked; **notes are excluded from Siri initially**. Read back the proposed completion, confirm, then report the authoritative server result instead of reconstructing completion state locally. |
+| Finish workout (new) | `FinishWorkoutIntent` | `POST /api/ios/v1/workouts/<id>/complete` | **Canonical contract:** `session_rpe` 1–10 or explicit `not_recorded: true`; `duration_min` only when the athlete states it and the route supports it; `productivity` optional and explicitly dictated; `ended_at` and `pending_devices` are derived by the app from its own state, never asked; an optional note only when the athlete dictates it, read back before the write (the model never composes one). Read back the proposed completion, confirm, then report the authoritative server result instead of reconstructing completion state locally. |
 | Start workout | `StartWorkoutShortcutIntent` (annotate existing) | `POST /api/ios/v1/workouts` | Start is reversible via abandon; when the plan state is queued or error, report it and do not start |
 | Log a set | `LogSetIntent` | `POST /api/ios/v1/workouts/<id>/sets` | Phone-only; requires an active workout; explicit load/reps/RIR; no "add 2.5" arithmetic |
 | Correct a set | `CorrectSetIntent` | `POST .../update-set` | Read back the set and the change |
 | Remove a set | `RemoveSetIntent` | `POST .../remove-set` | Always confirm; never infer the set from a vague phrase |
 | Record readiness | `RecordReadinessIntent` | `POST /api/ios/v1/readiness` | Values are validated against the effective registry; if a required field is missing, open the form rather than guess |
-| Form rating | `RecordFormIntent` | `POST .../form` | 1–5, no free-text note (notes are excluded from Siri); confirm the lift and rating |
+| Form rating | `RecordFormIntent` | `POST .../form` | 1–5 plus an optional note only when the athlete dictates it; confirm the lift, rating and note |
 | Scheduled deload | `ScheduledDeloadIntent` | `POST /api/ios/v1/prescriptions` with `scheduled_deload_decision: {event_id, decision, expected_decision_id}` | Accept/defer/dismiss; the current contract has **no defer date** (date-based postponement retired); the idempotency header is the operation identity; handle 409 `confirmation_required`, `decision_changed`, `decision_already_final`, `idempotency_conflict`, `deload_event_changed` without inventing a state. |
 
 **Verified contract note (2026-11-29).** The scheduled-deload field is implemented: the backend
@@ -349,12 +349,13 @@ decision 2026-12-01). Bulk import and profile editing stay app-only.
     review, attendance and compliance facts;
   - the 9c estimate intent: those facts plus the athlete's estimate question (exercise, field, date);
   - write intents: only the values the athlete dictates — sRPE, load/reps/RIR, form rating, readiness
-    answers, the deload decision, prescription settings, a substitution choice — plus the server's
-    response and the read-back.
+    answers, the deload decision, prescription settings, a substitution choice, and a note they dictate
+    for a finish or form rating — plus the server's response and the read-back.
   It also records what never leaves: the bearer token and pairing credential (they stay in the app's
-  API client and are never intent parameters), any symptom, note or clinical text (symptom logging was
-  dropped on 2026-12-01, and the Siri write contracts exclude free-text notes for exactly this
-  reason), the MCP endpoint, token and tool catalogue, and raw HealthKit samples.
+  API client and are never intent parameters), any symptom or clinical text (symptom logging was
+  dropped on 2026-12-01); a free-text note travels only when the athlete dictates one for a finish or a
+  form rating, and it is read back. The MCP endpoint, token and tool catalogue, and raw HealthKit
+  samples never travel.
 - **Placement.** This section and `ADR-INT-024` are the canonical note. At adoption, one paragraph is
   added under **Settings → Intelligence**, shown with the Siri integration, and a short section is
   added to `USER-GUIDE.md`, so the athlete can see what the surface carries before enabling a write.

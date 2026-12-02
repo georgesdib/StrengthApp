@@ -128,9 +128,10 @@ same request to confirm replay returns the same result rather than a duplicate.
 
 The 27.3 evaluation API decides the harness shape — case file format, how an expected intent is
 declared, and how a snippet or dialog is compared. Those are deliberately not fixed here. The cases,
-their fixtures and their pass criteria are fixed; the mapping to the framework happens in 9a, after
-27.3 is installed.
+their comparison rules and their pass criteria are fixed; the mapping to the framework happens in 9a,
+after 27.3 is installed.
 
-Two follow-ups belong to 9a too: a seeded progression envelope with dated observations, if EV-04's
-per-point assertions are wanted; and the check that the device seed still reproduces the fixture
-values above — the matrix is worthless if the seed drifts.
+Three follow-ups belong to 9a: a deterministic seed for each case (attendance, overview, progression,
+last workout, an empty window, an unresolved lift, an inactive workout); a seeded progression envelope
+with dated observations if EV-04's per-point assertions are wanted; and a check that each recorded seed
+still produces the envelope captured with its result — the matrix is worthless if the seed drifts.

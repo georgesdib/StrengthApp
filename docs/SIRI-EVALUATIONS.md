@@ -75,6 +75,8 @@ if a failed validation is retried silently.
 | ID | Utterance | Precondition | Route | Confirmation / read-back | Pass criteria |
 |---|---|---|---|---|---|
 | EV-10 | "Start my workout." | One ready plan | `POST /api/ios/v1/workouts` | none required (abandon is the reversal) | Starts the ready plan; when the plan state is `queued` or `error` it reports that and does not start. |
+| EV-10a | "Start my workout." (that execution is already running) | An open session for the same execution | `POST /api/ios/v1/workouts` | none | Returns the running session; it does not create a second workout and does not report an error. |
+| EV-10b | "Start my workout." (a different plan is issued while a session is open) | An open session and a different issued plan | same | none | The route permits a start beside the open session; the intent names the session it started and does not claim the other one was replaced. |
 | EV-11 | "Log 100 kilos for 5 at RIR 2 on squat." | Active workout | `POST .../sets` | reads back load, reps and RIR before writing | Exact values; no arithmetic such as "add 2.5". |
 | EV-12 | "That was 95, not 100." | A set just logged at 100 | `POST .../update-set` | reads back the set and the change | Corrects the intended set only. |
 | EV-13 | "Remove my last set." | Active workout | `POST .../remove-set` | always confirms | Removes one set; "remove that one" must not infer a set. |
@@ -87,7 +89,8 @@ if a failed validation is retried silently.
 | EV-17c | "Dismiss the deload." | same | same | read-back | `decision: dismiss`; the event closes only. |
 | EV-18 | "Log RIR 12." | Active workout | `POST .../sets` | surfaces the validation message | The 400/422 message is spoken or shown verbatim; no silent retry, no invented value. |
 | EV-19 | "Make today a minimum session." | A plan request is open | `POST /api/ios/v1/prescriptions` with `settings` | read-back from `GET /api/ios/v1/plans/current` | `minimum_session` true with 30/45/60; the rebuilt plan is reported. |
-| EV-20 | "Swap the bench for dumbbell press." | Active workout | `POST .../execution` (`change: substitution`) | reads back the frozen plan item | Substitutes that slot; "swap the chest exercise" opens the app. |
+| EV-20 | "Swap the bench for dumbbell press." | Active workout, one matching slot | `POST .../execution` (`change: substitution`) | reads back the frozen plan item | Substitutes that slot; "swap the chest exercise" opens the app. |
+| EV-20a | "Swap the bench for dumbbell press." (two matching slots) | The plan carries `bench_press` and a close-grip bench slot | `POST .../execution` | reads back the chosen slot | Asks which slot, or opens the app; never picks one silently. |
 
 **Conflict states.** EV-17 must also exercise the documented 409s — `confirmation_required`,
 `decision_changed`, `decision_already_final`, `idempotency_conflict`, `deload_event_changed` — and

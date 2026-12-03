@@ -152,11 +152,14 @@ if [[ "$watch_needed" == "1" ]]; then
   fi
 
   log="$(mktemp)"
+  # Stream the watch step instead of buffering it. It builds and installs for minutes, so capturing
+  # its output and printing it afterwards made the combined installer look hung exactly when the
+  # watch step began. tee keeps the log that the stale-bundle retry below greps, and PIPESTATUS is
+  # read first because any other command would reset it.
   set +e
-  env "${watch_env[@]}" "$ROOT/scripts/install-watch.sh" ${watch_args[@]+"${watch_args[@]}"} >"$log" 2>&1
-  status=$?
+  env "${watch_env[@]}" "$ROOT/scripts/install-watch.sh" ${watch_args[@]+"${watch_args[@]}"} 2>&1 | tee "$log"
+  status="${PIPESTATUS[0]}"
   set -e
-  cat "$log"
   if [[ "$status" -ne 0 ]]; then
     # A missing or stale bundle is a reason to build, not a reason to stop. A device failure is
     # not: retrying that with a build would only waste time.

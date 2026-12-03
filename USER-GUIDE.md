@@ -319,6 +319,10 @@ day, from the server's read-only session-review-facts route. Those health facts 
 iPhone. They are not fetched, and never sent, when DeepSeek is selected — the existing health
 toggle covers cardio and VO₂max data and is not consent for notes or symptoms.
 
+Below the critique, a chat box answers follow-up questions about that session. It uses the same
+model and the same facts, and the answers are guidance to read, never applied. The conversation
+is session-only: closing the sheet, or asking for a new critique, discards it.
+
 ## 7. Progress and Exercise Library
 
 - **Progress** shows the server's descriptive dashboard: sRPE coverage, performance points,

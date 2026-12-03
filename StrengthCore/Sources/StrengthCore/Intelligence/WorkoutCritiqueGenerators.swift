@@ -25,7 +25,7 @@ public struct GeneratedWorkoutCritique {
 }
 
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
-public struct FoundationWorkoutCritiqueGenerator: WorkoutCritiqueGenerating {
+public struct FoundationWorkoutCritiqueGenerator: WorkoutCritiqueEngine {
     public init() {}
 
     public func availability() -> NarrativeAvailability {
@@ -71,9 +71,34 @@ public struct FoundationWorkoutCritiqueGenerator: WorkoutCritiqueGenerating {
         }
         return critique
     }
+
+    public func reply(
+        to question: String,
+        history: [WorkoutCritiqueChatTurn],
+        facts: WorkoutCritiqueFacts,
+        critique: WorkoutCritique
+    ) async throws -> String {
+        guard availability().isAvailable else {
+            throw NarrativeError.unavailable(availability().reasonText)
+        }
+        let session = LanguageModelSession(
+            model: SystemLanguageModel.default,
+            instructions: WorkoutCritiqueChatPrompt.instructions
+        )
+        let response = try await session.respond(
+            to: WorkoutCritiqueChatPrompt.message(
+                question: question, facts: facts, critique: critique, history: history
+            )
+        )
+        let text = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            throw NarrativeError.failed("The answer could not be written.")
+        }
+        return text
+    }
 }
 #else
-public struct FoundationWorkoutCritiqueGenerator: WorkoutCritiqueGenerating {
+public struct FoundationWorkoutCritiqueGenerator: WorkoutCritiqueEngine {
     public init() {}
 
     public func availability() -> NarrativeAvailability {
@@ -83,12 +108,21 @@ public struct FoundationWorkoutCritiqueGenerator: WorkoutCritiqueGenerating {
     public func generate(facts: WorkoutCritiqueFacts) async throws -> WorkoutCritique {
         throw NarrativeError.unavailable("The on-device model is not available.")
     }
+
+    public func reply(
+        to question: String,
+        history: [WorkoutCritiqueChatTurn],
+        facts: WorkoutCritiqueFacts,
+        critique: WorkoutCritique
+    ) async throws -> String {
+        throw NarrativeError.unavailable("The on-device model is not available.")
+    }
 }
 #endif
 
 /// The external option. It uses the same facts as the on-device path and no tools: a critique needs
 /// no retrieval, and a narrower request is a smaller disclosure.
-public struct DeepSeekWorkoutCritiqueGenerator: WorkoutCritiqueGenerating {
+public struct DeepSeekWorkoutCritiqueGenerator: WorkoutCritiqueEngine {
     private let api: any DeepSeekCompleting
     private let keyPresent: Bool
 
@@ -121,6 +155,45 @@ public struct DeepSeekWorkoutCritiqueGenerator: WorkoutCritiqueGenerating {
         let result = try await api.complete(messages: messages, tools: [])
         guard let text = result.content else { throw DeepSeekError.badResponse }
         return try Self.parse(text)
+    }
+
+    public func reply(
+        to question: String,
+        history: [WorkoutCritiqueChatTurn],
+        facts: WorkoutCritiqueFacts,
+        critique: WorkoutCritique
+    ) async throws -> String {
+        guard keyPresent else {
+            throw NarrativeError.unavailable(availability().reasonText)
+        }
+        var messages = [
+            DeepSeekMessage(
+                role: "system",
+                content: WorkoutCritiqueChatPrompt.instructions
+            )
+        ]
+        for turn in history.suffix(WorkoutCritiqueChatPrompt.historyLimit) {
+            messages.append(
+                DeepSeekMessage(
+                    role: turn.role == .user ? "user" : "assistant",
+                    content: turn.text
+                )
+            )
+        }
+        messages.append(
+            DeepSeekMessage(
+                role: "user",
+                content: WorkoutCritiqueChatPrompt.message(
+                    question: question, facts: facts, critique: critique, history: []
+                )
+            )
+        )
+        let result = try await api.complete(messages: messages, tools: [])
+        guard let text = result.content?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else {
+            throw DeepSeekError.badResponse
+        }
+        return text
     }
 
     private struct CritiquePayload: Decodable {

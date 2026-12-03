@@ -13,10 +13,14 @@ private struct StubDeepSeek: DeepSeekCompleting {
     func validateKey() async throws {}
 }
 
-private final class StubCritiqueGenerator: WorkoutCritiqueGenerating, @unchecked Sendable {
+private final class StubCritiqueGenerator: WorkoutCritiqueEngine, @unchecked Sendable {
     private let availabilityValue: NarrativeAvailability
     private let critique: WorkoutCritique?
     private let count = OSAllocatedUnfairLock(initialState: 0)
+    var answer = "Answer."
+    var replyError: Error?
+    private(set) var lastHistory: [WorkoutCritiqueChatTurn] = []
+    private(set) var lastQuestion: String?
 
     init(availability: NarrativeAvailability = .available, critique: WorkoutCritique? = nil) {
         self.availabilityValue = availability
@@ -31,6 +35,18 @@ private final class StubCritiqueGenerator: WorkoutCritiqueGenerating, @unchecked
         count.withLock { $0 += 1 }
         guard let critique else { throw NarrativeError.failed("No critique.") }
         return critique
+    }
+
+    func reply(
+        to question: String,
+        history: [WorkoutCritiqueChatTurn],
+        facts: WorkoutCritiqueFacts,
+        critique: WorkoutCritique
+    ) async throws -> String {
+        lastQuestion = question
+        lastHistory = history
+        if let replyError { throw replyError }
+        return answer
     }
 }
 
@@ -227,6 +243,146 @@ final class WorkoutCritiqueModelTests: XCTestCase {
         let model = makeModel(generator)
         await model.loadIfNeeded()
         XCTAssertEqual(model.phase, .failed("No critique."))
+    }
+
+    func testAFollowUpIsAnsweredAndTheNextTurnReplaysIt() async {
+        let generator = StubCritiqueGenerator(critique: critique)
+        let model = makeModel(generator)
+        await model.loadIfNeeded()
+
+        model.chatInput = "Why hold the load?"
+        await model.ask()
+
+        XCTAssertEqual(model.chat.map(\.role), [.user, .assistant])
+        XCTAssertEqual(model.chat.first?.text, "Why hold the load?")
+        XCTAssertEqual(model.chat.last?.text, "Answer.")
+        XCTAssertEqual(generator.lastQuestion, "Why hold the load?")
+        XCTAssertTrue(generator.lastHistory.isEmpty)
+
+        model.chatInput = "And next week?"
+        await model.ask()
+        XCTAssertEqual(generator.lastHistory.map(\.text), ["Why hold the load?", "Answer."])
+    }
+
+    func testAFollowUpNeedsACritiqueAndAQuestion() async {
+        let generator = StubCritiqueGenerator(critique: critique)
+        let model = makeModel(generator)
+
+        model.chatInput = "Too early?"
+        await model.ask()
+        XCTAssertTrue(model.chat.isEmpty)
+        XCTAssertNil(generator.lastQuestion)
+
+        await model.loadIfNeeded()
+        model.chatInput = "   "
+        await model.ask()
+        XCTAssertTrue(model.chat.isEmpty)
+    }
+
+    func testAFailedFollowUpIsShownWithoutAnAssistantTurn() async {
+        let generator = StubCritiqueGenerator(critique: critique)
+        generator.replyError = NarrativeError.failed("The model stalled.")
+        let model = makeModel(generator)
+        await model.loadIfNeeded()
+
+        model.chatInput = "Why?"
+        await model.ask()
+
+        XCTAssertEqual(model.chat.count, 1)
+        XCTAssertEqual(model.chatError, "The model stalled.")
+    }
+
+    func testRefreshDiscardsTheConversation() async {
+        let generator = StubCritiqueGenerator(critique: critique)
+        let model = makeModel(generator)
+        await model.loadIfNeeded()
+        model.chatInput = "Why?"
+        await model.ask()
+        XCTAssertEqual(model.chat.count, 2)
+
+        await model.refresh()
+        XCTAssertTrue(model.chat.isEmpty)
+        XCTAssertNil(model.chatError)
+    }
+}
+
+final class WorkoutCritiqueChatPromptTests: XCTestCase {
+    private let facts = WorkoutCritiqueFacts(
+        date: "2026-11-30",
+        sessionLabel: "Lower",
+        sets: ["Back Squat: 100 kg × 5 · RIR 2"]
+    )
+    private let critique = WorkoutCritique(
+        summary: "Squats moved well.",
+        adjustments: "Hold the load.",
+        nextSession: "Add a rep.",
+        model: .onDevice
+    )
+
+    func testTheMessageCarriesTheFactsTheCritiqueAndTheQuestion() {
+        let message = WorkoutCritiqueChatPrompt.message(
+            question: "Why hold the load?",
+            facts: facts,
+            critique: critique,
+            history: []
+        )
+        XCTAssertTrue(message.contains("Back Squat: 100 kg × 5 · RIR 2"))
+        XCTAssertTrue(message.contains("How it went: Squats moved well."))
+        XCTAssertTrue(message.contains("What to adjust: Hold the load."))
+        XCTAssertTrue(message.contains("Follow-up question: Why hold the load?"))
+    }
+
+    func testOnlyTheRecentTurnsAreReplayed() {
+        let history = (1...12).map { index in
+            WorkoutCritiqueChatTurn(
+                role: index.isMultiple(of: 2) ? .assistant : .user,
+                text: "message number \(index)"
+            )
+        }
+        let message = WorkoutCritiqueChatPrompt.message(
+            question: "q", facts: facts, critique: critique, history: history
+        )
+        XCTAssertTrue(message.contains("message number 12"))
+        XCTAssertFalse(message.contains("message number 1\n"))
+    }
+}
+
+final class DeepSeekWorkoutCritiqueChatTests: XCTestCase {
+    private let facts = WorkoutCritiqueFacts(
+        date: "2026-11-30", sessionLabel: "Lower", sets: ["Back Squat: 100 kg × 5"]
+    )
+    private let critique = WorkoutCritique(
+        summary: "Squats moved well.",
+        adjustments: "Hold the load.",
+        nextSession: "Add a rep.",
+        model: .deepSeek
+    )
+
+    func testTheAnswerIsTrimmed() async throws {
+        let generator = DeepSeekWorkoutCritiqueGenerator(
+            api: StubDeepSeek(content: "  Keep the load.  "), keyPresent: true
+        )
+        let answer = try await generator.reply(
+            to: "Why?", history: [], facts: facts, critique: critique
+        )
+        XCTAssertEqual(answer, "Keep the load.")
+    }
+
+    func testAnEmptyAnswerIsAnError() async {
+        let generator = DeepSeekWorkoutCritiqueGenerator(
+            api: StubDeepSeek(content: "   "), keyPresent: true
+        )
+        do {
+            _ = try await generator.reply(
+                to: "Why?", history: [], facts: facts, critique: critique
+            )
+            XCTFail("Expected a bad response.")
+        } catch {
+            XCTAssertEqual(
+                (error as? LocalizedError)?.errorDescription,
+                "DeepSeek returned an unexpected response."
+            )
+        }
     }
 }
 

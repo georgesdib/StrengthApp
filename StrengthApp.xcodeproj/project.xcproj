@@ -52,6 +52,7 @@
       "dependencies": [
         { "kind": "package", "package": "StrengthCore", "product-name": "StrengthCore" },
         { "kind": "package", "package": "StrengthCore", "product-name": "StrengthIntents" },
+        { "kind": "package", "package": "StrengthCore", "product-name": "StrengthIntelligence" },
         "StrengthWatch",
         "StrengthWidgets",
       ],
@@ -79,6 +80,10 @@
         }, {
           "package": "StrengthCore",
           "product-name": "StrengthIntents",
+          "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "StrengthCore",
+          "product-name": "StrengthIntelligence",
           "build-phase": { "build-phase": "frameworks" },
         },
       ],

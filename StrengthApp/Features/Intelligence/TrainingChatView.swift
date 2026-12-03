@@ -1,5 +1,6 @@
 import SwiftUI
 import StrengthCore
+import StrengthIntelligence
 
 struct TrainingChatView: View {
     @StateObject private var chat: TrainingChatModel

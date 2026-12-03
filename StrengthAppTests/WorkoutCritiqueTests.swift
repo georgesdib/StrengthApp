@@ -1,4 +1,5 @@
 import XCTest
+import StrengthIntelligence
 @testable import StrengthApp
 import StrengthCore
 import os

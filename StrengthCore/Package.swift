@@ -10,10 +10,13 @@ let package = Package(
     products: [
         .library(name: "StrengthCore", targets: ["StrengthCore"]),
         .library(name: "StrengthIntents", targets: ["StrengthIntents"]),
+        // iPhone-only intelligence surface, linked only by the app so watchOS never compiles it.
+        .library(name: "StrengthIntelligence", targets: ["StrengthIntelligence"]),
     ],
     targets: [
         .target(name: "StrengthCore"),
         .target(name: "StrengthIntents", dependencies: ["StrengthCore"]),
+        .target(name: "StrengthIntelligence", dependencies: ["StrengthCore"]),
     ],
     swiftLanguageModes: [.v5]
 )

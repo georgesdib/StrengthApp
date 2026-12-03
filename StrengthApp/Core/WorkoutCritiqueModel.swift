@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import StrengthCore
+import StrengthIntelligence
 
 /// The state of the "Critique Workout" sheet: one model call per opening, a labelled failure when
 /// the configured model is unavailable, an explicit retry, and a session-only follow-up

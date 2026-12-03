@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import OSLog
 import StrengthCore
+import StrengthIntelligence
 
 struct OfflineRecoveryConflict: Equatable {
     let currentWorkoutID: String

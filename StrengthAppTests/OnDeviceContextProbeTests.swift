@@ -1,5 +1,6 @@
 import XCTest
 import StrengthCore
+import StrengthIntelligence
 #if canImport(FoundationModels) && os(iOS)
 import FoundationModels
 

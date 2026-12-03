@@ -1,5 +1,6 @@
 import XCTest
 import UserNotifications
+import StrengthIntelligence
 @testable import StrengthApp
 import StrengthCore
 

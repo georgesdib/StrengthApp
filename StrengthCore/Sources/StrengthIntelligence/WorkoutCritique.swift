@@ -1,4 +1,5 @@
 import Foundation
+import StrengthCore
 
 /// A model-written critique of one completed workout.
 ///

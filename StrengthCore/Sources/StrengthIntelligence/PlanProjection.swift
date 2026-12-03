@@ -1,4 +1,5 @@
 import Foundation
+import StrengthCore
 
 public struct PrescriptionCard: Identifiable, Equatable, Sendable {
     public struct Item: Identifiable, Equatable, Sendable {

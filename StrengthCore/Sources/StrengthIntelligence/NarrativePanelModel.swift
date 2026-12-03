@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import StrengthCore
 
 @MainActor
 public final class NarrativePanelModel: ObservableObject {

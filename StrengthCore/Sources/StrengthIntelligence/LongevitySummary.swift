@@ -1,4 +1,5 @@
 import Foundation
+import StrengthCore
 
 /// The deterministic half of the longevity card.
 ///

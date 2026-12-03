@@ -1,4 +1,5 @@
 import Foundation
+import StrengthCore
 
 // MARK: - OpenAI-compatible wire types (DeepSeek)
 

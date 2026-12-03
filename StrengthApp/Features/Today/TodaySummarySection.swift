@@ -1,5 +1,6 @@
 import SwiftUI
 import StrengthCore
+import StrengthIntelligence
 
 /// The prose block at the top of Today: one factual passage and one encouragement, from the model
 /// the athlete configured for chat.

@@ -1,5 +1,6 @@
 import SwiftUI
 import StrengthCore
+import StrengthIntelligence
 
 /// A model-written critique of one completed workout. The facts come from the paired server; the
 /// words come from the model configured for chat, and the footer names it.

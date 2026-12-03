@@ -2,6 +2,7 @@ import ActivityKit
 import SwiftUI
 import UIKit
 import StrengthCore
+import StrengthIntelligence
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel

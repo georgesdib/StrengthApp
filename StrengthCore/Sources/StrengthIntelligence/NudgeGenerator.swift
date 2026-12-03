@@ -1,4 +1,5 @@
 import Foundation
+import StrengthCore
 #if canImport(FoundationModels) && os(iOS)
 import FoundationModels
 #endif

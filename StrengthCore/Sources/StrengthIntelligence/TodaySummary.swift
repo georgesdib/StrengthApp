@@ -1,4 +1,5 @@
 import Foundation
+import StrengthCore
 
 /// Two short passages about today: a factual summary and an encouragement.
 ///

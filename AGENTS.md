@@ -30,6 +30,10 @@ progression and scoring. The client displays and records; it must not invent pla
 - Record every build/test surprise that costs a retry in the matching file under `private/quirks/` in the same turn; read `private/BUILD-TEST-QUIRKS.md` plus the topic file for the run before an iOS build/test run.
 - Keep notification/live behaviour honest: simulator success is not physical-device proof.
 - Do not add a Watch app or change scientific training rules without explicit approval.
+- iPhone-only intelligence (chat, narratives, nudges, model estimates, weekly review and the
+  Critique Workout facts/generators) lives in the `StrengthIntelligence` SwiftPM target, which
+  only the app links. Do not add it back to `StrengthCore`, which watchOS and the widgets also
+  compile.
 
 ## Build warnings
 

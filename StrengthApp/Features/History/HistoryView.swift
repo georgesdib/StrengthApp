@@ -257,58 +257,9 @@ struct HistoryDetailView: View {
                     }
                 }
             }
-            if !execution.sets.isEmpty {
-                Section("Set timing") {
-                    ForEach(execution.sets) { set in
-                        LabeledContent(
-                            set.localSetId.map { "Set \($0.prefix(8))" } ?? "Set \(set.setId ?? 0)",
-                            value: Self.secondsLabel(set.durationS)
-                        )
-                    }
-                }
-            }
-            if !execution.rests.isEmpty {
-                Section("Rest comparison") {
-                    ForEach(execution.rests) { rest in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(rest.outcome == "completed" ? "Completed rest" : "Rest ended early")
-                                .font(.subheadline)
-                            Text("Prescribed \(rest.prescribedRestS.map(Self.secondsLabel) ?? "not recorded") · actual \(Self.secondsLabel(rest.actualRestS))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            if let deviation = rest.deviationS {
-                                Text("Deviation \(Self.signedSeconds(deviation))")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            if !execution.events.isEmpty {
-                Section("Timeline") {
-                    ForEach(execution.events) { event in
-                        HStack(alignment: .top, spacing: 10) {
-                            Text(Self.timeLabel(event.occurredAt))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 62, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(Self.eventLabel(event.eventType))
-                                    .font(.subheadline)
-                                if let setId = event.setId {
-                                    Text("Set ID \(setId)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         } else if executionUnavailable {
             Section("Execution") {
-                Text("Execution timeline is unavailable for this workout. Historical workouts without execution events are not backfilled.")
+                Text("Execution timing is unavailable for this workout. Historical workouts without execution events are not backfilled.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -351,26 +302,9 @@ struct HistoryDetailView: View {
         }
     }
 
-    nonisolated private static func eventLabel(_ type: String) -> String {
-        type.replacingOccurrences(of: "_", with: " ").capitalized
-    }
-
-    nonisolated private static func timeLabel(_ iso: String) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = formatter.date(from: iso)
-            ?? ISO8601DateFormatter().date(from: iso)
-        guard let date else { return iso }
-        return date.formatted(date: .omitted, time: .shortened)
-    }
-
     nonisolated private static func secondsLabel(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded()))
         return String(format: "%d:%02d", total / 60, total % 60)
-    }
-
-    nonisolated private static func signedSeconds(_ seconds: Double) -> String {
-        String(format: "%+.0f s", seconds)
     }
 
     nonisolated private static func sessionLabel(_ type: String?) -> String {

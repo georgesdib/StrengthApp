@@ -289,24 +289,22 @@ the attempted write is journaled like the other Phase 2 mutations, and the autho
 refreshes when the server confirms it. Offline records are performed-work capture, not a new
 prescription.
 
-## 6. History and execution timeline
+## 6. History and execution timing
 
 Completed sessions in **History** show:
 
 - the session facts, sets and duration;
 - a recorded execution section when execution events exist;
 - active lifting, recorded rest, transition and total elapsed time;
-- set durations;
-- prescribed versus actual rest and deviation;
-- a chronological event timeline;
 - missing-timestamp indicators.
 
-Older or imported sessions without execution events show that the timeline is unavailable. The
-app does not invent starts, ends or rest periods. These are observations, not fatigue, readiness
-or compliance scores.
+Older or imported sessions without execution events show that execution timing is unavailable.
+The app does not invent starts, ends or rest periods. These are observations, not fatigue,
+readiness or compliance scores.
 
-The server's web UI **History → Details** shows the same read-only execution timeline for
-completed workouts.
+Per-set durations, the prescribed-versus-actual rest comparison and the event-by-event timeline
+are not shown in the iPhone app; the server's web UI **History → Details** remains the place to
+inspect them.
 
 ## 7. Progress and Exercise Library
 

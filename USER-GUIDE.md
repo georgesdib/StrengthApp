@@ -313,6 +313,12 @@ from the server's facts for that workout. The words come from the model configur
 workout facts. The sheet names the model it used. The critique is guidance to read, not a training
 decision: it never changes a load, set or plan, and it is not stored as a report.
 
+When the on-device model writes the critique it also reads the session's own review facts: the
+athlete's session and workout notes, post-lift form ratings (1 to 5) and any symptoms logged that
+day, from the server's read-only session-review-facts route. Those health facts stay on the
+iPhone. They are not fetched, and never sent, when DeepSeek is selected — the existing health
+toggle covers cardio and VO₂max data and is not consent for notes or symptoms.
+
 ## 7. Progress and Exercise Library
 
 - **Progress** shows the server's descriptive dashboard: sRPE coverage, performance points,

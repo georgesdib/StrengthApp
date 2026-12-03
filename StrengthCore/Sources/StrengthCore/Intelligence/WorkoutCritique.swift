@@ -40,8 +40,93 @@ public struct WorkoutCritique: Sendable, Equatable {
     }
 }
 
+/// The health-class additions the server's review-facts capability returns beside the session
+/// envelope: the athlete's own notes, post-lift form ratings and session-day symptoms.
+///
+/// Parsed defensively. A block the server omits or reshapes yields no line rather than a wrong
+/// one, and the caller decides whether these facts may leave the device at all.
+public struct SessionReviewExtras: Sendable, Equatable {
+    public let notes: [String]
+    public let formRatings: [String]
+    public let symptoms: [String]
+
+    public init(notes: [String] = [], formRatings: [String] = [], symptoms: [String] = []) {
+        self.notes = notes
+        self.formRatings = formRatings
+        self.symptoms = symptoms
+    }
+
+    public init(envelope: IntelligenceEnvelope) {
+        notes = Self.notes(from: envelope.facts["notes"]?.value)
+        formRatings = Self.forms(from: envelope.facts["form_ratings"]?.value)
+        symptoms = Self.symptoms(from: envelope.facts["symptoms"]?.value)
+    }
+
+    public var isEmpty: Bool {
+        notes.isEmpty && formRatings.isEmpty && symptoms.isEmpty
+    }
+
+    private static func notes(from value: JSONValue?) -> [String] {
+        guard let object = value?.objectValue else { return [] }
+        var lines: [String] = []
+        if let session = trimmed(object["session"]) { lines.append("Session note: \(session)") }
+        if let workout = trimmed(object["workout"]) { lines.append("Workout note: \(workout)") }
+        return lines
+    }
+
+    private static func forms(from value: JSONValue?) -> [String] {
+        guard let items = value?.arrayValue else { return [] }
+        return items.compactMap { item in
+            guard let object = item.objectValue else { return nil }
+            let exercise = trimmed(object["exercise_id"]).map { label($0) } ?? "Exercise"
+            var line = "\(exercise): rated \(rating(object["rating"]) ?? "?") of 5"
+            if let note = trimmed(object["note"]) { line += " — “\(note)”" }
+            return line
+        }
+    }
+
+    private static func symptoms(from value: JSONValue?) -> [String] {
+        guard let items = value?.arrayValue else { return [] }
+        return items.compactMap { item in
+            guard let object = item.objectValue else { return nil }
+            let region = trimmed(object["region"]) ?? "unspecified area"
+            var parts: [String] = []
+            if let level = object["level"]?.intValue { parts.append("level \(level)") }
+            if let side = trimmed(object["side"]) { parts.append("side \(side.lowercased())") }
+            if let timing = trimmed(object["timing"]) {
+                parts.append(timing.replacingOccurrences(of: "_", with: " "))
+            }
+            if let settled = object["settled_within_48h"]?.boolValue {
+                parts.append(settled ? "settled within 48 h" : "not settled within 48 h")
+            }
+            if let onset = trimmed(object["onset_on"]) { parts.append("onset \(onset)") }
+            if let note = trimmed(object["note"]) {
+                parts.append("note “\(note)”")
+            }
+            return parts.isEmpty ? region : "\(region): " + parts.joined(separator: ", ")
+        }
+    }
+
+    private static func trimmed(_ value: JSONValue?) -> String? {
+        guard let text = value?.stringValue else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func rating(_ value: JSONValue?) -> String? {
+        guard let value else { return nil }
+        if let number = value.intValue { return String(number) }
+        return trimmed(value)
+    }
+
+    private static func label(_ value: String) -> String {
+        value.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+}
+
 /// What the critique may say. Built only from values the server returned for this session: the
-/// performed sets, the workout summary's feedback and observation, and the execution timing.
+/// performed sets, the workout summary's feedback and observation, the execution timing, and the
+/// review-facts extras when the caller allows them.
 public struct WorkoutCritiqueFacts: Sendable, Equatable {
     public let date: String
     public let sessionLabel: String
@@ -55,6 +140,12 @@ public struct WorkoutCritiqueFacts: Sendable, Equatable {
     public let observation: String?
     /// Server caveats about the data, so the model does not treat missing values as zero.
     public let caveats: [String]
+    /// The athlete's own session and workout notes, when the review-facts call was allowed.
+    public let notes: [String]
+    /// Post-lift form ratings, when the review-facts call was allowed.
+    public let formRatings: [String]
+    /// Symptoms logged on the session day, when the review-facts call was allowed.
+    public let symptoms: [String]
 
     public init(
         date: String,
@@ -63,7 +154,10 @@ public struct WorkoutCritiqueFacts: Sendable, Equatable {
         feedback: [String] = [],
         timing: [String] = [],
         observation: String? = nil,
-        caveats: [String] = []
+        caveats: [String] = [],
+        notes: [String] = [],
+        formRatings: [String] = [],
+        symptoms: [String] = []
     ) {
         self.date = date
         self.sessionLabel = sessionLabel
@@ -72,15 +166,20 @@ public struct WorkoutCritiqueFacts: Sendable, Equatable {
         self.timing = timing
         self.observation = observation
         self.caveats = caveats
+        self.notes = notes
+        self.formRatings = formRatings
+        self.symptoms = symptoms
     }
 
     /// Builds the facts from the session detail. The optional report adds the server's feedback and
     /// observation; it is passed nil when the athlete has not consented to sending plan-derived
-    /// facts off the device.
+    /// facts off the device. The optional review facts add the health-class extras (notes, form
+    /// ratings, symptoms); they are passed only when those facts may reach the configured model.
     public init(
         detail: HistoryDetail,
         report: WorkoutSummary? = nil,
-        execution: ExecutionAnalyticsResponse? = nil
+        execution: ExecutionAnalyticsResponse? = nil,
+        reviewFacts: IntelligenceEnvelope? = nil
     ) {
         date = detail.occurredOn
         sessionLabel = detail.workoutLabel.flatMap { $0.isEmpty ? nil : $0 }
@@ -135,6 +234,12 @@ public struct WorkoutCritiqueFacts: Sendable, Equatable {
             )
         }
         self.caveats = caveats
+
+        let extras = reviewFacts.map(SessionReviewExtras.init(envelope:))
+            ?? SessionReviewExtras()
+        notes = extras.notes
+        formRatings = extras.formRatings
+        symptoms = extras.symptoms
     }
 
     public var factText: String {
@@ -150,6 +255,20 @@ public struct WorkoutCritiqueFacts: Sendable, Equatable {
         }
         if !timing.isEmpty {
             lines.append("Execution timing (server): " + timing.joined(separator: " · ") + ".")
+        }
+        if !notes.isEmpty {
+            lines.append("Athlete's notes (their own words):")
+            lines.append(contentsOf: notes.map { "- " + $0 })
+        }
+        if !formRatings.isEmpty {
+            lines.append("Post-lift form ratings (the athlete's own reports, 1 is bad and 5 is good):")
+            lines.append(contentsOf: formRatings.map { "- " + $0 })
+        }
+        if !symptoms.isEmpty {
+            lines.append(
+                "Symptoms logged that day (the athlete's own reports, not a clinical assessment):"
+            )
+            lines.append(contentsOf: symptoms.map { "- " + $0 })
         }
         if let observation, !observation.isEmpty {
             lines.append("The server's observation about this workout:")
@@ -196,8 +315,11 @@ public enum WorkoutCritiquePrompt {
         + "\"nextSession\" is one concrete priority for the athlete's next session, in one or two "
         + "sentences. Ground every statement in the facts; do not invent numbers, exercises or "
         + "sessions, and do not compute a number the facts do not contain. Translate canonical "
-        + "exercise ids such as barbell_bench_press into ordinary names. Do not diagnose injuries "
-        + "or give medical advice. Do not mention being an AI or a model."
+        + "exercise ids such as barbell_bench_press into ordinary names. The facts may include the "
+        + "athlete's notes, form ratings (1 is bad, 5 is good) and session-day symptoms; treat "
+        + "them as the athlete's own reports, never as a diagnosis. If a symptom is reported, keep "
+        + "the advice to training and suggest raising it with a professional if it persists. Do not "
+        + "diagnose injuries or give medical advice. Do not mention being an AI or a model."
 
     public static func message(
         for facts: WorkoutCritiqueFacts, tokenLimit: Int = 1_400

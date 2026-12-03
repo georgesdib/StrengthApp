@@ -229,3 +229,104 @@ final class WorkoutCritiqueModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .failed("No critique."))
     }
 }
+
+
+final class SessionReviewExtrasTests: XCTestCase {
+    static let envelopeJSON = """
+    {
+      "schema_version": "intelligence.envelope.v1",
+      "capability": "get_session_review_facts",
+      "status": "ok",
+      "as_of": "2026-11-30",
+      "period": {"start": "2026-11-30", "end": "2026-11-30", "days": 1, "timezone": "UTC"},
+      "facts": {
+        "notes": {
+          "value": {"session": "private note", "workout": null},
+          "basis": "observed", "method": "strength_coach.history.detail"
+        },
+        "form_ratings": {
+          "value": [{"exercise_id": "trap_bar_deadlift", "rating": 4, "note": "felt clean"}],
+          "basis": "observed", "method": "strength_coach.history.detail", "n": 1
+        },
+        "symptoms": {
+          "value": [{"region": "core", "level": 1, "timing": "post_session",
+                     "settled_within_48h": true, "side": "central",
+                     "note": "mild tightness"}],
+          "basis": "observed", "method": "strength_coach.history.detail", "n": 1
+        }
+      },
+      "coverage": {},
+      "missing": [],
+      "limitations": []
+    }
+    """
+
+    /// The client decodes every envelope with `.convertFromSnakeCase`; mirror that here so the
+    /// fixture exercises the same shape production sends. (Dictionary keys are not converted.)
+    static func decodeEnvelope(_ json: String) throws -> IntelligenceEnvelope {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(IntelligenceEnvelope.self, from: Data(json.utf8))
+    }
+
+    static func envelope() throws -> IntelligenceEnvelope {
+        try decodeEnvelope(envelopeJSON)
+    }
+
+    func testExtrasReadNotesFormRatingsAndSymptoms() throws {
+        let extras = SessionReviewExtras(envelope: try Self.envelope())
+        XCTAssertEqual(extras.notes, ["Session note: private note"])
+        XCTAssertEqual(extras.formRatings, ["Trap Bar Deadlift: rated 4 of 5 — “felt clean”"])
+        XCTAssertEqual(
+            extras.symptoms,
+            ["core: level 1, side central, post session, settled within 48 h, note “mild tightness”"]
+        )
+        XCTAssertFalse(extras.isEmpty)
+    }
+
+    func testAMissingBlockIsEmptyRatherThanInvented() throws {
+        let json = """
+        {
+          "schema_version": "intelligence.envelope.v1",
+          "capability": "get_session_review_facts",
+          "status": "ok",
+          "as_of": "2026-11-30",
+          "period": {"start": "2026-11-30", "end": "2026-11-30", "days": 1, "timezone": "UTC"},
+          "facts": {},
+          "coverage": {},
+          "missing": [],
+          "limitations": []
+        }
+        """
+        let envelope = try Self.decodeEnvelope(json)
+        XCTAssertTrue(SessionReviewExtras(envelope: envelope).isEmpty)
+    }
+
+    func testExtrasReachTheFactsText() throws {
+        let detailJSON = """
+        {"sessionId": "s1", "workoutId": "w1", "occurredOn": "2026-11-30",
+         "sessionType": "hinge", "sets": [
+           {"setId": 1, "exerciseId": "trap_bar_deadlift", "loadKg": 100, "reps": 5, "rir": 2}
+         ]}
+        """
+        let detail = try JSONDecoder().decode(HistoryDetail.self, from: Data(detailJSON.utf8))
+        let facts = WorkoutCritiqueFacts(
+            detail: detail, reviewFacts: try Self.envelope()
+        )
+        XCTAssertTrue(facts.factText.contains("Athlete's notes (their own words):"))
+        XCTAssertTrue(facts.factText.contains("- Session note: private note"))
+        XCTAssertTrue(facts.factText.contains("Trap Bar Deadlift: rated 4 of 5"))
+        XCTAssertTrue(facts.factText.contains("Symptoms logged that day"))
+    }
+
+    func testFactsWithoutReviewFactsCarryNoHealthLines() throws {
+        let detailJSON = """
+        {"sessionId": "s1", "occurredOn": "2026-11-30", "sessionType": "hinge", "sets": []}
+        """
+        let detail = try JSONDecoder().decode(HistoryDetail.self, from: Data(detailJSON.utf8))
+        let facts = WorkoutCritiqueFacts(detail: detail)
+        XCTAssertTrue(facts.notes.isEmpty)
+        XCTAssertFalse(facts.factText.contains("Athlete's notes"))
+    }
+}
+

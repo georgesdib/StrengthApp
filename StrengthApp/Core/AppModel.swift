@@ -1364,15 +1364,34 @@ final class AppModel: ObservableObject {
     /// feedback and observation, which can carry plan/adherence data, so it is withheld when the
     /// athlete has not consented to sending plan-derived facts off the device. The performed sets
     /// and execution timing alone are still enough for a critique.
+    ///
+    /// Notes, form ratings and symptoms come from the health-class review-facts route. They are
+    /// fetched only for the on-device model: the existing health toggle covers cardio and VO₂max,
+    /// not these, so it is not consent to send them to DeepSeek.
     func workoutCritiqueFacts(sessionID: String) async throws -> WorkoutCritiqueFacts {
         let detail = try await historyDetail(sessionID: sessionID)
         let includeReport = chatModelChoice == .onDevice || chatPlanEnabled
         var report: WorkoutSummary?
-        if includeReport, let workoutId = detail.workoutId, !workoutId.isEmpty {
-            report = try? await workoutSummary(workoutId: workoutId)
+        let workoutID = detail.workoutId.flatMap { $0.isEmpty ? nil : $0 }
+        if includeReport, let workoutID {
+            report = try? await workoutSummary(workoutId: workoutID)
         }
         let execution = try? await executionAnalytics(workoutId: sessionID)
-        return WorkoutCritiqueFacts(detail: detail, report: report, execution: execution)
+        var reviewFacts: IntelligenceEnvelope?
+        if chatModelChoice == .onDevice, let session {
+            // Exactly one identifier: prefer the workout, fall back to the session row.
+            reviewFacts = try? await client.intelligenceSessionReviewFacts(
+                session: session,
+                workoutID: workoutID,
+                sessionID: workoutID == nil ? detail.sessionId : nil
+            )
+        }
+        return WorkoutCritiqueFacts(
+            detail: detail,
+            report: report,
+            execution: execution,
+            reviewFacts: reviewFacts
+        )
     }
 
     /// One consent decision for everything the Today summary may hand to its generator.

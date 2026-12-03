@@ -137,7 +137,21 @@ struct HistoryDetailView: View {
     @State private var executionUnavailable = false
     @State private var error: String?
     @State private var isLoading = false
-    @State private var showingReport = false
+    /// One sheet binding: two independent `.sheet(isPresented:)` modifiers on the same view are
+    /// unreliable, and the report needs its workout id anyway.
+    private enum DetailSheet: Identifiable {
+        case report(String)
+        case critique
+
+        var id: String {
+            switch self {
+            case .report(let workoutId): return "report-\(workoutId)"
+            case .critique: return "critique"
+            }
+        }
+    }
+
+    @State private var activeSheet: DetailSheet?
 
     var body: some View {
         List {
@@ -170,7 +184,7 @@ struct HistoryDetailView: View {
                 Section("Coaching report") {
                     if let workoutId = detail.workoutId, !workoutId.isEmpty {
                         Button {
-                            showingReport = true
+                            activeSheet = .report(workoutId)
                         } label: {
                             Label("View session report", systemImage: "doc.text.magnifyingglass")
                         }
@@ -180,6 +194,12 @@ struct HistoryDetailView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                    Button {
+                        activeSheet = .critique
+                    } label: {
+                        Label("Critique Workout", systemImage: "text.bubble")
+                    }
+                    .accessibilityIdentifier("history-critique-workout")
                 }
                 executionSection
                 Section("Outline") {
@@ -220,9 +240,12 @@ struct HistoryDetailView: View {
         }
         .navigationTitle("Workout")
         .task { await load() }
-        .sheet(isPresented: $showingReport) {
-            if let workoutId = detail?.workoutId {
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .report(let workoutId):
                 WorkoutReportView(model: model, workoutId: workoutId)
+            case .critique:
+                WorkoutCritiqueView(model: model, sessionID: sessionID)
             }
         }
     }

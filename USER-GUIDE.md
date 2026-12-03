@@ -306,6 +306,13 @@ Per-set durations, the prescribed-versus-actual rest comparison and the event-by
 are not shown in the iPhone app; the server's web UI **History → Details** remains the place to
 inspect them.
 
+**Critique Workout** sits in the same **Coaching report** section of a session. It writes a short
+critique in three parts — how it went, what to adjust, and one priority for the next session —
+from the server's facts for that workout. The words come from the model configured for Chat
+(Settings → Chat): the on-device model sends nothing off the iPhone, while DeepSeek receives the
+workout facts. The sheet names the model it used. The critique is guidance to read, not a training
+decision: it never changes a load, set or plan, and it is not stored as a report.
+
 ## 7. Progress and Exercise Library
 
 - **Progress** shows the server's descriptive dashboard: sRPE coverage, performance points,

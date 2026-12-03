@@ -1331,6 +1331,50 @@ final class AppModel: ObservableObject {
         )
     }
 
+    // MARK: - Workout critique
+
+    func makeWorkoutCritiqueModel(sessionID: String) -> WorkoutCritiqueModel {
+        let facts: @MainActor () async throws -> WorkoutCritiqueFacts = { [weak self] in
+            guard let self else { throw NarrativeError.failed("The app is not ready.") }
+            return try await self.workoutCritiqueFacts(sessionID: sessionID)
+        }
+        // The configured chat model is the configured agent. There is no silent fallback: a
+        // DeepSeek selection with no key shows the reason instead of using the on-device model.
+        if chatModelChoice == .deepSeek {
+            let key = (try? deepSeekKeyStore.load()) ?? nil
+            return WorkoutCritiqueModel(
+                generator: DeepSeekWorkoutCritiqueGenerator(
+                    api: DeepSeekClient(apiKey: key, timeout: 30),
+                    keyPresent: key?.isEmpty == false
+                ),
+                modelLabel: "DeepSeek",
+                sendsFactsOffDevice: true,
+                facts: facts
+            )
+        }
+        return WorkoutCritiqueModel(
+            generator: FoundationWorkoutCritiqueGenerator(),
+            modelLabel: "On this iPhone",
+            sendsFactsOffDevice: false,
+            facts: facts
+        )
+    }
+
+    /// The server facts for one completed workout. The summary report adds the server's own
+    /// feedback and observation, which can carry plan/adherence data, so it is withheld when the
+    /// athlete has not consented to sending plan-derived facts off the device. The performed sets
+    /// and execution timing alone are still enough for a critique.
+    func workoutCritiqueFacts(sessionID: String) async throws -> WorkoutCritiqueFacts {
+        let detail = try await historyDetail(sessionID: sessionID)
+        let includeReport = chatModelChoice == .onDevice || chatPlanEnabled
+        var report: WorkoutSummary?
+        if includeReport, let workoutId = detail.workoutId, !workoutId.isEmpty {
+            report = try? await workoutSummary(workoutId: workoutId)
+        }
+        let execution = try? await executionAnalytics(workoutId: sessionID)
+        return WorkoutCritiqueFacts(detail: detail, report: report, execution: execution)
+    }
+
     /// One consent decision for everything the Today summary may hand to its generator.
     ///
     /// The chat plan toggle is the athlete's consent for plan, prescription, programme and

@@ -76,6 +76,11 @@ Both addresses should normally point at the same paired server/database. Changin
 server may require pairing again. A Tailscale HTTPS URL should use the MagicDNS hostname, not a
 raw 100.x address.
 
+The **Web** tab opens that active server's web UI inside the app. It is unauthenticated and does
+not receive the app's Keychain credential. Use **Done** to return to Today, or choose another
+native tab while the web UI is open. Keep the server on a trusted network; do not expose its web
+UI to the public Internet.
+
 ## 4. Daily workout flow
 
 1. Open **Today** and review readiness and the prescription. A **Review** card may show one

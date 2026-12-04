@@ -6,8 +6,7 @@ import WebKit
 ///
 /// The Web tab uses the currently selected Home or Away server URL. It does not attach the
 /// Keychain credential used by native API requests. It hides the app tab bar and rest timer to
-/// maximize the browser area. Back to app returns to Today; browser Back and Reload stay in the
-/// navigation bar.
+/// maximize the browser area. Back to app returns to Today, and Reload shares its toolbar row.
 struct WebPortalView: View {
     @ObservedObject var model: AppModel
     @Binding var selectedTab: AppTab
@@ -63,19 +62,12 @@ struct WebPortalView: View {
             .navigationTitle("Web UI")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
+                ToolbarItemGroup(placement: .topBarLeading) {
                     Button {
                         selectedTab = .today
                     } label: {
                         Label("Back to app", systemImage: "chevron.left")
                     }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button(action: { browser.goBack() }) {
-                        Image(systemName: "chevron.left")
-                    }
-                    .accessibilityLabel("Go back")
-                    .disabled(!browser.canGoBack)
 
                     Button(action: { browser.reload() }) {
                         Image(systemName: "arrow.clockwise")
@@ -83,7 +75,6 @@ struct WebPortalView: View {
                     .accessibilityLabel("Reload web UI")
                 }
             }
-            .toolbar(.hidden, for: .tabBar)
         }
     }
 }
@@ -93,7 +84,6 @@ struct WebPortalView: View {
 private final class WebPortalBrowser: NSObject, ObservableObject, WKNavigationDelegate {
     let webView = WKWebView()
 
-    @Published private(set) var canGoBack = false
     @Published private(set) var isLoading = false
     @Published private(set) var errorMessage: String?
 
@@ -111,10 +101,6 @@ private final class WebPortalBrowser: NSObject, ObservableObject, WKNavigationDe
         webView.load(URLRequest(url: url))
     }
 
-    func goBack() {
-        webView.goBack()
-    }
-
     func reload() {
         errorMessage = nil
         if webView.url != nil {
@@ -130,7 +116,7 @@ private final class WebPortalBrowser: NSObject, ObservableObject, WKNavigationDe
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
-        updateNavigationState()
+        isLoading = webView.isLoading
     }
 
     func webView(
@@ -151,17 +137,11 @@ private final class WebPortalBrowser: NSObject, ObservableObject, WKNavigationDe
 
     private func navigationFailed(_ error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else {
-            updateNavigationState()
+            isLoading = webView.isLoading
             return
         }
         isLoading = false
-        canGoBack = webView.canGoBack
         errorMessage = error.localizedDescription
-    }
-
-    private func updateNavigationState() {
-        isLoading = webView.isLoading
-        canGoBack = webView.canGoBack
     }
 }
 

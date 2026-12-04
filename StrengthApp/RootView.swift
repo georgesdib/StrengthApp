@@ -68,6 +68,7 @@ struct MainTabView: View {
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(AppTab.settings)
         }
+        .toolbar(model.selectedTab == .web ? .hidden : .visible, for: .tabBar)
         .sheet(isPresented: $model.showReadinessSheet) {
             NavigationStack {
                 ReadinessFormView(model: model)

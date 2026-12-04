@@ -1,8 +1,8 @@
 # SIRI AI 27.3 — IMPLEMENTATION, TEST AND DEVICE-ACCEPTANCE PLAN
 
-**Status:** draft 2026-11-29; SDK-independent prework in progress. **27.3-specific implementation
-and adoption not started.** Work happens on branch `siri-intelligence` in this repository, with the
-coordinated portfolio branch of the same name. The branch was merged to `development` on 2026-11-30
+**Status:** first-cut 9a and 9b source implementation is present on `siri-intelligence`; compilation,
+device acceptance and adoption are unverified. Work happens on branch `siri-intelligence` in this
+repository, with the coordinated portfolio branch of the same name. The branch was merged to `development` on 2026-11-30
 carrying only INT-14 (`MODEL-ESTIMATES.md`) and this draft, and again on 2026-12-02 carrying the
 SDK-independent prework (skills bundle, validator, write-contract tests); **no Siri preview code
 merges until the adoption gate is accepted.** Gated on Xcode 27.3 and iOS 27.3 being installed on
@@ -30,10 +30,9 @@ on acceptance of portfolio `ADR-INT-024`. The canonical cross-repository scope a
 
 ## 2. Branch, preconditions and environment
 
-- Siri work continues on branch `siri-intelligence`; the matching portfolio branch carries the plan
-  and ADR. SDK-independent preparation may proceed on this branch before adoption, but the Siri
-  preview surface merges only after the adoption gate and owner acceptance. The branch was merged to
-  `development` on 2026-11-30 with INT-14 only, because INT-14 has no 27.3 dependency.
+- Siri source work continues on branch `siri-intelligence`; the matching portfolio branch carries the
+  plan and ADR. Preview source remains branch-only until the adoption gate and owner acceptance. The
+  branch was merged to `development` on 2026-11-30 with INT-14 only, because INT-14 has no 27.3 dependency.
 - No preview code is written on `development`.
 - SDK-independent preparation is not adoption evidence. It may merge to `development` once its own
   CI is green (owner decision 2026-12-02), but it must preserve the 27.0 deployment targets and CI's
@@ -41,7 +40,7 @@ on acceptance of portfolio `ADR-INT-024`. The canonical cross-repository scope a
   `scripts/ci.sh` without changing that configuration.
 - Cross-repository links point at `development`, where these documents now live.
 
-**Preconditions for 27.3-specific implementation and adoption.**
+**Preconditions for integrated preview validation and adoption.**
 
 1. Xcode 27.3 with the 27.3 SDK on the MacBook.
 2. iPhone on iOS 27.3 (the watch is not a Siri target; watchOS 27.3 does not receive the SDK). The
@@ -57,11 +56,10 @@ on acceptance of portfolio `ADR-INT-024`. The canonical cross-repository scope a
    bundle validator passed, and the run includes the write-contract tests added for the 9b routes
    (`d0d139e`, `2cda693`, `838b077`, `2465137`). Documentation-only commits followed the build.
 
-Before 1–3 hold, SDK-independent preparation may proceed only on `siri-intelligence`. This includes
-the static Skills bundle and validator, documentation, fixtures and tests that use no 27.3 symbols.
-Do not change deployment targets, CI SDK selection, entitlements or preview runtime behavior; do not
-claim device acceptance. 27.3-specific APIs, integrated preview behavior, device acceptance,
-adoption and merging remain gated on 1–3.
+Until 1–3 hold, source changes on `siri-intelligence` are not build or adoption evidence. Do not change
+deployment targets, CI SDK selection, entitlements or preview runtime behavior, and do not claim
+device acceptance. Integrated preview validation, device acceptance, adoption and merging remain
+gated on 1–3.
 
 ## 3. What already exists
 
@@ -69,7 +67,8 @@ adoption and merging remain gated on 1–3.
   `IndexedEntity`, digests and formatters. SwiftUI-free so the watch can link it.
 - App-target intents: `TrainingOverviewIntent`, `LastWorkoutIntent`,
   `AverageSessionDurationIntent`, `ExerciseProgressionIntent`, `WeeklyReviewIntent`,
-  `StartWorkoutShortcutIntent`, `FinishWorkoutShortcutIntent`.
+  `StartWorkoutShortcutIntent`, `FinishWorkoutShortcutIntent`, `LogSetIntent`, `CorrectSetIntent`,
+  `RemoveSetIntent`, `RecordFormIntent`, and `FinishWorkoutIntent`.
 - `FinishWorkoutShortcutIntent` **opens the running workout for sRPE and Finish**; it does not
   complete anything. The completion intent in 9b is separate.
 - Watch intents: `ActionButtonStartWorkoutIntent`, `ActionButtonOpenFinishIntent`,
@@ -81,6 +80,10 @@ adoption and merging remain gated on 1–3.
   to their tool parameters, includes `Skills.skillsbundle` as an app-target folder resource, and
   checks the packaged folder tree from CI. The source validator passes; app packaging and compilation
   have not been run because this workspace has no Xcode.
+- The first-cut 9b source includes start, set logging/correction/removal, form rating and completion.
+  Completion confirms the proposed values, uses the app's completion route and timestamp, and reports
+  server acknowledgement separately from durable offline queueing. Compilation, unit tests and device
+  acceptance have not been run in this workspace.
 - `AverageSessionDuration12WeeksIntent` remains a fixed-window Shortcut companion, not a sixth tool;
   the parameterized duration intent is the tool for that capability.
 - `CardSnippet`, URL tap-through and `SiriEvaluations` remain open. Apple documents `CardSnippet` as

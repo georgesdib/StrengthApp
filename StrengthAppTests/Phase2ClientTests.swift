@@ -851,7 +851,7 @@ final class Phase2AppModelTests: XCTestCase {
             model.activeWorkout?.formRating(for: "competition_squat")?.formId,
             -1
         )
-        let finished = await model.completeWorkout(
+        let finishOutcome = await model.completeWorkoutWithOutcome(
             CompleteWorkoutRequest(
                 sessionRpe: 7,
                 notRecorded: false,
@@ -860,7 +860,9 @@ final class Phase2AppModelTests: XCTestCase {
             ),
             idempotencyKey: "offline-finish"
         )
-        XCTAssertTrue(finished)
+        guard case .durablyQueued? = finishOutcome else {
+            return XCTFail("offline completion must be reported as durably queued")
+        }
         XCTAssertTrue(model.offlineFinishPending)
         XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.addSet, .rateForm, .completeWorkout])
 
@@ -1436,6 +1438,7 @@ final class Phase2AppModelTests: XCTestCase {
 
     func testIssueStartSetAndCompleteFlow() async {
         var originDeviceID: String?
+        var completionEndedAt: String?
         let transport = StubTransport { request in
             switch request.url?.path {
             case "/api/ios/v1/bootstrap":
@@ -1453,6 +1456,10 @@ final class Phase2AppModelTests: XCTestCase {
                     .flatMap { ($0 as? [String: Any])?["origin_device_id"] as? String }
                 return (200, Data(Fixtures.workoutWithSet.utf8))
             case "/api/ios/v1/workouts/workout-1/complete":
+                let object = request.httpBody.flatMap {
+                    try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+                }
+                completionEndedAt = object?["ended_at"] as? String
                 return (200, Data(Fixtures.workoutCompleted.utf8))
             case "/api/ios/v1/history":
                 return (200, Data(Fixtures.history.utf8))
@@ -1498,13 +1505,20 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(model.activeWorkout?.sets?.count, 1)
         XCTAssertEqual(model.activeWorkout?.sets?.first?.velocity, 0.62)
 
-        let completed = await model.completeWorkout(
+        let completionOutcome = await model.completeWorkoutWithOutcome(
             CompleteWorkoutRequest(
                 sessionRpe: 7, notRecorded: false, durationMin: 45, notes: "test"
             ),
             idempotencyKey: "complete-1"
         )
-        XCTAssertTrue(completed)
+        guard case .serverAcknowledged(let serverCompletion)? = completionOutcome else {
+            return XCTFail("online completion must return the server response")
+        }
+        XCTAssertEqual(serverCompletion.status, "completed")
+        XCTAssertEqual(serverCompletion.sessionRpe, 7)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        XCTAssertNotNil(completionEndedAt.flatMap(formatter.date(from:)))
         XCTAssertNil(model.activeWorkout)
         XCTAssertGreaterThanOrEqual(model.sessions.count, 1)
         XCTAssertNotNil(tokens.token)
@@ -1886,4 +1900,3 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertNil(model.progressError)
     }
 }
-

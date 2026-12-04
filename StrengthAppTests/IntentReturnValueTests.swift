@@ -23,6 +23,7 @@ final class IntentReturnValueTests: XCTestCase {
         requireStringOutput(CorrectSetIntent())
         requireStringOutput(RemoveSetIntent())
         requireStringOutput(RecordFormIntent())
+        requireStringOutput(FinishWorkoutIntent())
     }
 
     func testSiriToolIntentTypesAreRegistered() throws {
@@ -39,6 +40,7 @@ final class IntentReturnValueTests: XCTestCase {
         requireToolIntent(CorrectSetIntent())
         requireToolIntent(RemoveSetIntent())
         requireToolIntent(RecordFormIntent())
+        requireToolIntent(FinishWorkoutIntent())
     }
 
     func testSharedAnswerUsesTheTextAsItsOutput() {

@@ -23,6 +23,11 @@ enum ReadinessSaveResult: Equatable {
     case failed(message: String, fields: [String: String])
 }
 
+enum WorkoutCompletionOutcome {
+    case serverAcknowledged(WorkoutDetail)
+    case durablyQueued
+}
+
 enum AppTab: Hashable {
     case today
     case history
@@ -3302,13 +3307,31 @@ final class AppModel: ObservableObject {
         _ request: CompleteWorkoutRequest,
         idempotencyKey: String
     ) async -> Bool {
-        guard !isSaving, let session, let workout = activeWorkout else { return false }
+        if let _ = await completeWorkoutWithOutcome(request, idempotencyKey: idempotencyKey) {
+            return true
+        }
+        return false
+    }
+
+    func completeWorkoutWithOutcome(
+        _ request: CompleteWorkoutRequest,
+        idempotencyKey: String
+    ) async -> WorkoutCompletionOutcome? {
+        guard !isSaving, let session, let workout = activeWorkout else { return nil }
         // If the watch is unreachable or still holds unsent work, this finish must not declare
         // the session final. The server records the window and accepts the late sets.
-        let body = request.withPendingDevices(pendingWatchDevices(for: workout.workoutId))
+        let body = CompleteWorkoutRequest(
+            sessionRpe: request.sessionRpe,
+            notRecorded: request.notRecorded,
+            durationMin: request.durationMin,
+            notes: request.notes,
+            endedAt: request.endedAt ?? nowISO(),
+            productivity: request.productivity,
+            pendingDevices: pendingWatchDevices(for: workout.workoutId)
+        )
         guard !offlineFinishPending else {
             mutationError = "This workout is already queued for finish."
-            return false
+            return nil
         }
         // An open exercise would otherwise be recorded as started and never completed.
         endAllExercises()
@@ -3325,10 +3348,10 @@ final class AppModel: ObservableObject {
                 await savePhoneHealthKit(workout: workout, endedAt: body.endedAt)
                 await automation.handle(.ended, sessionID: workout.workoutId)
             }
-            return queued
+            return queued ? .durablyQueued : nil
         }
         guard permitsMutation(kind: .completeWorkout, operationId: idempotencyKey) else {
-            return false
+            return nil
         }
         _ = apply(.operationBegan)
         defer { _ = apply(.operationEnded) }
@@ -3350,7 +3373,7 @@ final class AppModel: ObservableObject {
             nudges.recordSessionCompleted()
             await refresh()
             await loadHistory(reset: true)
-            return true
+            return .serverAcknowledged(updated)
         } catch {
             if shouldQueueOffline(error) {
                 client.discardPendingOperation(idempotencyKey)
@@ -3358,14 +3381,14 @@ final class AppModel: ObservableObject {
                 if queued {
                     await automation.handle(.ended, sessionID: workout.workoutId)
                 }
-                return queued
+                return queued ? .durablyQueued : nil
             }
             if let api = error as? APIError,
                ["workout_not_active", "plan_consumed"].contains(api.code ?? "") {
                 await refresh()
             }
             handleMutation(error)
-            return false
+            return nil
         }
     }
 

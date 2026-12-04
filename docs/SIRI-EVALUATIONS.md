@@ -2,9 +2,9 @@
 
 **Status:** case matrix drafted 2026-12-01, revised 2026-12-02: first to bind the read-only cases to
 the fixtures that actually exist, then to capture expected values from a recorded seed instead of
-pinning numbers. SDK-independent Skills
-content and its static validator are prework; the evaluation harness, test target and preview symbols
-do not exist yet. This file fixes
+pinning numbers. SDK-independent Skills content and its static validator are prework. Preview-intent
+source is now present on `siri-intelligence`, but the evaluation harness and UI-test target do not
+exist, and the source has not been compiled or run. This file fixes
 *what* is evaluated so 9a can implement the harness without re-deciding the cases. It is the
 companion to [SIRI-AI-27.3-PLAN.md](SIRI-AI-27.3-PLAN.md) §5.5 and §10, which own the scope and the
 gate. Nothing here may be treated as evidence until it is run on a device, under 27.3, and recorded

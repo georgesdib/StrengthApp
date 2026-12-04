@@ -483,3 +483,118 @@ struct RecordFormIntent: AppIntent {
         return IntentAnswer.text("The server saved the form rating for \(exercise.name).")
     }
 }
+
+/// Completes an active workout only after reading the proposed completion back and confirming it.
+@AppIntent(.tool)
+struct FinishWorkoutIntent: AppIntent {
+    static var title: LocalizedStringResource = "Finish Workout"
+    static var description = IntentDescription(
+        "Finish the active workout after confirming the session RPE or explicitly marking it not recorded."
+    )
+    static var openAppWhenRun = true
+
+    @Parameter(
+        title: "Session RPE",
+        description: "Your explicitly stated session RPE from 1 to 10, if recorded.",
+        inclusiveRange: (lowerBound: 1.0, upperBound: 10.0)
+    )
+    var sessionRpe: Double?
+
+    @Parameter(
+        title: "Session RPE not recorded",
+        description: "Set to true only when you explicitly want to mark session RPE as not recorded."
+    )
+    var notRecorded: Bool?
+
+    @Parameter(
+        title: "Duration in minutes",
+        description: "Optional duration in minutes, only when you explicitly state it."
+    )
+    var durationMin: Double?
+
+    @Parameter(
+        title: "Productivity rating",
+        description: "Optional productivity rating from 1 to 5, only when you explicitly state it.",
+        inclusiveRange: (lowerBound: 1, upperBound: 5)
+    )
+    var productivity: Int?
+
+    @Parameter(
+        title: "Note",
+        description: "Optional exact note, only when you dictate the note yourself."
+    )
+    var note: String?
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("Finish the active workout")
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
+        guard let model = PhoneIntentBridge.model else {
+            return IntentAnswer.text("Open StrengthApp first.")
+        }
+        guard (sessionRpe != nil) != (notRecorded == true) else {
+            return IntentAnswer.text("Give a session RPE from 1 to 10, or explicitly mark it not recorded. Nothing was finished.")
+        }
+        if let sessionRpe, !sessionRpe.isFinite || !(1.0...10.0).contains(sessionRpe) {
+            return IntentAnswer.text("Session RPE must be from 1 to 10. Nothing was finished.")
+        }
+        if let durationMin, !durationMin.isFinite || durationMin <= 0 {
+            return IntentAnswer.text("A stated duration must be a positive number of minutes. Nothing was finished.")
+        }
+        if let productivity, !(1...5).contains(productivity) {
+            return IntentAnswer.text("Productivity must be from 1 to 5. Nothing was finished.")
+        }
+
+        let dictatedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let exactNote = dictatedNote?.isEmpty == false ? dictatedNote : nil
+        let workout = try await WorkoutWriteIntentSupport.activeWorkout(
+            model: model,
+            allowDurableOfflineCapture: true
+        )
+
+        let rpeReadBack = sessionRpe.map { "session RPE \($0.formatted())" }
+            ?? "session RPE explicitly marked not recorded"
+        var readBack = "Finish the active workout with \(rpeReadBack)."
+        if let durationMin { readBack += " Stated duration: \(durationMin.formatted()) minutes." }
+        if let productivity { readBack += " Productivity: \(productivity) out of 5." }
+        if let exactNote { readBack += " Note: \(exactNote)" }
+        try await requestConfirmation(dialog: IntentDialog(stringLiteral: readBack))
+
+        let latestWorkout = try await WorkoutWriteIntentSupport.activeWorkout(
+            model: model,
+            allowDurableOfflineCapture: true
+        )
+        guard latestWorkout.workoutId == workout.workoutId else {
+            return IntentAnswer.text("The active workout changed before completion. Open StrengthApp and try again.")
+        }
+
+        model.clearMutationError()
+        let outcome = await model.completeWorkoutWithOutcome(
+            CompleteWorkoutRequest(
+                sessionRpe: sessionRpe,
+                notRecorded: notRecorded == true,
+                durationMin: durationMin,
+                notes: exactNote,
+                productivity: productivity
+            ),
+            idempotencyKey: UUID().uuidString.lowercased()
+        )
+        guard let outcome else {
+            return IntentAnswer.text(model.mutationError ?? "The workout was not finished.")
+        }
+        switch outcome {
+        case .durablyQueued:
+            return IntentAnswer.text("The finish is saved on this iPhone and queued to sync. The server has not yet confirmed completion.")
+        case .serverAcknowledged(let completed):
+            guard completed.status == "completed" else {
+                return IntentAnswer.text("The server returned workout status \(completed.status); I can't report that it is complete yet.")
+            }
+            if let recordedRpe = completed.sessionRpe {
+                return IntentAnswer.text("The server confirmed the workout is complete and recorded session RPE \(recordedRpe.formatted()).")
+            }
+            return IntentAnswer.text("The server confirmed the workout is complete with session RPE not recorded.")
+        }
+    }
+}

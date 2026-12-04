@@ -65,6 +65,25 @@ final class SiriEstimateIntentTests: XCTestCase {
         )
     }
 
+    func testKilogramUnitAliasesAreAcceptedForKilogramFields() throws {
+        for field in ["e1rm_kg", "load_kg"] {
+            let facts = facts(
+                field: field,
+                label: field,
+                authoritative: ModelEstimate.Authoritative(value: 100, unit: "kg")
+            )
+            for unit in ["KG", "kilogram", "kilograms"] {
+                let estimate = SiriEstimateModelSupport.pairedEstimate(
+                    ModelEstimateDraft(field: field, value: 102.5, unit: unit),
+                    facts: facts,
+                    model: ModelEstimate.onDeviceName
+                )
+
+                XCTAssertEqual(estimate?.unit, "kg", "\(field) should accept \(unit)")
+            }
+        }
+    }
+
     func testDimensionlessReadinessEstimateKeepsNoUnit() throws {
         let facts = facts(
             field: "readiness.score",

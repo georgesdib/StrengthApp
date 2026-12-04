@@ -177,7 +177,7 @@ enum SiriEstimateModelSupport {
         let explicitUnit = draft.unit?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let explicitUnit, !explicitUnit.isEmpty,
            let expectedUnit = ModelEstimateRules.defaultUnit(for: facts.field),
-           explicitUnit != expectedUnit {
+           Self.canonicalUnit(explicitUnit) != Self.canonicalUnit(expectedUnit) {
             return nil
         }
         guard let normalized = ModelEstimate.normalize(
@@ -198,6 +198,17 @@ enum SiriEstimateModelSupport {
             generatedAt: normalized.generatedAt,
             authoritative: authoritative
         )
+    }
+
+    /// Maps supported kilogram spellings to the canonical unit while preserving other mismatches.
+    private static func canonicalUnit(_ unit: String) -> String {
+        let normalized = unit.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch normalized {
+        case "kg", "kilogram", "kilograms":
+            return "kg"
+        default:
+            return normalized
+        }
     }
 
     private static let logger = Logger(

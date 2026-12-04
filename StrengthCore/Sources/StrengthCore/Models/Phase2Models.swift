@@ -110,6 +110,10 @@ public struct TopSetStatus: Codable, Equatable, Sendable {
     }
 }
 
+/// A server-issued prescription for a training date.
+///
+/// The plan is presentation and execution data only. Loads, sets, and top-set
+/// outcomes remain server decisions and must not be recalculated by the client.
 public struct PrescriptionPlan: Codable, Sendable {
     public let forDate: String?
     public let sessionType: String?
@@ -505,6 +509,10 @@ public struct PlanProgress: Equatable {
 
 // MARK: - Workout
 
+/// A canonical server workout with its plan, sets, and session state.
+///
+/// Local optimistic changes may overlay this view, but acknowledged server
+/// workout and set data remain the source of truth.
 public struct WorkoutDetail: Codable, Identifiable {
     public let workoutId: String
     public let prescriptionId: String?

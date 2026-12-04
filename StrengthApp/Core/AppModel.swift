@@ -28,6 +28,7 @@ enum WorkoutCompletionOutcome {
     case durablyQueued
 }
 
+/// Top-level destinations in the iPhone interface.
 enum AppTab: Hashable {
     case today
     case history
@@ -36,6 +37,10 @@ enum AppTab: Hashable {
     case settings
 }
 
+/// Coordinates pairing, server refresh, workout state, offline replay, and shared UI state.
+///
+/// Server responses remain authoritative. This model may cache and optimistically
+/// display captured work, but it does not compute prescriptions or training decisions.
 @MainActor
 final class AppModel: ObservableObject {
     enum Phase: Equatable {

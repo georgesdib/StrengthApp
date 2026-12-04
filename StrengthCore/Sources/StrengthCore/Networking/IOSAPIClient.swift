@@ -13,6 +13,10 @@ public struct IOSSession: Equatable {
     }
 }
 
+/// A typed iOS client or server failure.
+///
+/// Server validation fields and messages are preserved so the caller can attach
+/// useful errors to readiness controls without inventing or rewriting policy.
 public enum APIError: LocalizedError, Equatable {
     case invalidBaseURL(String)
     case invalidPairingCode
@@ -99,6 +103,10 @@ public enum APIError: LocalizedError, Equatable {
 
 // MARK: - Transport
 
+/// The HTTP boundary used by ``IOSAPIClient``.
+///
+/// Implementations may add test or platform-specific behavior, but must return
+/// the original HTTP response and preserve transport failures as thrown errors.
 @MainActor
 public protocol HTTPTransport {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)

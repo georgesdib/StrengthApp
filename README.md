@@ -33,6 +33,18 @@ owner-confirmed 2026-11-14 (W1–W12 and R). The client plan is
 [the canonical iOS client phase plan](https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md);
 start with [`docs/README.md`](docs/README.md) for the client documentation map.
 
+## Source documentation
+
+Swift symbols use DocC-compatible `///` comments. The shared package catalogs are:
+
+- `StrengthCore/Sources/StrengthCore/StrengthCore.docc/StrengthCore.md`
+- `StrengthCore/Sources/StrengthIntents/StrengthIntents.docc/StrengthIntents.md`
+
+The catalogs describe shared networking, server models, execution, watch relay,
+intelligence, and App Intents boundaries. Build these through Xcode's
+**Build Documentation** action or the Swift Package documentation plugin when
+available.
+
 ## Agent documentation
 
 - [docs/README.md](docs/README.md) — client documentation index and repository ownership.

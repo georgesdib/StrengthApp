@@ -206,7 +206,11 @@ public enum OfflineCaptureStoreError: LocalizedError, Equatable {
     }
 }
 
-/// One protected, backup-excluded file holding the active-workout snapshot and ordered operations.
+/// Persists and loads offline workout capture with iOS file protection.
+///
+/// The protected, backup-excluded file holds the active-workout snapshot,
+/// ledger, plan cache, and optimistic execution changes together so app
+/// termination cannot discard captured work.
 public final class OfflineCaptureStore {
     public static let maxOperations = 128
     public static let retention: TimeInterval = 30 * 24 * 60 * 60

@@ -2,6 +2,10 @@ import StrengthCore
 import StrengthIntents
 import SwiftUI
 
+/// The Apple Watch application entry point.
+///
+/// It connects session, Today, and execution controllers, then bridges live
+/// state to watch intents and mirrors rest or status updates to the phone.
 @main
 struct StrengthWatchApp: App {
     @StateObject private var session: WatchSessionController

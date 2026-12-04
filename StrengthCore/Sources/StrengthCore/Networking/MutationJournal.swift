@@ -1,6 +1,9 @@
 import Foundation
 
 /// One mutation that was sent but whose outcome was not acknowledged.
+///
+/// The operation identity, target, server origin, and encoded body remain stable
+/// across replay. Conflicted entries are not replayable and need explicit resolution.
 public struct PendingMutation: Codable, Equatable, Identifiable {
     public enum State: String, Codable {
         case pending

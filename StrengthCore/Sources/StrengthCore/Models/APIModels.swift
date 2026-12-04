@@ -2,11 +2,13 @@ import Foundation
 
 // MARK: - Pairing
 
+/// A paired client device as reported by the server.
 public struct DeviceSummary: Decodable, Equatable {
     public let deviceId: String
     public let label: String
 }
 
+/// The server response produced after a pairing code is accepted.
 public struct PairResponse: Decodable {
     public let apiVersion: String
     public let device: DeviceSummary
@@ -19,6 +21,7 @@ public struct PairResponse: Decodable {
 
 // MARK: - Bootstrap
 
+/// Initial identity, server time, and capability data loaded after pairing.
 public struct BootstrapResponse: Codable, Equatable {
     public let apiVersion: String
     public let serverDate: String
@@ -28,6 +31,9 @@ public struct BootstrapResponse: Codable, Equatable {
     public let capabilities: Capabilities
 }
 
+/// Additive capability flags reported by the paired server.
+///
+/// Optional entries must remain optional because older servers may omit them.
 public struct Capabilities: Codable, Equatable {
     public let readiness: Bool
     public let prescription: Bool

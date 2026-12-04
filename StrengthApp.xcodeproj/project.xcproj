@@ -18,6 +18,7 @@
   ],
   "files": [
     { "kind": "folder", "path": "StrengthApp", "target-membership": [ "StrengthApp" ] },
+    { "kind": "folder", "path": "Skills.skillsbundle", "target-membership": [ "StrengthApp" ] },
     {
       "kind": "group",
       "name": "Products",

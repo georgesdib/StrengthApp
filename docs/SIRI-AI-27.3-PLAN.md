@@ -77,10 +77,16 @@ adoption and merging remain gated on 1–3.
   `WatchProgressionIntent`.
 - Snippet views, intent unit tests, metadata merging into `StrengthApp.app`, and
   `scripts/check-shortcut-phrases.sh`.
-- SDK-independent prework now includes the approved Skills markdown files and a static validator on
-  this branch. Xcode packaging and runtime consumption remain unverified until the 27.3 SDK is
-  available. `CardSnippet`, the semantic Spotlight index and the `SiriEvaluations` harness remain
-  unimplemented; their 27.3-specific work is in 9a.
+- The 9a implementation now annotates the five planned read-only intents as tools, adds descriptions
+  to their tool parameters, includes `Skills.skillsbundle` as an app-target folder resource, and
+  checks the packaged folder tree from CI. The source validator passes; app packaging and compilation
+  have not been run because this workspace has no Xcode.
+- `AverageSessionDuration12WeeksIntent` remains a fixed-window Shortcut companion, not a sixth tool;
+  the parameterized duration intent is the tool for that capability.
+- `CardSnippet`, URL tap-through and `SiriEvaluations` remain open. Apple documents `CardSnippet` as
+  an `AppEntity` snippet, not as a generic wrapper for the current `ShowsSnippetView` intent result.
+  `URLRepresentableEntity` requires a universal-link domain, which this app has not configured.
+  Siri Evaluations require a 27.3 physical-device UI test with a disposable seeded server.
 
 ## 4. Project and CI changes
 
@@ -105,6 +111,8 @@ adoption and merging remain gated on 1–3.
   also 9b. Use `@AppIntent(.tool, schema:)` only where a schema is Shortcuts-only.
 - Annotating an intent must not change its Shortcuts behaviour, identifier or phrase list. Existing
   Shortcuts keep working whether or not the Siri tool surface is enabled.
+- `AverageSessionDuration12WeeksIntent` stays shortcut-only; only the five canonical read-only tool
+  intent types are annotated.
 - Every intent keeps a `title`, a `description`, and a `description` on each parameter; every entity
   keeps a `title` and a `description` on each `@Property`.
 - Read-only `perform()` stays side-effect-free. Lifecycle effects remain the user-configured
@@ -116,10 +124,10 @@ adoption and merging remain gated on 1–3.
 
 - One `Skills.skillsbundle` in the app target; `Skills/<name>/SKILL.md` files: YAML frontmatter with
   only `name` and `description`, Markdown body ≤10,000 characters, no scripts or reference files.
-  Until 9a the bundle lives at the repository root, outside the `StrengthApp/` folder that the app
-  target includes wholesale: Xcode flattens nested resources into the app root, so keeping it there
-  produced three colliding `SKILL.md` copies. 9a adds it as a folder reference so the directory
-  structure survives packaging.
+  The source bundle is a separate folder reference in `project.xcproj`; this avoids flattening the
+  three `SKILL.md` files into the app root. CI checks the project reference and, after a build,
+  verifies the packaged folder tree against the source. That packaging check is implemented but has
+  not run in this sandbox.
 - Three narrow skills: **training overview**, **exercise progression**, **weekly review**. Each says
   when to use which intent and that spoken values come from the app.
 - `scripts/check-siri-skills.sh` validates the exact bundle contents, frontmatter, approved
@@ -190,13 +198,19 @@ For a question about overall current training, use the training overview skill. 
 
 ### 5.3 Snippet cards
 
-- Wrap the existing value-in snippet views in `CardSnippet`. The views already render through
-  `ImageRenderer`; this is a host wrapper, not a redesign.
+- **API compatibility issue found:** Apple defines `CardSnippet` on an `AppEntity` conforming to
+  `SnippetRepresentableEntity`; it is not a generic wrapper for the `ShowsSnippetView` returned by
+  the current intents. Those intents return `String` values plus digest-backed SwiftUI views. Do not
+  replace their Shortcut result shape just to force a card. Resolve an entity-result design that
+  preserves existing Shortcuts before implementing this item.
 - Snippets stay on the phone; the watch has no Siri surface (§8).
 
 ### 5.4 Spotlight
 
-- Add `URLRepresentableEntity` so a Spotlight result opens the app at the right destination.
+- Apple requires universal links for `URLRepresentableEntity`; custom URL schemes are not supported.
+  The app currently has no Associated Domains entitlement, universal-link handler or verified
+  domain/AASA file. Select and configure an owned domain and its association file before implementing
+  this conformance; do not invent a host or use a custom scheme.
 - Keep the catalogue donation and `IndexedEntityQuery`; re-test the deferred INT-7 Spotlight case
   (Settings → Siri & Search → StrengthApp → Show Content in Search) and record the result in
   `DEVICE-ACCEPTANCE.md`.
@@ -208,7 +222,9 @@ For a question about overall current training, use the training overview skill. 
   weekly review, exercise progression, average duration, an empty-window answer, an unknown exercise,
   and one free-form paraphrase per intent. The full matrix — cases, fixtures and pass criteria — is
   [SIRI-EVALUATIONS.md](SIRI-EVALUATIONS.md).
-- The suite runs on the physical device, not only the simulator.
+- The suite is a Swift Testing UI-test evaluation and runs on a physical device, not Simulator. Use
+  the disposable seeded server and runtime-captured route values in the matrix; do not hardcode or
+  invent training values. Device/test-server wiring and the evaluation source remain to be added.
 
 ## 6. 9b — write intents
 

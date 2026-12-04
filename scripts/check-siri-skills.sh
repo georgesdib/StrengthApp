@@ -4,13 +4,16 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 bundle="${1:-$root/Skills.skillsbundle}"
+built_app="${2:-}"
 
-python3 - "$bundle" <<'PY'
+python3 - "$bundle" "$built_app" "$root/StrengthApp.xcodeproj/project.xcproj" <<'PY'
 from pathlib import Path
 import re
 import sys
 
 bundle = Path(sys.argv[1])
+built_app = Path(sys.argv[2]) if sys.argv[2] else None
+project_file = Path(sys.argv[3])
 expected = {
     "training-overview": (
         "Use when the athlete asks for a broad summary of current training or how training is going.",
@@ -27,6 +30,20 @@ problems: list[str] = []
 if not bundle.is_dir():
     print(f"error: Skills bundle directory not found: {bundle}", file=sys.stderr)
     sys.exit(1)
+
+if not project_file.is_file():
+    problems.append(f"Xcode project manifest not found: {project_file}")
+else:
+    project_text = project_file.read_text(encoding="utf-8")
+    folder_reference = re.compile(
+        r'\{\s*"kind"\s*:\s*"folder"\s*,\s*"path"\s*:\s*"Skills\.skillsbundle"\s*,\s*'
+        r'"target-membership"\s*:\s*\[\s*"StrengthApp"\s*\]\s*\}',
+        re.DOTALL,
+    )
+    if len(folder_reference.findall(project_text)) != 1:
+        problems.append(
+            "Xcode project must include exactly one Skills.skillsbundle folder resource in the StrengthApp target"
+        )
 
 if {p.name for p in bundle.iterdir()} != {"Skills"}:
     problems.append("bundle root must contain only the Skills directory")
@@ -97,10 +114,35 @@ for skill_name, (description,) in expected.items():
     if len(body) > 10_000:
         problems.append(f"{skill_name}: Markdown body exceeds 10,000 characters ({len(body)})")
 
+if built_app is not None:
+    packaged_bundle = built_app / bundle.name
+    if not built_app.is_dir():
+        problems.append(f"built app bundle not found: {built_app}")
+    elif not packaged_bundle.is_dir():
+        problems.append(f"built app is missing {bundle.name} as a folder resource")
+    else:
+        def snapshot(root: Path):
+            entries = {}
+            for path in root.rglob("*"):
+                relative = path.relative_to(root).as_posix()
+                if path.is_dir():
+                    entries[relative] = ("directory", None)
+                elif path.is_file():
+                    entries[relative] = ("file", path.read_bytes())
+                else:
+                    entries[relative] = ("other", None)
+            return entries
+
+        if snapshot(bundle) != snapshot(packaged_bundle):
+            problems.append("packaged Skills.skillsbundle tree or file contents differ from the source")
+
 if problems:
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
     sys.exit(1)
 
-print("Siri Skills bundle: ok (3 skills, approved frontmatter and body limits)")
+message = "Siri Skills bundle: ok (3 skills, approved frontmatter and body limits)"
+if built_app is not None:
+    message += "; packaged folder tree matches source"
+print(message)
 PY

@@ -64,6 +64,13 @@ xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \
   -destination "$DESTINATION" -derivedDataPath "$DERIVED_DATA" \
   "${WARNING_FLAGS[@]}" build
 
+app_bundle=$(find "$DERIVED_DATA/Build/Products" -type d -name StrengthApp.app -print -quit)
+if [[ -z "$app_bundle" ]]; then
+  echo "error: StrengthApp.app was not produced under $DERIVED_DATA/Build/Products" >&2
+  exit 1
+fi
+"$(dirname "$0")/check-siri-skills.sh" "$PWD/Skills.skillsbundle" "$app_bundle"
+
 embedded_watch=$(find "$DERIVED_DATA/Build/Products" -type d \
   -path '*/StrengthApp.app/Watch/StrengthWatch.app' -print -quit)
 if [[ -z "$embedded_watch" ]]; then

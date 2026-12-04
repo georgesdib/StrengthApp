@@ -5,7 +5,6 @@ import StrengthIntents
 import SwiftUI
 
 /// "How is my training going?" — the deterministic overview envelope, spoken and drawn.
-@AppIntent(.tool)
 struct TrainingOverviewIntent: AppIntent {
     static var title: LocalizedStringResource = "Training Overview"
     static var description = IntentDescription(
@@ -27,7 +26,6 @@ struct TrainingOverviewIntent: AppIntent {
 }
 
 /// "How long was my previous workout?" — the newest history row, spoken and drawn.
-@AppIntent(.tool)
 struct LastWorkoutIntent: AppIntent {
     static var title: LocalizedStringResource = "Last Workout"
     static var description = IntentDescription(
@@ -56,7 +54,6 @@ struct LastWorkoutIntent: AppIntent {
 }
 
 /// "What was my average workout duration over the past N weeks?" — the envelope's window aggregate.
-@AppIntent(.tool)
 struct AverageSessionDurationIntent: AppIntent {
     static var title: LocalizedStringResource = "Average Workout Duration"
     static var description = IntentDescription(
@@ -116,7 +113,6 @@ struct AverageSessionDuration12WeeksIntent: AppIntent {
 }
 
 /// "How is my trap bar deadlift progressing?" — one exercise's deterministic progression envelope.
-@AppIntent(.tool)
 struct ExerciseProgressionIntent: AppIntent {
     static var title: LocalizedStringResource = "Exercise Progression"
     static var description = IntentDescription(
@@ -161,7 +157,6 @@ struct ExerciseProgressionIntent: AppIntent {
 }
 
 /// "How was last week?" — the deterministic weekly review, spoken and drawn.
-@AppIntent(.tool)
 struct WeeklyReviewIntent: AppIntent {
     static var title: LocalizedStringResource = "Weekly Review"
     static var description = IntentDescription(

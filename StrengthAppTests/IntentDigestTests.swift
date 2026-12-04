@@ -195,6 +195,56 @@ final class IntentDigestTests: XCTestCase {
         XCTAssertEqual(digest.dialog, "No session durations were recorded over the last 8 weeks.")
     }
 
+    func testReadOnlyToolCardsCarryTheServerDigestValues() async throws {
+        let provider = StubIntentProvider()
+        provider.overviewEnvelope = try decode(overview)
+        provider.weeklyReviewEnvelope = try decode(weeklyReview)
+        provider.progressionEnvelope = try decode(progression)
+        provider.lastWorkoutSummary = LastWorkoutSummary(
+            occurredOn: "2026-11-14",
+            sessionType: "lower_a",
+            durationMin: 52,
+            workingSets: 14,
+            mainLifts: ["Squat", "Bench"]
+        )
+        IntentServices.register(provider)
+
+        let overviewCard = try await TrainingOverviewToolIntent().perform().value
+        XCTAssertEqual(overviewCard.title, "Training overview")
+        XCTAssertTrue(overviewCard.details.contains("Sessions: 9 of 12"))
+        XCTAssertTrue(overviewCard.answer.contains("54.4 minutes"))
+
+        let lastWorkoutCard = try await LastWorkoutToolIntent().perform().value
+        XCTAssertTrue(lastWorkoutCard.details.contains("Duration: 52 minutes"))
+        XCTAssertTrue(lastWorkoutCard.details.contains("Working sets: 14"))
+
+        var durationIntent = AverageSessionDurationToolIntent()
+        durationIntent.weeks = 4
+        let durationCard = try await durationIntent.perform().value
+        XCTAssertTrue(durationCard.details.contains("Average: 54.4 minutes"))
+
+        let weeklyReviewCard = try await WeeklyReviewToolIntent().perform().value
+        XCTAssertTrue(weeklyReviewCard.details.contains("Sessions: 2 of 3"))
+        XCTAssertTrue(weeklyReviewCard.details.contains("Working sets: 14"))
+
+        var progressionIntent = ExerciseProgressionToolIntent()
+        progressionIntent.exercise = ExerciseEntity(id: "trap_bar_deadlift", name: "Trap Bar Deadlift")
+        let progressionCard = try await progressionIntent.perform().value
+        XCTAssertEqual(progressionCard.subtitle, "Trap Bar Deadlift")
+        XCTAssertTrue(progressionCard.details.contains("Change: +5.0 kg"))
+        XCTAssertTrue(progressionCard.details.contains("Sessions: 6"))
+    }
+
+    func testProgressionToolCardAsksForAnExerciseWhenNoneIsResolved() async throws {
+        let provider = StubIntentProvider()
+        IntentServices.register(provider)
+
+        let card = try await ExerciseProgressionToolIntent().perform().value
+
+        XCTAssertEqual(card.answer, "Name an exercise, for example your main lift.")
+        XCTAssertTrue(provider.progressionCalls.isEmpty)
+    }
+
     func testLastWorkoutDialogStatesDurationAndSets() {
         let summary = LastWorkoutSummary(
             occurredOn: "2026-11-14",
@@ -243,18 +293,25 @@ final class StubIntentProvider: IntentDataProviding {
     var catalogue: [ExerciseEntity] = []
     var catalogueCalls = 0
     var progressionCalls: [String] = []
+    var overviewEnvelope: IntelligenceEnvelope?
+    var weeklyReviewEnvelope: IntelligenceEnvelope?
+    var progressionEnvelope: IntelligenceEnvelope?
+    var lastWorkoutSummary: LastWorkoutSummary?
 
     func overview(windowWeeks: Int) async throws -> IntelligenceEnvelope {
-        throw IntentServiceError.notPaired
+        guard let overviewEnvelope else { throw IntentServiceError.notPaired }
+        return overviewEnvelope
     }
 
     func weeklyReview() async throws -> IntelligenceEnvelope {
-        throw IntentServiceError.notPaired
+        guard let weeklyReviewEnvelope else { throw IntentServiceError.notPaired }
+        return weeklyReviewEnvelope
     }
 
     func progression(exerciseID: String) async throws -> IntelligenceEnvelope {
         progressionCalls.append(exerciseID)
-        throw IntentServiceError.notPaired
+        guard let progressionEnvelope else { throw IntentServiceError.notPaired }
+        return progressionEnvelope
     }
 
     func exerciseCatalogue() async throws -> [ExerciseEntity] {
@@ -263,6 +320,6 @@ final class StubIntentProvider: IntentDataProviding {
     }
 
     func lastWorkout() async throws -> LastWorkoutSummary? {
-        nil
+        lastWorkoutSummary
     }
 }

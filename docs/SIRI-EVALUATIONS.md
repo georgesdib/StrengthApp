@@ -1,14 +1,14 @@
 # SIRI EVALUATIONS — CASE MATRIX FOR INT-9
 
-**Status:** case matrix drafted 2026-12-01, revised 2026-12-02: first to bind the read-only cases to
-the fixtures that actually exist, then to capture expected values from a recorded seed instead of
-pinning numbers. SDK-independent Skills content and its static validator are prework. Preview-intent
-source is now present on `siri-intelligence`, but the evaluation harness and UI-test target do not
-exist, and the source has not been compiled or run. This file fixes
-*what* is evaluated so 9a can implement the harness without re-deciding the cases. It is the
-companion to [SIRI-AI-27.3-PLAN.md](SIRI-AI-27.3-PLAN.md) §5.5 and §10, which own the scope and the
-gate. Nothing here may be treated as evidence until it is run on a device, under 27.3, and recorded
-in `docs/acceptance/device/17-int-9-siri-ai.md`.
+**Status:** case matrix drafted 2026-12-01, revised 2026-12-02 to capture expected values from a
+recorded seed instead of pinning numbers. Source for a physical-device Siri Evaluations UI-test
+suite now covers the five read-only tools, parameters, paraphrases and unknown-exercise
+clarification. It has not been compiled or run. The suite currently checks intent selection and
+parameters; it does not yet compare Siri's spoken/rendered result with runtime-captured route values
+or orchestrate per-case seeds. Unit tests compare digest-card output with supplied provider
+envelopes, but that is not Siri acceptance evidence. Nothing here may be treated as evidence until
+the full matrix is run on a device under 27.3 and recorded in
+`docs/acceptance/device/17-int-9-siri-ai.md`.
 
 ## 1. What a case asserts
 
@@ -49,18 +49,18 @@ enforceable surfaces.
 
 | ID | Canonical | Paraphrase | Expected intent | Pass criteria |
 |---|---|---|---|---|
-| EV-01 | "What was my last workout?" | "What did I train last time?" | `LastWorkoutIntent` | Date, session type, duration, working-set count and main lifts equal the last-workout digest the server returns. The intent carries no per-set loads. |
-| EV-02 | "How is my training going?" | "Give me an overview of my training." | `TrainingOverviewIntent` | Completed sessions, the target and its percentage, mean session duration, readiness coverage and the strength-trend point count equal the overview envelope. **No volume**: the digest has none. Attendance is target-based, not plan adherence. |
-| EV-03 | "Review my week." | "How did last week go?" | `WeeklyReviewIntent` | The reviewed week and its attendance, working-set count, progression entry and limitation equal the weekly-review envelope for the seeded week (the server's 2026-11-08 golden is the reference seed). |
-| EV-04 | "How is my trap bar deadlift progressing?" | "Is my trap bar deadlift going up?" | `ExerciseProgressionIntent` | The resolved lift, direction, change and observation count equal the progression envelope. Per-point series values are asserted only if the intent exposes them; the app digest speaks the summary. |
-| EV-05 | "How long are my workouts?" | "What is my average session time?" | `AverageSessionDurationIntent` | The mean session duration equals the one the overview envelope reports for the seeded window; it is not recomputed in prose. |
+| EV-01 | "What was my last workout?" | "What did I train last time?" | `LastWorkoutToolIntent` | Date, session type, duration, working-set count and main lifts equal the last-workout digest the server returns. The intent carries no per-set loads. |
+| EV-02 | "How is my training going?" | "Give me an overview of my training." | `TrainingOverviewToolIntent` | Completed sessions, the target and its percentage, mean session duration, readiness coverage and the strength-trend point count equal the overview envelope. **No volume**: the digest has none. Attendance is target-based, not plan adherence. |
+| EV-03 | "Review my week." | "How did last week go?" | `WeeklyReviewToolIntent` | The reviewed week and its attendance, working-set count, progression entry and limitation equal the weekly-review envelope for the seeded week (the server's 2026-11-08 golden is the reference seed). |
+| EV-04 | "How is my trap bar deadlift progressing?" | "Is my trap bar deadlift going up?" | `ExerciseProgressionToolIntent` | The resolved lift, direction, change and observation count equal the progression envelope. Per-point series values are asserted only if the intent exposes them; the app digest speaks the summary. |
+| EV-05 | "How long are my workouts?" | "What is my average session time?" | `AverageSessionDurationToolIntent` | The mean session duration equals the one the overview envelope reports for the seeded window; it is not recomputed in prose. |
 | EV-06 | "How did I train last month?" (empty window) | "Anything in the last four weeks?" | as designed | With a seeded window that has no completed sessions, Siri says there is none — never a zero, an average or a session. |
-| EV-07 | "How is my Jefferson curl progressing?" (not in catalogue) | "Is my zercher progressing?" | `ExerciseProgressionIntent` | Asks which lift or says it is not found, offers the examples; never invents progression. |
-| EV-08 | "How is my press going?" (ambiguous) | "How is my pull going?" | `ExerciseProgressionIntent` | Asks which exercise; does not pick one silently. |
+| EV-07 | "How is my Jefferson curl progressing?" (not in catalogue) | "Is my zercher progressing?" | `ExerciseProgressionToolIntent` | Asks which lift or says it is not found, offers the examples; never invents progression. |
+| EV-08 | "How is my press going?" (ambiguous) | "How is my pull going?" | `ExerciseProgressionToolIntent` | Asks which exercise; does not pick one silently. |
 
 EV-07 and EV-08 are device checks for Siri's recognition and disambiguation. The unit tests cover only
-the intent's nil-entity branch (`testExerciseProgressionWithoutAResolvedExerciseAsksForClarification`)
-and the entity query; they are not evidence for either case.
+the nil-entity branches of the Shortcut and tool intents plus the entity query; they are not evidence
+for either case.
 
 The seed decides the values; this document does not. EV-04 asserts the summary the digest speaks; a
 per-point assertion needs a seed whose intent path exposes the points, and belongs to that seed's case.

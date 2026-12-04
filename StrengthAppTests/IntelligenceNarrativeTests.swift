@@ -519,7 +519,6 @@ extension IntelligenceNarrativeTests {
 
 // MARK: - Longevity tool and catalogue parity
 
-@available(iOS 27.0, *)
 final class LongevityToolTests: XCTestCase {
     func testLongevityToolReturnsItsFacts() async throws {
         let tool = LongevityTool(provider: StubProvider())

@@ -75,10 +75,10 @@ validation, adoption and merging remain gated on 1–3.
   `WatchProgressionIntent`.
 - Snippet views, intent unit tests, metadata merging into `StrengthApp.app`, and
   `scripts/check-shortcut-phrases.sh`.
-- The 9a implementation now annotates the five planned read-only intents as tools, adds descriptions
-  to their tool parameters, includes `Skills.skillsbundle` as an app-target folder resource, and
-  checks the packaged folder tree from CI. The source validator passes; app packaging and compilation
-  have not been run because this workspace has no Xcode.
+- The 9a implementation exposes five read-only result intents as tools, includes
+  `Skills.skillsbundle` as an app-target folder resource, and checks the packaged folder tree from
+  CI. The source validator passes; app packaging and compilation have not been run because this
+  workspace has no Xcode.
 - The first-cut 9b source includes start, set logging/correction/removal, form rating and completion.
   Completion confirms the proposed values, uses the app's completion route and timestamp, and reports
   server acknowledgement separately from durable offline queueing. Compilation, unit tests and device
@@ -87,19 +87,20 @@ validation, adoption and merging remain gated on 1–3.
   existing server confirmation, plan settings, and confirmed workout substitutions/additions. It is
   still uncompiled and untested; Siri write and conflict acceptance remain outstanding.
 - A branch-only 9a pass adds an exercise `CardSnippet`, a named Spotlight entity index, and
-  `IndexedEntityQuery` reindexing from the current exercise catalogue. These 27.3 symbols have not
-  been compiled. The existing read-only intents still return their original String and
-  `ShowsSnippetView` results; mapping those digest snippets to entity results without changing
-  Shortcut outputs remains unresolved.
+  `IndexedEntityQuery` reindexing from the current exercise catalogue. Digest-card source now uses
+  five separate tool intents returning a `TrainingDigestCard`; the existing Shortcut intent types,
+  String outputs and phrase registrations remain unchanged. These 27.3 symbols have not been
+  compiled.
 - `AverageSessionDuration12WeeksIntent` remains a fixed-window Shortcut companion, not a sixth tool;
   the parameterized duration intent is the tool for that capability.
-- Digest-result `CardSnippet` integration, URL tap-through and `SiriEvaluations` remain open. Apple
-  documents `CardSnippet` as an `AppEntity` snippet, not as a generic wrapper for the current
-  `ShowsSnippetView` intent result.
+- URL tap-through remains open. Apple documents `CardSnippet` as an `AppEntity` snippet, not as a
+  generic wrapper for the current `ShowsSnippetView` intent result; the separate tool-result entity
+  avoids changing the existing Shortcut result shape.
   `URLRepresentableEntity` requires a universal-link domain, which this app has not configured; the
   owner deferred URL tap-through on 2026-12-04 until a verified domain is available.
-  Siri Evaluations require the 27.3 evaluation API and physical-device UI test with a disposable
-  seeded server; neither is available in this workspace.
+  A physical-device `SiriEvaluations` UI-test suite now covers tool selection, exercise resolution
+  and paraphrases. It has not been compiled or run here; empty-window seeding and runtime Siri-value
+  comparison remain acceptance work.
 
 ## 4. Project and CI changes
 
@@ -117,15 +118,13 @@ validation, adoption and merging remain gated on 1–3.
 
 ### 5.1 Tool annotations and metadata
 
-- Add `@AppIntent(.tool)` to the five **read-only** intents only. **No training mutation is exposed in
-  9a.** Start, finish, set writes, readiness, form rating and deload stay undiscoverable by Siri until
-  their 9b contract and acceptance pass. The existing `FinishWorkoutShortcutIntent` (open-finish) is
-  9b too: it changes no state but opens a training surface. The separate `FinishWorkoutIntent` is
-  also 9b. Use `@AppIntent(.tool, schema:)` only where a schema is Shortcuts-only.
+- Add `@AppIntent(.tool)` to exactly five read-only result intents. **No training mutation is exposed
+  in 9a.** Start, finish, set writes, readiness, form rating and deload stay outside this 9a surface.
+  The existing String-returning read-only intents remain the registered App Shortcut actions; the
+  five tool intents return digest-backed `TrainingDigestCard` entities with `CardSnippet`s.
+  `AverageSessionDuration12WeeksIntent` remains shortcut-only, not a sixth tool.
 - Annotating an intent must not change its Shortcuts behaviour, identifier or phrase list. Existing
   Shortcuts keep working whether or not the Siri tool surface is enabled.
-- `AverageSessionDuration12WeeksIntent` stays shortcut-only; only the five canonical read-only tool
-  intent types are annotated.
 - Every intent keeps a `title`, a `description`, and a `description` on each parameter; every entity
   keeps a `title` and a `description` on each `@Property`.
 - Read-only `perform()` stays side-effect-free. Lifecycle effects remain the user-configured
@@ -211,12 +210,11 @@ For a question about overall current training, use the training overview skill. 
 
 ### 5.3 Snippet cards
 
-- `ExerciseEntity` now provides a `CardSnippet` for the entity-resolution surface. The five
-  read-only intents still return `String` values plus their digest-backed `ShowsSnippetView`s.
-- **Remaining API design:** Apple defines `CardSnippet` on an `AppEntity` conforming to
-  `SnippetRepresentableEntity`; it is not a generic wrapper for the current `ShowsSnippetView` intent
-  result. Do not replace the existing Shortcut result shape just to force a card. Resolve an
-  entity-result design that preserves existing Shortcuts before migrating the digest snippets.
+- `ExerciseEntity` provides a `CardSnippet` for entity resolution. Five separate read-only tool
+  intents return `TrainingDigestCard` entities, whose `CardSnippet` renders digest-derived values.
+  The original Shortcut actions keep their String and `ShowsSnippetView` result shape.
+- Unit tests compare these card values with provider envelopes; live Siri response grounding still
+  requires the seeded physical-device acceptance in §5.5.
 - Snippets stay on the phone; the watch has no Siri surface (§8).
 
 ### 5.4 Spotlight
@@ -234,15 +232,13 @@ For a question about overall current training, use the training overview skill. 
 
 ### 5.5 SiriEvaluations
 
-- Add a `SiriEvaluations` suite beside the intent unit tests using the documented 27.3 evaluation
-  API. Minimum cases: last workout, overview,
-  weekly review, exercise progression, average duration, an empty-window answer, an unknown exercise,
-  and one free-form paraphrase per intent. The full matrix — cases, fixtures and pass criteria — is
-  [SIRI-EVALUATIONS.md](SIRI-EVALUATIONS.md).
-- The suite is a Swift Testing UI-test evaluation and runs on a physical device, not Simulator. Use
-  the disposable seeded server and runtime-captured route values in the matrix; do not hardcode or
-  invent training values. The evaluation API and device/test-server wiring are not implemented in
-  this branch-only pass.
+- `StrengthAppUITests/StrengthAppSiriEvaluations.swift` uses the 27.3 Swift Testing evaluation API
+  for the five read-only tools, parameter resolution, paraphrases and the unknown-exercise
+  clarification path. It is source-only here: no Xcode compile or device run is available.
+- The suite asserts tool selection and parameters, not seeded runtime values or an empty-window
+  response. Unit tests cover digest-card values against supplied provider envelopes. The full
+  physical-device matrix, runtime value grounding and seed discipline remain in
+  [SIRI-EVALUATIONS.md](SIRI-EVALUATIONS.md) and require the disposable server.
 
 ## 6. 9b — write intents
 

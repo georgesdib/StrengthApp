@@ -32,14 +32,11 @@ final class IntentReturnValueTests: XCTestCase {
     }
 
     func testSiriToolIntentTypesAreRegistered() throws {
-        guard #available(iOS 27.3, *) else {
-            throw XCTSkip("ToolIntent conformance requires iOS 27.3 or later.")
-        }
-        requireToolIntent(TrainingOverviewIntent())
-        requireToolIntent(LastWorkoutIntent())
-        requireToolIntent(AverageSessionDurationIntent())
-        requireToolIntent(ExerciseProgressionIntent())
-        requireToolIntent(WeeklyReviewIntent())
+        requireToolIntent(TrainingOverviewToolIntent())
+        requireToolIntent(LastWorkoutToolIntent())
+        requireToolIntent(AverageSessionDurationToolIntent())
+        requireToolIntent(ExerciseProgressionToolIntent())
+        requireToolIntent(WeeklyReviewToolIntent())
         requireToolIntent(StartWorkoutShortcutIntent())
         requireToolIntent(FinishWorkoutShortcutIntent())
         requireToolIntent(LogSetIntent())
@@ -197,6 +194,9 @@ final class IntentReturnValueTests: XCTestCase {
 
     private func requireStringOutput<I: AppIntent>(_: I) where I.PerformResult: ReturnsValue<String> {}
 
+    private func requireDigestCardOutput<I: AppIntent>(_: I)
+    where I.PerformResult: ReturnsValue<TrainingDigestCard> {}
+
     private func executionRow(
         kind: ExecutionRow.Kind,
         planItemIndex: Int?,
@@ -225,6 +225,13 @@ final class IntentReturnValueTests: XCTestCase {
         return try decoder.decode(WorkoutDetail.self, from: Data(json.utf8))
     }
 
-    @available(iOS 27.3, *)
     private func requireToolIntent<I: ToolIntent>(_: I) {}
+
+    func testReadOnlyToolIntentsReturnDigestCards() {
+        requireDigestCardOutput(TrainingOverviewToolIntent())
+        requireDigestCardOutput(LastWorkoutToolIntent())
+        requireDigestCardOutput(AverageSessionDurationToolIntent())
+        requireDigestCardOutput(ExerciseProgressionToolIntent())
+        requireDigestCardOutput(WeeklyReviewToolIntent())
+    }
 }

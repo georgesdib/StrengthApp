@@ -61,6 +61,9 @@ struct MainTabView: View {
             ExplainView(model: model)
                 .tabItem { Label("Explain", systemImage: "doc.text.magnifyingglass") }
                 .tag(AppTab.explain)
+            WebPortalView(model: model)
+                .tabItem { Label("Web", systemImage: "globe") }
+                .tag(AppTab.web)
             SettingsView(model: model)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(AppTab.settings)

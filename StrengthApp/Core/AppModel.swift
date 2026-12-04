@@ -35,6 +35,8 @@ enum AppTab: Hashable {
     case history
     case progress
     case explain
+    /// The active paired server's web UI, displayed inside the app.
+    case web
     case settings
 }
 

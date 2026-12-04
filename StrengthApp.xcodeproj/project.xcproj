@@ -80,11 +80,11 @@
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "StrengthCore",
-          "product-name": "StrengthIntents",
+          "product-name": "StrengthIntelligence",
           "build-phase": { "build-phase": "frameworks" },
         }, {
           "package": "StrengthCore",
-          "product-name": "StrengthIntelligence",
+          "product-name": "StrengthIntents",
           "build-phase": { "build-phase": "frameworks" },
         },
       ],

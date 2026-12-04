@@ -219,14 +219,14 @@ final class SiriEstimateIntentTests: XCTestCase {
         defaults.set("deepSeek", forKey: "intelligence.chat.model")
         defaults.set(true, forKey: "intelligence.chat.enabled")
         let keyStore = StubEstimateKeyStore()
-        let facts = facts(
+        let loadFacts = facts(
             field: "load_kg",
             label: "planned load",
             authoritative: ModelEstimate.Authoritative(value: 100, unit: "kg")
         )
 
         let withoutPlanConsent = try SiriEstimateModelFactory.configuredGenerator(
-            for: facts,
+            for: loadFacts,
             defaults: defaults,
             keyStore: keyStore
         )
@@ -235,7 +235,7 @@ final class SiriEstimateIntentTests: XCTestCase {
 
         defaults.set(true, forKey: "intelligence.chat.plan")
         let withPlanConsent = try SiriEstimateModelFactory.configuredGenerator(
-            for: facts,
+            for: loadFacts,
             defaults: defaults,
             keyStore: keyStore
         )
@@ -266,7 +266,7 @@ final class SiriEstimateIntentTests: XCTestCase {
 
         let missingKeyStore = StubEstimateKeyStore(key: nil)
         let withoutKey = try SiriEstimateModelFactory.configuredGenerator(
-            for: facts,
+            for: loadFacts,
             defaults: defaults,
             keyStore: missingKeyStore
         )
@@ -287,7 +287,9 @@ final class SiriEstimateIntentTests: XCTestCase {
             fieldLabel: label,
             exerciseName: exerciseName,
             targetDate: targetDate,
-            authoritative: authoritative,
+            authoritative: authoritative.map {
+                SiriAuthoritativeValue(value: $0.value, unit: $0.unit)
+            },
             authoritativeDate: authoritativeDate,
             factsJSON: #"{"source":"test"}"#
         )

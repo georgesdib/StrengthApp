@@ -209,27 +209,32 @@ final class IntentDigestTests: XCTestCase {
         )
         IntentServices.register(provider)
 
-        let overviewCard = try await TrainingOverviewToolIntent().perform().value
+        let overviewResult = try await TrainingOverviewToolIntent().perform()
+        let overviewCard = try XCTUnwrap(overviewResult.value)
         XCTAssertEqual(overviewCard.title, "Training overview")
         XCTAssertTrue(overviewCard.details.contains("Sessions: 9 of 12"))
         XCTAssertTrue(overviewCard.answer.contains("54.4 minutes"))
 
-        let lastWorkoutCard = try await LastWorkoutToolIntent().perform().value
+        let lastWorkoutResult = try await LastWorkoutToolIntent().perform()
+        let lastWorkoutCard = try XCTUnwrap(lastWorkoutResult.value)
         XCTAssertTrue(lastWorkoutCard.details.contains("Duration: 52 minutes"))
         XCTAssertTrue(lastWorkoutCard.details.contains("Working sets: 14"))
 
-        var durationIntent = AverageSessionDurationToolIntent()
+        let durationIntent = AverageSessionDurationToolIntent()
         durationIntent.weeks = 4
-        let durationCard = try await durationIntent.perform().value
+        let durationResult = try await durationIntent.perform()
+        let durationCard = try XCTUnwrap(durationResult.value)
         XCTAssertTrue(durationCard.details.contains("Average: 54.4 minutes"))
 
-        let weeklyReviewCard = try await WeeklyReviewToolIntent().perform().value
+        let weeklyReviewResult = try await WeeklyReviewToolIntent().perform()
+        let weeklyReviewCard = try XCTUnwrap(weeklyReviewResult.value)
         XCTAssertTrue(weeklyReviewCard.details.contains("Sessions: 2 of 3"))
         XCTAssertTrue(weeklyReviewCard.details.contains("Working sets: 14"))
 
-        var progressionIntent = ExerciseProgressionToolIntent()
+        let progressionIntent = ExerciseProgressionToolIntent()
         progressionIntent.exercise = ExerciseEntity(id: "trap_bar_deadlift", name: "Trap Bar Deadlift")
-        let progressionCard = try await progressionIntent.perform().value
+        let progressionResult = try await progressionIntent.perform()
+        let progressionCard = try XCTUnwrap(progressionResult.value)
         XCTAssertEqual(progressionCard.subtitle, "Trap Bar Deadlift")
         XCTAssertTrue(progressionCard.details.contains("Change: +5.0 kg"))
         XCTAssertTrue(progressionCard.details.contains("Sessions: 6"))
@@ -239,7 +244,8 @@ final class IntentDigestTests: XCTestCase {
         let provider = StubIntentProvider()
         IntentServices.register(provider)
 
-        let card = try await ExerciseProgressionToolIntent().perform().value
+        let result = try await ExerciseProgressionToolIntent().perform()
+        let card = try XCTUnwrap(result.value)
 
         XCTAssertEqual(card.answer, "Name an exercise, for example your main lift.")
         XCTAssertTrue(provider.progressionCalls.isEmpty)

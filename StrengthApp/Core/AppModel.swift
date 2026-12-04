@@ -3906,14 +3906,15 @@ final class AppModel: ObservableObject {
                 exerciseId: request.exerciseId,
                 setIndex: request.setIndex,
                 planItemIndex: request.planItemIndex,
-                substitutesPlanItemIndex: request.substitutesPlanItemIndex,
                 loadKg: request.loadKg,
                 reps: request.reps,
                 rir: request.rir,
                 velocity: request.velocityMps,
                 source: "manual",
                 repsDetail: nil,
-                repSummary: nil
+                repSummary: nil,
+                substitutesPlanItemIndex: request.substitutesPlanItemIndex,
+                originDeviceId: request.originDeviceId
             )
             let updated = workout.replacing(sets: (workout.sets ?? []) + [localSet])
             let operation = OfflineOperation(

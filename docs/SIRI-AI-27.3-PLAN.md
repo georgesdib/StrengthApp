@@ -1,13 +1,16 @@
 # SIRI AI 27.3 — IMPLEMENTATION, TEST AND DEVICE-ACCEPTANCE PLAN
 
-**Status:** first-cut 9a and 9b source implementation is present on `siri-intelligence`; compilation,
-device acceptance and adoption are unverified. Work happens on branch `siri-intelligence` in this
-repository, with the coordinated portfolio branch of the same name. The branch was merged to `development` on 2026-11-30
-carrying only INT-14 (`MODEL-ESTIMATES.md`) and this draft, and again on 2026-12-02 carrying the
-SDK-independent prework (skills bundle, validator, write-contract tests); **no Siri preview code
-merges until the adoption gate is accepted.** Gated on Xcode 27.3 and iOS 27.3 being installed on
-the owner's iPhone (the watch has no Siri surface; watchOS 27.3 does not receive the Siri SDK), and
-on acceptance of portfolio `ADR-INT-024`. The canonical cross-repository scope and gates are in the
+**Status:** iOS 27.3 / watchOS 27.0 configuration is active on `siri-intelligence`. The owner
+accepted portfolio `ADR-INT-024` and reported the iPhone on iOS 27.3. On 2026-12-04,
+`scripts/ci.sh` passed with Xcode 27.3 (27C5035i) and the iOS 27.3 simulator: the `StrengthWatch`
+and `StrengthApp` schemes built, and 707 tests passed with 4 skipped and 0 failures. Physical Siri
+evaluation, device acceptance, and adoption/merge remain open. Work happens on branch `siri-intelligence` in this
+repository, with the coordinated portfolio branch of the same name. The branch was merged to
+`development` on 2026-11-30 carrying only INT-14 (`MODEL-ESTIMATES.md`) and this draft, and again
+on 2026-12-02 carrying the SDK-independent prework (skills bundle, validator, write-contract tests);
+**no Siri preview code merges to `development` before physical-device acceptance and owner approval.**
+The watch has no Siri surface; watchOS 27.3 does not receive the Siri SDK. The canonical
+cross-repository scope and gates are in the
 [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/TRAINING-INTELLIGENCE.md)
 §INT-9; this file owns the client build, tests and physical-device acceptance.
 
@@ -31,20 +34,20 @@ on acceptance of portfolio `ADR-INT-024`. The canonical cross-repository scope a
 ## 2. Branch, preconditions and environment
 
 - Siri source work continues on branch `siri-intelligence`; the matching portfolio branch carries the
-  plan and ADR. Preview source remains branch-only until the adoption gate and owner acceptance. The
+  plan and ADR. Preview source remains branch-only until physical-device acceptance and owner approval. The
   branch was merged to `development` on 2026-11-30 with INT-14 only, because INT-14 has no 27.3 dependency.
 - No preview code is written on `development`.
-- SDK-independent preparation is not adoption evidence. The owner authorized raising the iOS
-  deployment target and CI SDK to 27.3 on `siri-intelligence` on 2026-12-04; this does not accept
-  `ADR-INT-024`, establish device acceptance, or authorize merging preview code to `development`.
+- The owner authorized the iOS deployment-target and CI uplift on 2026-12-04 and accepted
+  `ADR-INT-024`; the uplift is applied on `siri-intelligence`. Simulator CI does not establish
+  physical-device acceptance or authorize merging preview code to `development`.
 - Cross-repository links point at `development`, where these documents now live.
 
 **Preconditions for integrated preview validation and adoption.**
 
-1. Xcode 27.3 with the 27.3 SDK on the MacBook.
-2. iPhone on iOS 27.3 (the watch is not a Siri target; watchOS 27.3 does not receive the SDK). The
-   owner is not in the EU, so the preview is available.
-3. `ADR-INT-024` accepted at the adoption gate.
+1. [x] Xcode 27.3 with the 27.3 SDK on the MacBook (verified).
+2. [x] iPhone on iOS 27.3 (owner-reported; Siri behavior is not yet device-verified). The owner is
+   not in the EU, so the preview is available.
+3. [x] `ADR-INT-024` accepted by the owner on 2026-12-04.
 4. [x] Green baseline on the 27.0 project, owner-confirmed 2026-12-01: `./scripts/ci.sh` passed at
    source/test tree `9afc12e` using Xcode 27.2 (27B52) and the iOS 27.2 simulator runtime: 647 tests,
    4 skipped, 0 failures. This original baseline predates the Skills prework and CI lint hook.
@@ -55,9 +58,16 @@ on acceptance of portfolio `ADR-INT-024`. The canonical cross-repository scope a
    bundle validator passed, and the run includes the write-contract tests added for the 9b routes
    (`d0d139e`, `2cda693`, `838b077`, `2465137`). Documentation-only commits followed the build.
 
-Until 1–3 hold, source changes on `siri-intelligence` are not build or adoption evidence. The
-owner-approved target/CI uplift is branch-only. Do not claim device acceptance. Integrated preview
-validation, adoption and merging remain gated on 1–3.
+**27.3 CI (2026-12-04):** `scripts/ci.sh` passed on the `siri-intelligence` working tree with Xcode
+27.3 (27C5035i) and an iOS 27.3 simulator. `StrengthWatch` and `StrengthApp` built; the simulator
+unit suite ran 707 tests, with 4 skipped and 0 failures. The Skills package tree was checked after
+build. The one App Intents metadata notice for the UI-test target is the documented non-compiler
+notice; no compiler warnings were reported.
+
+Preconditions 1–3 now permit integrated preview validation, and simulator CI is green. This is not
+physical Siri acceptance: the `SiriEvaluations` UI suite, Siri skill discovery, write/conflict flows,
+and owner device acceptance remain outstanding. Adoption and merging remain gated on that evidence
+and owner approval.
 
 ## 3. What already exists
 
@@ -77,20 +87,20 @@ validation, adoption and merging remain gated on 1–3.
   `scripts/check-shortcut-phrases.sh`.
 - The 9a implementation exposes five read-only result intents as tools, includes
   `Skills.skillsbundle` as an app-target folder resource, and checks the packaged folder tree from
-  CI. The source validator passes; app packaging and compilation have not been run because this
-  workspace has no Xcode.
+  CI. The source validator, Xcode 27.3 app packaging, and simulator compilation now pass.
 - The first-cut 9b source includes start, set logging/correction/removal, form rating and completion.
   Completion confirms the proposed values, uses the app's completion route and timestamp, and reports
-  server acknowledgement separately from durable offline queueing. Compilation, unit tests and device
-  acceptance have not been run in this workspace.
+  server acknowledgement separately from durable offline queueing. Compilation and unit tests pass
+  in 27.3 simulator CI; physical Siri/write acceptance remains outstanding.
 - The 2026-12-04 source pass adds readiness registry validation, scheduled-deload decisions from an
   existing server confirmation, plan settings, and confirmed workout substitutions/additions. It is
-  still uncompiled and untested; Siri write and conflict acceptance remain outstanding.
+  compiled and covered by the passing simulator CI run; Siri write and conflict acceptance remain
+  outstanding on device.
 - A branch-only 9a pass adds an exercise `CardSnippet`, a named Spotlight entity index, and
   `IndexedEntityQuery` reindexing from the current exercise catalogue. Digest-card source now uses
   five separate tool intents returning a `TrainingDigestCard`; the existing Shortcut intent types,
-  String outputs and phrase registrations remain unchanged. These 27.3 symbols have not been
-  compiled.
+  String outputs and phrase registrations remain unchanged. These 27.3 symbols compile in the
+  simulator build; runtime selection and presentation remain unverified.
 - `AverageSessionDuration12WeeksIntent` remains a fixed-window Shortcut companion, not a sixth tool;
   the parameterized duration intent is the tool for that capability.
 - URL tap-through remains open. Apple documents `CardSnippet` as an `AppEntity` snippet, not as a
@@ -98,9 +108,9 @@ validation, adoption and merging remain gated on 1–3.
   avoids changing the existing Shortcut result shape.
   `URLRepresentableEntity` requires a universal-link domain, which this app has not configured; the
   owner deferred URL tap-through on 2026-12-04 until a verified domain is available.
-  A physical-device `SiriEvaluations` UI-test suite now covers tool selection, exercise resolution
-  and paraphrases. It has not been compiled or run here; empty-window seeding and runtime Siri-value
-  comparison remain acceptance work.
+  The `SiriEvaluations` UI-test suite covers tool selection, exercise resolution and paraphrases. Its
+  target compiled in simulator CI, but the suite was not run; empty-window seeding, runtime
+  Siri-value comparison and physical-device acceptance remain open.
 
 ## 4. Project and CI changes
 
@@ -109,6 +119,9 @@ validation, adoption and merging remain gated on 1–3.
   `scripts/ci.sh` assert the new minimum. Leave `WATCHOS_DEPLOYMENT_TARGET` and the package's
   watchOS platform at 27.0 because the watch keeps its existing stable intents. No per-declaration
   availability guards or older-iOS fallback path.
+- **Verified (2026-12-04):** Xcode 27.3 reports build 27C5035i; effective deployment targets are
+  iOS 27.3 and watchOS 27.0. The complete `scripts/ci.sh` simulator gate passes (707 tests, 4
+  skipped, 0 failures).
 - The Xcode 27 project format remains unchanged.
 - Any Siri capability/Info.plist key required by the 27.3 SDK is added only after the SDK check —
   do not guess an entitlement.
@@ -136,10 +149,10 @@ validation, adoption and merging remain gated on 1–3.
 
 - One `Skills.skillsbundle` in the app target; `Skills/<name>/SKILL.md` files: YAML frontmatter with
   only `name` and `description`, Markdown body ≤10,000 characters, no scripts or reference files.
-  The source bundle is a separate folder reference in `project.xcproj`; this avoids flattening the
-  three `SKILL.md` files into the app root. CI checks the project reference and, after a build,
-  verifies the packaged folder tree against the source. That packaging check is implemented but has
-  not run in this sandbox.
+  The source bundle is a separate folder reference in `project.xcproj`; a declared-input/output
+  build phase copies its `Skills/` tree intact into the app root instead of flattening the three
+  same-named files. CI checks the source reference and, after a build, verifies the packaged tree
+  against the source.
 - Three narrow skills: **training overview**, **exercise progression**, **weekly review**. Each says
   when to use which intent and that spoken values come from the app.
 - `scripts/check-siri-skills.sh` validates the exact bundle contents, frontmatter, approved
@@ -155,7 +168,7 @@ validation, adoption and merging remain gated on 1–3.
     refuses, and no skill text changes a spoken number.
 
 **Owner-approved wording (2026-12-01; checked in at `Skills.skillsbundle/` as branch-only prework;
-Xcode packaging and 27.3 runtime behavior remain unverified).**
+Xcode packaging is verified by simulator CI; 27.3 runtime Siri behavior remains unverified).**
 
 `Skills/training-overview/SKILL.md`:
 

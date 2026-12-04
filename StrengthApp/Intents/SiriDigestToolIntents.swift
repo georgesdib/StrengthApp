@@ -2,7 +2,7 @@ import AppIntents
 import StrengthIntents
 import SwiftUI
 
-@AppEntity(.codable)
+@AppEntity(.generable)
 struct TrainingDigestCard: TransientAppEntity, SnippetRepresentableEntity, Sendable {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Training result")
 

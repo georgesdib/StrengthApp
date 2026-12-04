@@ -17,10 +17,13 @@ The iPhone app and its extensions require iOS 27.3 and Xcode 27.3 for the Siri i
 watch app remains on watchOS 27.0. Use an iOS 27.3 or newer simulator for app tests; do not lower
 the iPhone deployment target to support older SDKs.
 
-xcode-select points at CommandLineTools on this machine, so prefix build/test commands:
+Use Xcode 27.3 explicitly for build/test commands:
 
-    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-    export PATH="/Applications/Xcode.app/Contents/Developer/usr/bin:$PATH"
+    export DEVELOPER_DIR="/path/to/Xcode-27.3.app/Contents/Developer"
+    export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
+
+Set `DEVELOPER_DIR` to the installed Xcode 27.3 app on this machine; do not assume
+`/Applications/Xcode.app` or the `xcode-select` result points to 27.3.
 
 xcodebuild test needs pseudo-terminal access. Under the sandbox it fails with
 IDEPseudoTerminalDomain code 7; request danger-full-access for that invocation, do not keep

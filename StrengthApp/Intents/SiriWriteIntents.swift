@@ -270,7 +270,10 @@ struct RecordReadinessIntent: AppIntent {
     }
 
     @MainActor
-    private func openReadinessForm(_ model: AppModel, message: String) -> IntentAnswer {
+    private func openReadinessForm(
+        _ model: AppModel,
+        message: String
+    ) -> IntentResultContainer<String, Never, Never, IntentDialog> {
         model.selectedTab = .today
         model.showReadinessSheet = true
         return IntentAnswer.text(message)

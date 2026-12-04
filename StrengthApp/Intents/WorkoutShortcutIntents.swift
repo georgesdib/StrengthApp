@@ -56,7 +56,7 @@ struct StartWorkoutShortcutIntent: AppIntent {
             model.requestOpenActiveWorkout()
             return IntentAnswer.text("That workout is already running. Opened it in StrengthApp.")
         }
-        if let active, issued.executionID == nil {
+        if active != nil, issued.executionID == nil {
             return IntentAnswer.text("I can't verify whether the ready plan is the running workout. Open StrengthApp to check before starting.")
         }
 

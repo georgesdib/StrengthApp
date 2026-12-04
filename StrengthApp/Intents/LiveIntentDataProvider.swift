@@ -135,7 +135,7 @@ final class LiveIntentDataProvider: IntentDataProviding {
                 fieldLabel: "e1RM",
                 exerciseName: detail.exercise.display,
                 targetDate: targetDate,
-                authoritative: ModelEstimate.Authoritative(
+                authoritative: SiriAuthoritativeValue(
                     value: authoritativeValue.kg,
                     unit: "kg"
                 ),
@@ -204,7 +204,7 @@ final class LiveIntentDataProvider: IntentDataProviding {
                 exerciseName: nil,
                 targetDate: requestedDate,
                 authoritative: authoritative.map {
-                    ModelEstimate.Authoritative(value: $0.score)
+                    SiriAuthoritativeValue(value: $0.score, unit: nil)
                 },
                 authoritativeDate: authoritative?.date,
                 factsJSON: try Self.jsonString(sourceFacts)
@@ -243,7 +243,7 @@ final class LiveIntentDataProvider: IntentDataProviding {
                 fieldLabel: "planned load",
                 exerciseName: exerciseName,
                 targetDate: today,
-                authoritative: ModelEstimate.Authoritative(value: loadKg, unit: "kg"),
+                authoritative: SiriAuthoritativeValue(value: loadKg, unit: "kg"),
                 authoritativeDate: today,
                 factsJSON: try Self.jsonString(sourceFacts)
             )

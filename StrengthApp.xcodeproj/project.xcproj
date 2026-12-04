@@ -18,7 +18,7 @@
   ],
   "files": [
     { "kind": "folder", "path": "StrengthApp", "target-membership": [ "StrengthApp" ] },
-    { "kind": "folder", "path": "Skills.skillsbundle", "target-membership": [ "StrengthApp" ] },
+    { "kind": "folder", "path": "Skills.skillsbundle" },
     {
       "kind": "group",
       "name": "Products",
@@ -61,6 +61,22 @@
         "compile-sources",
         "frameworks",
         "resources",
+        {
+          "kind": "script",
+          "name": "Copy Siri Skills",
+          "shell": "/bin/sh",
+          "script": "set -eu\nsource=\"${SRCROOT}/Skills.skillsbundle/Skills\"\ndestination=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Skills\"\nfor skill in exercise-progression training-overview weekly-review; do\n  /bin/mkdir -p \"$destination/$skill\"\n  /bin/cp \"$source/$skill/SKILL.md\" \"$destination/$skill/SKILL.md\"\ndone",
+          "input-paths": [
+            "$(SRCROOT)/Skills.skillsbundle/Skills/exercise-progression/SKILL.md",
+            "$(SRCROOT)/Skills.skillsbundle/Skills/training-overview/SKILL.md",
+            "$(SRCROOT)/Skills.skillsbundle/Skills/weekly-review/SKILL.md",
+          ],
+          "output-paths": [
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Skills/exercise-progression/SKILL.md",
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Skills/training-overview/SKILL.md",
+            "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Skills/weekly-review/SKILL.md",
+          ],
+        },
         {
           "kind": "copy",
           "name": "Embed Watch Content",
@@ -361,7 +377,7 @@
     "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
     "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
     "TVOS_DEPLOYMENT_TARGET": "27.2",
-    "WATCHOS_DEPLOYMENT_TARGET": "27.2",
+    "WATCHOS_DEPLOYMENT_TARGET": "27.0",
     "XROS_DEPLOYMENT_TARGET": "27.2",
   },
   "last-upgrade": "27.2",

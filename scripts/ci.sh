@@ -10,7 +10,7 @@
 #   RESULT_BUNDLE      optional .xcresult path; must not already exist
 set -euo pipefail
 
-# xcode-select points at CommandLineTools on this Mac; DEVELOPER_DIR alone fixes xcodebuild.
+# Pin the client build to Xcode 27.3; DEVELOPER_DIR overrides xcode-select.
 if [[ -z "${DEVELOPER_DIR:-}" ]]; then
   export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
 fi

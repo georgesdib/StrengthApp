@@ -18,6 +18,18 @@ public enum IntentServiceError: LocalizedError, Equatable {
     }
 }
 
+#if os(iOS)
+/// An authoritative server value included with an explicit Siri estimate request.
+public struct SiriAuthoritativeValue: Equatable, Sendable {
+    public let value: Double
+    public let unit: String?
+
+    public init(value: Double, unit: String?) {
+        self.value = value
+        self.unit = unit
+    }
+}
+
 /// Server-returned input for one explicit Siri estimate request. This is a carrier for facts,
 /// not a place to calculate or persist a training value.
 public struct SiriEstimateFacts: Equatable, Sendable {
@@ -25,7 +37,7 @@ public struct SiriEstimateFacts: Equatable, Sendable {
     public let fieldLabel: String
     public let exerciseName: String?
     public let targetDate: String?
-    public let authoritative: ModelEstimate.Authoritative?
+    public let authoritative: SiriAuthoritativeValue?
     public let authoritativeDate: String?
     public let factsJSON: String
 
@@ -34,7 +46,7 @@ public struct SiriEstimateFacts: Equatable, Sendable {
         fieldLabel: String,
         exerciseName: String?,
         targetDate: String?,
-        authoritative: ModelEstimate.Authoritative?,
+        authoritative: SiriAuthoritativeValue?,
         authoritativeDate: String?,
         factsJSON: String
     ) {
@@ -47,6 +59,7 @@ public struct SiriEstimateFacts: Equatable, Sendable {
         self.factsJSON = factsJSON
     }
 }
+#endif
 
 /// The read-only facts an intent needs. The app implements this over its paired REST session;
 /// tests and previews use a stub. Nothing here computes a training value.
@@ -59,12 +72,14 @@ public protocol IntentDataProviding: AnyObject {
     func progression(exerciseID: String) async throws -> IntelligenceEnvelope
     func exerciseCatalogue() async throws -> [ExerciseEntity]
     func lastWorkout() async throws -> LastWorkoutSummary?
+    #if os(iOS)
     func siriEstimateFacts(
         field: String,
         exerciseID: String?,
         exerciseName: String?,
         targetDate: String?
     ) async throws -> SiriEstimateFacts?
+    #endif
 }
 
 /// Process-wide registration point. The app registers its provider at launch; an intent that runs

@@ -197,7 +197,10 @@ enum SiriEstimateModelSupport {
             basis: normalized.basis,
             model: model,
             generatedAt: normalized.generatedAt,
-            authoritative: authoritative
+            authoritative: ModelEstimate.Authoritative(
+                value: authoritative.value,
+                unit: authoritative.unit
+            )
         )
     }
 
@@ -223,7 +226,7 @@ enum SiriEstimateModelFactory {
     static func configuredGenerator(
         for facts: SiriEstimateFacts,
         defaults: UserDefaults = .standard,
-        keyStore: any DeepSeekKeyStoring = KeychainDeepSeekKeyStore()
+        keyStore: (any DeepSeekKeyStoring)? = nil
     ) throws -> (any SiriEstimateModelGenerating)? {
         guard ModelEstimate.enabled(in: defaults) else { return nil }
         let choice = defaults.string(forKey: "intelligence.chat.model") ?? "onDevice"
@@ -238,7 +241,8 @@ enum SiriEstimateModelFactory {
            !defaults.bool(forKey: "intelligence.chat.health") {
             return nil
         }
-        guard let key = try keyStore.load(), !key.isEmpty else { return nil }
+        let resolvedKeyStore = keyStore ?? KeychainDeepSeekKeyStore()
+        guard let key = try resolvedKeyStore.load(), !key.isEmpty else { return nil }
         return DeepSeekSiriEstimateGenerator(
             api: DeepSeekClient(apiKey: key, timeout: 15)
         )

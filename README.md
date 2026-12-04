@@ -227,12 +227,9 @@ visibility, and ensuring a failed read is never overwritten.
 
 ### Building and testing from the command line
 
-Prerequisites: Xcode 27.x, an iOS 27.x simulator runtime, a watchOS 27.x simulator runtime, and
-the Xcode developer directory selected. If `xcode-select -p` prints
-`/Library/Developer/CommandLineTools`, every `xcodebuild`
-call fails with "requires Xcode"; either select it once
-(`sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`) or prefix each command with
-`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+Prerequisites: Xcode 27.3, an iOS 27.3 or newer simulator runtime, and a watchOS 27.0 simulator
+runtime. For command-line builds, set `DEVELOPER_DIR` to the `Contents/Developer` directory inside
+the installed Xcode 27.3 app; do not assume `/Applications/Xcode.app` or `xcode-select` points to it.
 
 The repository tracks `project.xcproj` rather than a `project.pbxproj`; Xcode 27 opens it and
 `xcodebuild` reads it directly, so there is nothing to generate first.

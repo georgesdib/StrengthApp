@@ -36,14 +36,15 @@ if not project_file.is_file():
 else:
     project_text = project_file.read_text(encoding="utf-8")
     folder_reference = re.compile(
-        r'\{\s*"kind"\s*:\s*"folder"\s*,\s*"path"\s*:\s*"Skills\.skillsbundle"\s*,\s*'
-        r'"target-membership"\s*:\s*\[\s*"StrengthApp"\s*\]\s*\}',
+        r'\{\s*"kind"\s*:\s*"folder"\s*,\s*"path"\s*:\s*"Skills\.skillsbundle"\s*,?\s*\}',
         re.DOTALL,
     )
     if len(folder_reference.findall(project_text)) != 1:
         problems.append(
-            "Xcode project must include exactly one Skills.skillsbundle folder resource in the StrengthApp target"
+            "Xcode project must include exactly one Skills.skillsbundle source folder"
         )
+    if '"name": "Copy Siri Skills"' not in project_text:
+        problems.append("Xcode project must include the Copy Siri Skills build phase")
 
 bundle_contents = [p for p in bundle.iterdir() if p.name != ".DS_Store"]
 if {p.name for p in bundle_contents} != {"Skills"}:
@@ -117,11 +118,11 @@ for skill_name, (description,) in expected.items():
         problems.append(f"{skill_name}: Markdown body exceeds 10,000 characters ({len(body)})")
 
 if built_app is not None:
-    packaged_bundle = built_app / bundle.name
+    packaged_skills = built_app / "Skills"
     if not built_app.is_dir():
         problems.append(f"built app bundle not found: {built_app}")
-    elif not packaged_bundle.is_dir():
-        problems.append(f"built app is missing {bundle.name} as a folder resource")
+    elif not packaged_skills.is_dir():
+        problems.append("built app is missing Skills/ as a folder resource")
     else:
         def snapshot(root: Path):
             entries = {}
@@ -137,8 +138,8 @@ if built_app is not None:
                     entries[relative] = ("other", None)
             return entries
 
-        if snapshot(bundle) != snapshot(packaged_bundle):
-            problems.append("packaged Skills.skillsbundle tree or file contents differ from the source")
+        if snapshot(bundle / "Skills") != snapshot(packaged_skills):
+            problems.append("packaged Skills/ tree or file contents differ from the source")
 
 if problems:
     for problem in problems:
@@ -147,6 +148,6 @@ if problems:
 
 message = "Siri Skills bundle: ok (3 skills, approved frontmatter and body limits)"
 if built_app is not None:
-    message += "; packaged folder tree matches source"
+    message += "; packaged Skills/ tree matches source"
 print(message)
 PY

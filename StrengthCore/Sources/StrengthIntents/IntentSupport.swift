@@ -77,6 +77,7 @@ public enum ReadOnlyIntentQuery {
         }
     }
 
+    #if os(iOS)
     public static func siriEstimateFacts(
         field: String,
         exerciseID: String?,
@@ -93,4 +94,5 @@ public enum ReadOnlyIntentQuery {
             )
         }
     }
+    #endif
 }

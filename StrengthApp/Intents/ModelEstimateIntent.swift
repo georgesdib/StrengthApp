@@ -127,9 +127,7 @@ struct SiriEstimatePresentation {
 struct ModelEstimateIntent: AppIntent {
     static var title: LocalizedStringResource = "Model Estimate"
     static var description = IntentDescription(
-        "Give a fresh, labelled estimate for e1RM, readiness score, or today's planned load. "
-            + "The server value is shown first; estimates are never used for your plan. "
-            + "Other estimates open StrengthApp."
+        "Give a fresh, labelled estimate for e1RM, readiness score, or today's planned load. The server value is shown first; estimates are never used for your plan. Other estimates open StrengthApp."
     )
     static var openAppWhenRun = true
 

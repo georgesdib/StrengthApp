@@ -28,15 +28,17 @@ if not bundle.is_dir():
     print(f"error: Skills bundle directory not found: {bundle}", file=sys.stderr)
     sys.exit(1)
 
-if {p.name for p in bundle.iterdir()} != {"Skills"}:
+bundle_contents = [p for p in bundle.iterdir() if p.name != ".DS_Store"]
+if {p.name for p in bundle_contents} != {"Skills"}:
     problems.append("bundle root must contain only the Skills directory")
 
 skills_root = bundle / "Skills"
 if not skills_root.is_dir():
     problems.append("missing Skills directory")
 else:
-    actual_dirs = {p.name for p in skills_root.iterdir() if p.is_dir()}
-    actual_files = {p.name for p in skills_root.iterdir() if p.is_file()}
+    skill_entries = [p for p in skills_root.iterdir() if p.name != ".DS_Store"]
+    actual_dirs = {p.name for p in skill_entries if p.is_dir()}
+    actual_files = {p.name for p in skill_entries if p.is_file()}
     if actual_dirs != set(expected):
         problems.append(
             f"expected skill directories {sorted(expected)}, found {sorted(actual_dirs)}"
@@ -51,7 +53,7 @@ for skill_name, (description,) in expected.items():
         problems.append(f"missing {skill_name}/SKILL.md")
         continue
 
-    contents = list(skill_dir.rglob("*"))
+    contents = [p for p in skill_dir.rglob("*") if p.name != ".DS_Store"]
     unexpected = [p.relative_to(skill_dir).as_posix() for p in contents if p.is_dir() or p.name != "SKILL.md"]
     if unexpected:
         problems.append(f"{skill_name}: unexpected scripts or reference files/directories: {unexpected}")

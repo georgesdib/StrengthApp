@@ -24,6 +24,11 @@ final class IntentReturnValueTests: XCTestCase {
         requireStringOutput(RemoveSetIntent())
         requireStringOutput(RecordFormIntent())
         requireStringOutput(FinishWorkoutIntent())
+        requireStringOutput(RecordReadinessIntent())
+        requireStringOutput(ScheduledDeloadIntent())
+        requireStringOutput(PlanSettingsIntent())
+        requireStringOutput(SubstituteWorkoutExerciseIntent())
+        requireStringOutput(AddWorkoutExerciseIntent())
     }
 
     func testSiriToolIntentTypesAreRegistered() throws {
@@ -42,6 +47,97 @@ final class IntentReturnValueTests: XCTestCase {
         requireToolIntent(RemoveSetIntent())
         requireToolIntent(RecordFormIntent())
         requireToolIntent(FinishWorkoutIntent())
+        requireToolIntent(RecordReadinessIntent())
+        requireToolIntent(ScheduledDeloadIntent())
+        requireToolIntent(PlanSettingsIntent())
+        requireToolIntent(SubstituteWorkoutExerciseIntent())
+        requireToolIntent(AddWorkoutExerciseIntent())
+    }
+
+    func testPlanSettingsIntentPreservesUnmentionedValues() throws {
+        let current = PlanSettings(
+            sessionType: "hinge",
+            minimumSession: false,
+            topSetIntent: .preferred,
+            techniqueThrottle: true
+        )
+
+        let updated = try SiriPlanSettingsIntentSupport.updating(
+            current,
+            sessionType: nil,
+            minimumSession: true,
+            minimumTargetMinutes: 45,
+            topSetStructure: nil,
+            techniqueThrottle: nil
+        )
+
+        XCTAssertEqual(updated.sessionType, "hinge")
+        XCTAssertTrue(updated.minimumSession)
+        XCTAssertEqual(updated.minimumTargetMinutes, 45)
+        XCTAssertEqual(updated.topSetIntent, .preferred)
+        XCTAssertTrue(updated.techniqueThrottle)
+    }
+
+    func testPlanSettingsIntentRejectsUnconfiguredMinimumTargets() {
+        XCTAssertThrowsError(
+            try SiriPlanSettingsIntentSupport.updating(
+                PlanSettings(),
+                sessionType: nil,
+                minimumSession: true,
+                minimumTargetMinutes: 40,
+                topSetStructure: nil,
+                techniqueThrottle: nil
+            )
+        ) { error in
+            XCTAssertEqual(error as? SiriPlanSettingsIntentError, .invalidMinimumTarget)
+        }
+    }
+
+    func testPlanSettingsIntentRequiresATargetWhenEnablingMinimumSession() {
+        XCTAssertThrowsError(
+            try SiriPlanSettingsIntentSupport.updating(
+                PlanSettings(),
+                sessionType: nil,
+                minimumSession: true,
+                minimumTargetMinutes: nil,
+                topSetStructure: nil,
+                techniqueThrottle: nil
+            )
+        ) { error in
+            XCTAssertEqual(error as? SiriPlanSettingsIntentError, .minimumTargetRequired)
+        }
+    }
+
+    func testPlanSettingsIntentUsesTheExistingSessionAndTopSetValues() throws {
+        let updated = try SiriPlanSettingsIntentSupport.updating(
+            PlanSettings(),
+            sessionType: .benchAndHinge,
+            minimumSession: nil,
+            minimumTargetMinutes: nil,
+            topSetStructure: .straightSets,
+            techniqueThrottle: false
+        )
+
+        XCTAssertEqual(updated.sessionType, "bench_hinge")
+        XCTAssertEqual(updated.topSetIntent, .off)
+        XCTAssertFalse(updated.techniqueThrottle)
+        XCTAssertEqual(SiriDeloadChoice.deferDecision.rawValue, "defer")
+    }
+
+    func testExecutionIntentKeepsRepeatedPlannedRowsAmbiguous() {
+        let rows = [
+            executionRow(kind: .planned, planItemIndex: 0, exerciseId: "bench_press"),
+            executionRow(kind: .planned, planItemIndex: 1, exerciseId: "bench_press"),
+            executionRow(kind: .added, planItemIndex: nil, exerciseId: "bench_press"),
+        ]
+
+        let matches = WorkoutWriteIntentSupport.plannedRows(
+            forExerciseID: "bench_press",
+            in: rows
+        )
+
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertEqual(matches.compactMap(\.planItemIndex), [0, 1])
     }
 
     func testSharedAnswerUsesTheTextAsItsOutput() {
@@ -100,6 +196,28 @@ final class IntentReturnValueTests: XCTestCase {
     }
 
     private func requireStringOutput<I: AppIntent>(_: I) where I.PerformResult: ReturnsValue<String> {}
+
+    private func executionRow(
+        kind: ExecutionRow.Kind,
+        planItemIndex: Int?,
+        exerciseId: String
+    ) -> ExecutionRow {
+        ExecutionRow(
+            id: "\(kind.rawValue)-\(planItemIndex ?? -1)",
+            kind: kind,
+            planItemIndex: planItemIndex,
+            afterItemIndex: nil,
+            exerciseId: exerciseId,
+            plannedExerciseId: nil,
+            sets: nil,
+            loadKg: nil,
+            repsLow: nil,
+            repsHigh: nil,
+            rirTarget: nil,
+            groups: [],
+            change: nil
+        )
+    }
 
     private func decodeWorkout(_ json: String) throws -> WorkoutDetail {
         let decoder = JSONDecoder()

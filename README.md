@@ -48,7 +48,7 @@ notifications, offline behaviour, History execution timeline, HealthKit and trou
 
 ## Requirements
 
-- Xcode 27.2 and an iOS 27.0 or newer simulator or device.
+- Xcode 27.3 and an iOS 27.3 or newer simulator or device.
 - The server repository running `strength-coach web` on the same trusted home network.
 - For a device build: the owner's personal team (7-day signing) and the owner's iPhone.
 - No Wi-Fi/location permission is required. Home/Away routing uses a short reachability probe
@@ -386,7 +386,7 @@ workarounds for shells whose sandbox denies what the toolchain expects.
 
 [`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml) runs on every push to `main`,
 on pull requests targeting `main`, and on manual dispatch. A GitHub-hosted `xcode-27` runner
-selects Xcode 27.2, then builds the app and runs the `StrengthAppTests` unit-test target on a
+selects Xcode 27.3, then builds the app and runs the `StrengthAppTests` unit-test target on a
 simulator. UI tests are excluded: they need a live server, a one-use pairing code and seeded data,
 none of which belong in CI.
 
@@ -401,10 +401,8 @@ filled in. Override the destination, test filter or derived-data path with
 `DESTINATION=… ONLY_TESTING=… DERIVED_DATA=…`.
 
 The workflow runs on pull requests as well as post-merge pushes, so the check is available to
-PRs. The app targets iOS 27.0 (`IPHONEOS_DEPLOYMENT_TARGET`), matching the oldest simulator
-runtime on the hosted image — a higher floor with no matching runtime makes the test step
-impossible to run there. The local Mac currently has only the iOS 27.2 simulator runtime, so the
-local gates build with a 27.0 minimum and execute on 27.2.
+PRs. The app targets iOS 27.3 (`IPHONEOS_DEPLOYMENT_TARGET`) for the Siri integration. CI requires
+Xcode 27.3 and an iOS 27.3 simulator runtime. The watch app remains on watchOS 27.0.
 
 ## Real-device acceptance
 

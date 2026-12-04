@@ -1504,6 +1504,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func readPlanStateForIntent() async throws -> PlansStateResponse? {
+        guard let session else { return nil }
+        return try await client.planState(session: session)
+    }
+
     private func runRefreshLoop() async {
         var last = RefreshOutcome.failure("Refresh did not complete.")
         while refreshPending {

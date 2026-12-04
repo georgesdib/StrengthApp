@@ -34,10 +34,9 @@ on acceptance of portfolio `ADR-INT-024`. The canonical cross-repository scope a
   plan and ADR. Preview source remains branch-only until the adoption gate and owner acceptance. The
   branch was merged to `development` on 2026-11-30 with INT-14 only, because INT-14 has no 27.3 dependency.
 - No preview code is written on `development`.
-- SDK-independent preparation is not adoption evidence. It may merge to `development` once its own
-  CI is green (owner decision 2026-12-02), but it must preserve the 27.0 deployment targets and CI's
-  existing Xcode/SDK/destination configuration. Source-level static validation may be wired into
-  `scripts/ci.sh` without changing that configuration.
+- SDK-independent preparation is not adoption evidence. The owner authorized raising the iOS
+  deployment target and CI SDK to 27.3 on `siri-intelligence` on 2026-12-04; this does not accept
+  `ADR-INT-024`, establish device acceptance, or authorize merging preview code to `development`.
 - Cross-repository links point at `development`, where these documents now live.
 
 **Preconditions for integrated preview validation and adoption.**
@@ -56,15 +55,15 @@ on acceptance of portfolio `ADR-INT-024`. The canonical cross-repository scope a
    bundle validator passed, and the run includes the write-contract tests added for the 9b routes
    (`d0d139e`, `2cda693`, `838b077`, `2465137`). Documentation-only commits followed the build.
 
-Until 1–3 hold, source changes on `siri-intelligence` are not build or adoption evidence. Do not change
-deployment targets, CI SDK selection, entitlements or preview runtime behavior, and do not claim
-device acceptance. Integrated preview validation, device acceptance, adoption and merging remain
-gated on 1–3.
+Until 1–3 hold, source changes on `siri-intelligence` are not build or adoption evidence. The
+owner-approved target/CI uplift is branch-only. Do not claim device acceptance. Integrated preview
+validation, adoption and merging remain gated on 1–3.
 
 ## 3. What already exists
 
 - `StrengthCore/Sources/StrengthIntents`: provider protocol and registry, `ExerciseEntity` with
-  `IndexedEntity`, digests and formatters. SwiftUI-free so the watch can link it.
+  `IndexedEntity`, digests and formatters. The iOS-only exercise snippet is conditionally compiled;
+  watchOS remains on its stable intent surface.
 - App-target intents: `TrainingOverviewIntent`, `LastWorkoutIntent`,
   `AverageSessionDurationIntent`, `ExerciseProgressionIntent`, `WeeklyReviewIntent`,
   `StartWorkoutShortcutIntent`, `FinishWorkoutShortcutIntent`, `LogSetIntent`, `CorrectSetIntent`,
@@ -84,21 +83,32 @@ gated on 1–3.
   Completion confirms the proposed values, uses the app's completion route and timestamp, and reports
   server acknowledgement separately from durable offline queueing. Compilation, unit tests and device
   acceptance have not been run in this workspace.
+- The 2026-12-04 source pass adds readiness registry validation, scheduled-deload decisions from an
+  existing server confirmation, plan settings, and confirmed workout substitutions/additions. It is
+  still uncompiled and untested; Siri write and conflict acceptance remain outstanding.
+- A branch-only 9a pass adds an exercise `CardSnippet`, a named Spotlight entity index, and
+  `IndexedEntityQuery` reindexing from the current exercise catalogue. These 27.3 symbols have not
+  been compiled. The existing read-only intents still return their original String and
+  `ShowsSnippetView` results; mapping those digest snippets to entity results without changing
+  Shortcut outputs remains unresolved.
 - `AverageSessionDuration12WeeksIntent` remains a fixed-window Shortcut companion, not a sixth tool;
   the parameterized duration intent is the tool for that capability.
-- `CardSnippet`, URL tap-through and `SiriEvaluations` remain open. Apple documents `CardSnippet` as
-  an `AppEntity` snippet, not as a generic wrapper for the current `ShowsSnippetView` intent result.
-  `URLRepresentableEntity` requires a universal-link domain, which this app has not configured.
-  Siri Evaluations require a 27.3 physical-device UI test with a disposable seeded server.
+- Digest-result `CardSnippet` integration, URL tap-through and `SiriEvaluations` remain open. Apple
+  documents `CardSnippet` as an `AppEntity` snippet, not as a generic wrapper for the current
+  `ShowsSnippetView` intent result.
+  `URLRepresentableEntity` requires a universal-link domain, which this app has not configured; the
+  owner deferred URL tap-through on 2026-12-04 until a verified domain is available.
+  Siri Evaluations require the 27.3 evaluation API and physical-device UI test with a disposable
+  seeded server; neither is available in this workspace.
 
 ## 4. Project and CI changes
 
-- `StrengthApp.xcodeproj/project.xcproj`: `IPHONEOS_DEPLOYMENT_TARGET` 27.0 → 27.3. Leave
-  `WATCHOS_DEPLOYMENT_TARGET` at 27.0: watchOS 27.3 does not receive the Siri SDK, so the watch app
-  keeps its existing stable intents. Do not add per-declaration availability guards.
-- `.github/workflows/ios-ci.yml`: move `DEVELOPER_DIR` to the Xcode 27.3 application once the
-  runner image provides it; keep the Xcode 27 project format.
-- `scripts/ci.sh`: no destination change expected; confirm after the SDK change.
+- **Applied on `siri-intelligence` per owner instruction (2026-12-04):** set the iPhone app,
+  extensions, tests and Swift package platform to iOS 27.3; set CI to Xcode 27.3 and make
+  `scripts/ci.sh` assert the new minimum. Leave `WATCHOS_DEPLOYMENT_TARGET` and the package's
+  watchOS platform at 27.0 because the watch keeps its existing stable intents. No per-declaration
+  availability guards or older-iOS fallback path.
+- The Xcode 27 project format remains unchanged.
 - Any Siri capability/Info.plist key required by the 27.3 SDK is added only after the SDK check —
   do not guess an entitlement.
 - Rollback is the reverse commit plus a reinstall; no server deploy and no data migration.
@@ -201,33 +211,38 @@ For a question about overall current training, use the training overview skill. 
 
 ### 5.3 Snippet cards
 
-- **API compatibility issue found:** Apple defines `CardSnippet` on an `AppEntity` conforming to
-  `SnippetRepresentableEntity`; it is not a generic wrapper for the `ShowsSnippetView` returned by
-  the current intents. Those intents return `String` values plus digest-backed SwiftUI views. Do not
-  replace their Shortcut result shape just to force a card. Resolve an entity-result design that
-  preserves existing Shortcuts before implementing this item.
+- `ExerciseEntity` now provides a `CardSnippet` for the entity-resolution surface. The five
+  read-only intents still return `String` values plus their digest-backed `ShowsSnippetView`s.
+- **Remaining API design:** Apple defines `CardSnippet` on an `AppEntity` conforming to
+  `SnippetRepresentableEntity`; it is not a generic wrapper for the current `ShowsSnippetView` intent
+  result. Do not replace the existing Shortcut result shape just to force a card. Resolve an
+  entity-result design that preserves existing Shortcuts before migrating the digest snippets.
 - Snippets stay on the phone; the watch has no Siri surface (§8).
 
 ### 5.4 Spotlight
 
 - Apple requires universal links for `URLRepresentableEntity`; custom URL schemes are not supported.
   The app currently has no Associated Domains entitlement, universal-link handler or verified
-  domain/AASA file. Select and configure an owned domain and its association file before implementing
-  this conformance; do not invent a host or use a custom scheme.
-- Keep the catalogue donation and `IndexedEntityQuery`; re-test the deferred INT-7 Spotlight case
-  (Settings → Siri & Search → StrengthApp → Show Content in Search) and record the result in
+  domain/AASA file. The owner deferred URL tap-through on 2026-12-04 until a verified domain is
+  available. Do not invent a host or use a custom scheme.
+- Exercise catalogue donation now uses a named Spotlight index and the query supports Spotlight
+  reindex requests. `IndexedEntity` remains limited to exercise name and id; workout history and
+  training values are not indexed.
+- Re-test the deferred INT-7 Spotlight case (Settings → Siri & Search → StrengthApp → Show Content
+  in Search) and verify semantic search with the app closed; record the result in
   `DEVICE-ACCEPTANCE.md`.
-- Verify the semantic index surfaces the exercised entities without the app being open.
 
 ### 5.5 SiriEvaluations
 
-- Add a `SiriEvaluations` suite beside the intent unit tests. Minimum cases: last workout, overview,
+- Add a `SiriEvaluations` suite beside the intent unit tests using the documented 27.3 evaluation
+  API. Minimum cases: last workout, overview,
   weekly review, exercise progression, average duration, an empty-window answer, an unknown exercise,
   and one free-form paraphrase per intent. The full matrix — cases, fixtures and pass criteria — is
   [SIRI-EVALUATIONS.md](SIRI-EVALUATIONS.md).
 - The suite is a Swift Testing UI-test evaluation and runs on a physical device, not Simulator. Use
   the disposable seeded server and runtime-captured route values in the matrix; do not hardcode or
-  invent training values. Device/test-server wiring and the evaluation source remain to be added.
+  invent training values. The evaluation API and device/test-server wiring are not implemented in
+  this branch-only pass.
 
 ## 6. 9b — write intents
 

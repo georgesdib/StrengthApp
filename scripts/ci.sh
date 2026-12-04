@@ -89,7 +89,7 @@ assert_deployment_target() {
     exit 1
   fi
 }
-assert_deployment_target StrengthApp IPHONEOS_DEPLOYMENT_TARGET 27.0
+assert_deployment_target StrengthApp IPHONEOS_DEPLOYMENT_TARGET 27.3
 assert_deployment_target StrengthWatch WATCHOS_DEPLOYMENT_TARGET 27.0
 
 args=(test -only-testing:"$ONLY_TESTING" -project StrengthApp.xcodeproj -scheme StrengthApp

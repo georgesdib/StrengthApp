@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "StrengthCore",
     platforms: [
-        .iOS("27.0"),
+        .iOS("27.3"),
         .watchOS("27.0"),
     ],
     products: [

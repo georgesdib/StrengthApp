@@ -1,4 +1,8 @@
 import AppIntents
+#if os(iOS)
+import CoreSpotlight
+import SwiftUI
+#endif
 import Foundation
 
 /// One exercise in the owner's library, identified by the server's exercise id.
@@ -21,10 +25,52 @@ public struct ExerciseEntity: AppEntity, Identifiable, Hashable {
     }
 }
 
+#if os(iOS)
+public enum ExerciseEntitySpotlightIndex {
+    public static let name = "com.georgesdibpersonalteam.StrengthApp.Exercises"
+
+    public static func index(_ entities: [ExerciseEntity]) async throws {
+        try await CSSearchableIndex(name: name).indexAppEntities(entities)
+    }
+}
+
 /// Exercises are the only entity indexed for Spotlight: they carry a name and an id, not training
 /// data. Completed sessions stay inside the app (plan §7.6, decision 14).
-#if os(iOS)
 extension ExerciseEntity: IndexedEntity {}
+
+extension ExerciseEntity: SnippetRepresentableEntity {
+    public static var snippet: some EntitySnippetContent<Self> {
+        CardSnippet(supportedFamilies: [.standard]) { entity, _ in
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Exercise")
+                    .font(.headline)
+                Text(entity.name)
+                    .font(.title3.weight(.semibold))
+            }
+            .padding(12)
+            .frame(maxWidth: 340, alignment: .leading)
+        }
+    }
+}
+
+extension ExerciseEntityQuery: IndexedEntityQuery {
+    public func reindexEntities(
+        for identifiers: [ExerciseEntity.ID],
+        indexDescription: CSSearchableIndexDescription
+    ) async throws {
+        let wanted = Set(identifiers)
+        let catalogue = try await IntentServices.provider().exerciseCatalogue()
+        let entities = catalogue.filter { wanted.contains($0.id) }
+        try await ExerciseEntitySpotlightIndex.index(entities)
+    }
+
+    public func reindexAllEntities(
+        indexDescription: CSSearchableIndexDescription
+    ) async throws {
+        let entities = try await IntentServices.provider().exerciseCatalogue()
+        try await ExerciseEntitySpotlightIndex.index(entities)
+    }
+}
 #endif
 
 /// Resolves exercises from the server catalogue through the registered provider.

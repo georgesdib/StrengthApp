@@ -25,7 +25,7 @@ The app is not a cloud service and does not replace the server's training rules.
 You need:
 
 - the server running strength-coach web and reachable from the phone;
-- an iOS 27.0 or newer iPhone;
+- an iOS 27.3 or newer iPhone;
 - a build signed for your phone (the personal-team build expires after seven days);
 - a one-use pairing code from the server.
 

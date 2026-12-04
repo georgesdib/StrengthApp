@@ -13,9 +13,9 @@ workspace-wide rules are in ../../AGENTS.md.
 
 ## 2. Toolchain
 
-The deployed minimum is iOS 27.0, and the watch app targets watchOS 27.0. Build with Xcode 27.2.
-The local machine has iOS 27.2 and watchOS 27.2 simulator runtimes; hosted CI has 27.0/27.1
-runtimes. Do not raise either deployment target without checking the hosted runtime.
+The iPhone app and its extensions require iOS 27.3 and Xcode 27.3 for the Siri integration. The
+watch app remains on watchOS 27.0. Use an iOS 27.3 or newer simulator for app tests; do not lower
+the iPhone deployment target to support older SDKs.
 
 xcode-select points at CommandLineTools on this machine, so prefix build/test commands:
 
@@ -168,7 +168,7 @@ the full suite to watch it. Live UI tests use docs/AGENT-LIVE-TESTS.md.
 ## 5. CI rules
 
 .github/workflows/ios-ci.yml runs on pushes to main, PRs targeting main, and manual dispatch.
-It selects Xcode 27.2 and calls scripts/ci.sh, which builds both schemes. Change the script, not the workflow. Keep the workflow trigger and documentation in sync.
+It selects Xcode 27.3 and calls scripts/ci.sh, which builds both schemes. Change the script, not the workflow. Keep the workflow trigger and documentation in sync.
 
 The script refuses a filled LiveConfig.swift. A filled config carries a server address and a one-use pairing code.
 

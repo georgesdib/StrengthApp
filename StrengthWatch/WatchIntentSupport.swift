@@ -58,4 +58,13 @@ final class WatchIntentDataProvider: IntentDataProviding {
             mainLifts: newest.mainLifts
         )
     }
+
+    func siriEstimateFacts(
+        field: String,
+        exerciseID: String?,
+        exerciseName: String?,
+        targetDate: String?
+    ) async throws -> SiriEstimateFacts? {
+        nil
+    }
 }

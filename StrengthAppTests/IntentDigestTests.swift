@@ -297,6 +297,7 @@ final class StubIntentProvider: IntentDataProviding {
     var weeklyReviewEnvelope: IntelligenceEnvelope?
     var progressionEnvelope: IntelligenceEnvelope?
     var lastWorkoutSummary: LastWorkoutSummary?
+    var siriEstimateFactsValue: SiriEstimateFacts?
 
     func overview(windowWeeks: Int) async throws -> IntelligenceEnvelope {
         guard let overviewEnvelope else { throw IntentServiceError.notPaired }
@@ -321,5 +322,14 @@ final class StubIntentProvider: IntentDataProviding {
 
     func lastWorkout() async throws -> LastWorkoutSummary? {
         lastWorkoutSummary
+    }
+
+    func siriEstimateFacts(
+        field: String,
+        exerciseID: String?,
+        exerciseName: String?,
+        targetDate: String?
+    ) async throws -> SiriEstimateFacts? {
+        siriEstimateFactsValue
     }
 }

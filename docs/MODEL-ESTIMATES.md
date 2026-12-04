@@ -111,8 +111,8 @@ best-effort. The settled v1 fields are `e1rm_kg` (exercise, optional date), `rea
 
 - Estimates are display-only. No estimate is written into a prescription, a set, a readiness
   record, a symptom, a selection or a deload.
-- The DeepSeek path keeps the existing chat consent and plan-data toggle. The estimate adds no new
-  data class; it is model output over the same facts.
+- The DeepSeek path keeps the existing chat consent and the plan/health data toggles for their
+  respective facts. The estimate adds no new data class; it is model output over the same facts.
 - The on-device path leaves nothing on the device beyond the existing chat/narrative behaviour.
 - No new table, migration or stored training artifact.
 
@@ -133,8 +133,11 @@ best-effort. The settled v1 fields are `e1rm_kg` (exercise, optional date), `rea
 - Applying, accepting or auto-adjusting an estimate.
 - Estimate-driven prescriptions, readiness or deloads.
 - A separate model or provider for estimates.
-- The Siri estimate intent's implementation and its spoken-label guarantee (INT-9c, `ADR-INT-026`);
-  this plan provides the shared shape it uses.
+- A guaranteed spoken-label from Siri: Apple's model composes speech; the intent's dialog and
+  result card enforce the authoritative-first label. The 9c source implementation is in
+  `StrengthApp/Intents/ModelEstimateIntent.swift` and
+  `StrengthApp/Intelligence/SiriEstimateGenerator.swift`; Xcode/device acceptance remains part of
+  the gated INT-9 adoption pass.
 - The reminder nudge.
 - New persistence, migration or training policy.
 

@@ -18,6 +18,36 @@ public enum IntentServiceError: LocalizedError, Equatable {
     }
 }
 
+/// Server-returned input for one explicit Siri estimate request. This is a carrier for facts,
+/// not a place to calculate or persist a training value.
+public struct SiriEstimateFacts: Equatable, Sendable {
+    public let field: String
+    public let fieldLabel: String
+    public let exerciseName: String?
+    public let targetDate: String?
+    public let authoritative: ModelEstimate.Authoritative?
+    public let authoritativeDate: String?
+    public let factsJSON: String
+
+    public init(
+        field: String,
+        fieldLabel: String,
+        exerciseName: String?,
+        targetDate: String?,
+        authoritative: ModelEstimate.Authoritative?,
+        authoritativeDate: String?,
+        factsJSON: String
+    ) {
+        self.field = field
+        self.fieldLabel = fieldLabel
+        self.exerciseName = exerciseName
+        self.targetDate = targetDate
+        self.authoritative = authoritative
+        self.authoritativeDate = authoritativeDate
+        self.factsJSON = factsJSON
+    }
+}
+
 /// The read-only facts an intent needs. The app implements this over its paired REST session;
 /// tests and previews use a stub. Nothing here computes a training value.
 ///
@@ -29,6 +59,12 @@ public protocol IntentDataProviding: AnyObject {
     func progression(exerciseID: String) async throws -> IntelligenceEnvelope
     func exerciseCatalogue() async throws -> [ExerciseEntity]
     func lastWorkout() async throws -> LastWorkoutSummary?
+    func siriEstimateFacts(
+        field: String,
+        exerciseID: String?,
+        exerciseName: String?,
+        targetDate: String?
+    ) async throws -> SiriEstimateFacts?
 }
 
 /// Process-wide registration point. The app registers its provider at launch; an intent that runs

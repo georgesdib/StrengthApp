@@ -413,6 +413,14 @@ selection, and it is not saved as a training result. A number the model could no
 facts is named under the explanation rather than presented as fact. Turn the block off under
 **Settings → Model estimates**; the authoritative answer is unchanged.
 
+Siri can make a fresh estimate only for an exercise's e1RM, a readiness score, or today's
+server-planned load. It shows the authoritative value first, then labels the model estimate
+**not used for your plan** with the model and generation time. Siri does not reuse an estimate from
+chat or Today. StrengthApp opens to display estimate results; an unsupported estimate request is
+handled in the app. A missing key, unavailable model, timeout, or offline model call leaves the
+authoritative answer unchanged. DeepSeek uses the existing chat consent and the plan/health
+consent appropriate to the facts.
+
 ### Daily reminder
 
 Turn on **Settings → Daily reminder** and choose a time. At that time the app posts one local

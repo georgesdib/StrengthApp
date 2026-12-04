@@ -446,7 +446,10 @@ Create `docs/acceptance/device/17-int-9-siri-ai.md` at acceptance and add the ro
 - [ ] Prescription settings and in-workout substitutions present the resulting settings or the frozen
       slot, confirm, write, and report the effective settings read back afterwards.
 - [ ] The 9c estimate intent returns a fresh labelled estimate with the authoritative value; a
-      timeout/no-key/offline run returns authoritative-only; no prior estimate is reused.
+      timeout/no-key/offline run returns authoritative-only; no prior estimate is reused. Source
+      implementation is present in `StrengthApp/Intents/ModelEstimateIntent.swift` and
+      `StrengthApp/Intelligence/SiriEstimateGenerator.swift`; this remains open until Xcode 27.3
+      build and device evaluation.
 - [ ] No paid/expanded prompt or purchase appears.
 
 ## 12. Out of scope / deferred

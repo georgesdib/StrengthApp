@@ -33,6 +33,7 @@ final class IntentReturnValueTests: XCTestCase {
 
     func testSiriToolIntentTypesAreRegistered() throws {
         requireToolIntent(TrainingOverviewToolIntent())
+        requireToolIntent(ModelEstimateIntent())
         requireToolIntent(LastWorkoutToolIntent())
         requireToolIntent(AverageSessionDurationToolIntent())
         requireToolIntent(ExerciseProgressionToolIntent())
@@ -229,6 +230,7 @@ final class IntentReturnValueTests: XCTestCase {
 
     func testReadOnlyToolIntentsReturnDigestCards() {
         requireDigestCardOutput(TrainingOverviewToolIntent())
+        requireDigestCardOutput(ModelEstimateIntent())
         requireDigestCardOutput(LastWorkoutToolIntent())
         requireDigestCardOutput(AverageSessionDurationToolIntent())
         requireDigestCardOutput(ExerciseProgressionToolIntent())

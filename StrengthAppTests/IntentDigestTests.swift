@@ -133,7 +133,7 @@ final class IntentDigestTests: XCTestCase {
         XCTAssertTrue(digest.dialog.contains("9 of 12 sessions completed"))
         XCTAssertTrue(digest.dialog.contains("54.4 minutes"))
         XCTAssertTrue(digest.dialog.contains("21 of 28 days"))
-        XCTAssertTrue(digest.lines.contains { $0.label == "Adherence" && $0.value == "75%" })
+        XCTAssertTrue(digest.lines.contains { $0.label == "Attendance vs target" && $0.value == "75%" })
         XCTAssertTrue(digest.lines.contains { $0.label == "Readiness days" && $0.value == "21 of 28" })
     }
 

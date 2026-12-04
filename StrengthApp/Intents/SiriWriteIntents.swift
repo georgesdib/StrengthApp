@@ -316,17 +316,26 @@ struct ScheduledDeloadIntent: AppIntent {
 
         let reason = scheduled["reason"]?.stringValue
         let action = decision == .deferDecision ? "defer for one prescription" : decision.rawValue
+        let confirmedSettings = model.planSettings
         var readBack = "The server requested a scheduled deload decision. "
         if let reason, !reason.isEmpty { readBack += "\(reason) " }
         readBack += "You asked to \(action). The plan settings are "
-            + "\(SiriPlanSettingsIntentSupport.summary(model.planSettings)). Confirm this decision and plan request."
+            + "\(SiriPlanSettingsIntentSupport.summary(confirmedSettings)). Confirm this decision and plan request."
         try await requestConfirmation(dialog: IntentDialog(stringLiteral: readBack))
 
-        guard case .confirmationRequired(let latestDetails) = model.prescriptionState,
-              latestDetails["scheduled_deload"]?.objectValue?["event_id"]?.stringValue == eventID,
-              latestDetails["scheduled_deload"]?.objectValue?["decision_id"]?.doubleValue == Double(expectedID),
-              latestDetails["drop"] == nil else {
-            return IntentAnswer.text("The scheduled-deload request changed before it was submitted. Open StrengthApp and review it.")
+        let refresh = await model.refresh()
+        guard refresh.succeeded else {
+            return IntentAnswer.text(
+                refresh.message ?? "The scheduled-deload request could not be refreshed. Nothing was submitted."
+            )
+        }
+        guard case .confirmationRequired(let refreshedDetails) = model.prescriptionState,
+              let refreshedScheduled = refreshedDetails["scheduled_deload"]?.objectValue,
+              refreshedScheduled["event_id"]?.stringValue == eventID,
+              refreshedScheduled["decision_id"]?.doubleValue == Double(expectedID),
+              refreshedDetails["drop"] == nil,
+              model.planSettings == confirmedSettings else {
+            return IntentAnswer.text("The scheduled-deload request or plan settings changed after confirmation. Nothing was submitted; review it in StrengthApp.")
         }
 
         model.clearMutationError()
@@ -337,7 +346,7 @@ struct ScheduledDeloadIntent: AppIntent {
                 decision: decision.rawValue,
                 expectedDecisionId: expectedID
             ),
-            settings: model.planSettings,
+            settings: confirmedSettings,
             idempotencyKey: UUID().uuidString.lowercased()
         )
         switch model.prescriptionState {
@@ -564,8 +573,11 @@ struct SubstituteWorkoutExerciseIntent: AppIntent {
               resultingRow.exerciseId == toExercise.id else {
             return IntentAnswer.text("The substitution was saved, but the effective workout row could not be verified. Open StrengthApp.")
         }
-        if resultingRow.localStateNote != nil {
+        if resultingRow.change?.localState == "pending" {
             return IntentAnswer.text("The substitution is saved on this iPhone and queued to sync. The server has not confirmed it.")
+        }
+        if resultingRow.change?.localState == "rejected" {
+            return IntentAnswer.text("The server rejected the substitution and it remains unresolved. Open StrengthApp to review it.")
         }
         return IntentAnswer.text(
             "The server confirmed \(toExercise.name) in the \(frozenName) workout slot."
@@ -673,8 +685,11 @@ struct AddWorkoutExerciseIntent: AppIntent {
         guard resultingRows.count == previousCount + 1, let resultingRow = resultingRows.last else {
             return IntentAnswer.text("The exercise was saved, but the added workout row could not be verified. Open StrengthApp.")
         }
-        if resultingRow.localStateNote != nil {
+        if resultingRow.change?.localState == "pending" {
             return IntentAnswer.text("The extra work is saved on this iPhone and queued to sync. The server has not confirmed it.")
+        }
+        if resultingRow.change?.localState == "rejected" {
+            return IntentAnswer.text("The server rejected the added exercise and it remains unresolved. Open StrengthApp to review it.")
         }
         return IntentAnswer.text("The server confirmed \(exercise.name) as extra work after \(afterExercise.name).")
     }

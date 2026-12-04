@@ -842,6 +842,26 @@ final class Phase2AppModelTests: XCTestCase {
         let added = await model.addSet(add, idempotencyKey: "offline-set")
         XCTAssertTrue(added)
         XCTAssertTrue(model.activeWorkout?.sets?.last?.isPendingLocal == true)
+        let substitutedAdd = AddSetRequest(
+            exerciseId: "front_squat",
+            loadKg: 140,
+            reps: 3,
+            rir: 2,
+            velocityMps: nil,
+            setIndex: 1,
+            planItemIndex: nil,
+            substitutesPlanItemIndex: 0
+        )
+        let substituted = await model.addSet(
+            substitutedAdd,
+            idempotencyKey: "offline-substituted-set"
+        )
+        XCTAssertTrue(substituted)
+        XCTAssertEqual(model.activeWorkout?.sets?.last?.substitutesPlanItemIndex, 0)
+        guard case .addSet(let queuedSet)? = try captureStore.load().operations.last?.body else {
+            return XCTFail("the substituted set should be durably queued")
+        }
+        XCTAssertEqual(queuedSet.substitutesPlanItemIndex, 0)
         let rated = await model.rateForm(
             FormRatingRequest(exerciseId: "competition_squat", rating: 4, note: nil),
             idempotencyKey: "offline-form"
@@ -864,7 +884,10 @@ final class Phase2AppModelTests: XCTestCase {
             return XCTFail("offline completion must be reported as durably queued")
         }
         XCTAssertTrue(model.offlineFinishPending)
-        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.addSet, .rateForm, .completeWorkout])
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind),
+            [.addSet, .addSet, .rateForm, .completeWorkout]
+        )
 
         let (relaunched, relaunchDefaults, relaunchSuite, _) = pairedModel(
             transport: transport,
@@ -873,17 +896,21 @@ final class Phase2AppModelTests: XCTestCase {
         defer { relaunchDefaults.removePersistentDomain(forName: relaunchSuite) }
         await relaunched.onLaunch()
         XCTAssertEqual(relaunched.activeWorkout?.workoutId, workoutId)
-        XCTAssertEqual(relaunched.pendingOfflineCount, 3)
+        XCTAssertEqual(
+            relaunched.activeWorkout?.sets?.first(where: { $0.exerciseId == "front_squat" })?.substitutesPlanItemIndex,
+            0
+        )
+        XCTAssertEqual(relaunched.pendingOfflineCount, 4)
         XCTAssertTrue(relaunched.offlineFinishPending)
 
         let localSetId = try XCTUnwrap(relaunched.pendingOfflineOperations.first?.localSetId)
         let cancelledFinish = await relaunched.cancelOfflineFinish()
         XCTAssertTrue(cancelledFinish)
-        XCTAssertEqual(relaunched.pendingOfflineCount, 2)
+        XCTAssertEqual(relaunched.pendingOfflineCount, 3)
         XCTAssertFalse(relaunched.offlineFinishPending)
         let cancelledSet = await relaunched.cancelOfflineSet(localSetId: localSetId)
         XCTAssertTrue(cancelledSet)
-        XCTAssertEqual(relaunched.pendingOfflineCount, 1)
+        XCTAssertEqual(relaunched.pendingOfflineCount, 2)
         XCTAssertNil(relaunched.activeWorkout?.sets?.first(where: { $0.setId == localSetId }))
     }
 

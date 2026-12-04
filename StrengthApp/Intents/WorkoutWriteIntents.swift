@@ -41,6 +41,15 @@ enum WorkoutWriteIntentSupport {
         return try phoneOwnedWorkout(workout, model: model)
     }
 
+    static func canRateForm(
+        forExerciseID exerciseID: String,
+        in workout: WorkoutDetail,
+        model: AppModel
+    ) -> Bool {
+        model.executionRows.contains { $0.exerciseId == exerciseID }
+            || (workout.sets ?? []).contains { $0.exerciseId == exerciseID }
+    }
+
     private static func phoneOwnedWorkout(_ workout: WorkoutDetail, model: AppModel) throws -> WorkoutDetail {
         guard let device = model.device, workout.ownerDeviceId == device.deviceID else {
             throw IntentServiceError.requestFailed(
@@ -142,11 +151,11 @@ struct LogSetIntent: AppIntent {
         guard let exercise, let loadKg, let reps, let rir else {
             return IntentAnswer.text("State the exercise, actual load in kilograms, repetitions, and RIR. Nothing was recorded.")
         }
+        guard (0...6).contains(rir) else {
+            return IntentAnswer.text("RIR must be 0-6. Nothing was recorded.")
+        }
         guard loadKg.isFinite, loadKg >= 0, reps >= 0 else {
             return IntentAnswer.text("Load and repetitions cannot be negative. Nothing was recorded.")
-        }
-        if model.offlineCaptureActive, !(0...6).contains(rir) {
-            return IntentAnswer.text("RIR must be 0-6. The phone is offline, so nothing was queued.")
         }
 
         let workout = try await WorkoutWriteIntentSupport.activeWorkout(
@@ -460,8 +469,11 @@ struct RecordFormIntent: AppIntent {
             model: model,
             allowDurableOfflineCapture: true
         )
-        let belongsToWorkout = (workout.plan?.items ?? []).contains { $0.exerciseId == exercise.id }
-            || (workout.sets ?? []).contains { $0.exerciseId == exercise.id }
+        let belongsToWorkout = WorkoutWriteIntentSupport.canRateForm(
+            forExerciseID: exercise.id,
+            in: workout,
+            model: model
+        )
         guard belongsToWorkout else {
             return IntentAnswer.text("That exercise is not in the active workout. Nothing was recorded.")
         }
@@ -474,10 +486,13 @@ struct RecordFormIntent: AppIntent {
             model: model,
             allowDurableOfflineCapture: true
         )
-        let stillBelongs = (latestWorkout.plan?.items ?? []).contains { $0.exerciseId == exercise.id }
-            || (latestWorkout.sets ?? []).contains { $0.exerciseId == exercise.id }
+        let stillBelongs = WorkoutWriteIntentSupport.canRateForm(
+            forExerciseID: exercise.id,
+            in: latestWorkout,
+            model: model
+        )
         guard latestWorkout.workoutId == workout.workoutId, stillBelongs else {
-            return IntentAnswer.text("The active workout changed before the rating was recorded. Open StrengthApp and try again.")
+            return IntentAnswer.text("The active workout or its exercises changed before the rating was recorded. Open StrengthApp and try again.")
         }
 
         model.clearMutationError()

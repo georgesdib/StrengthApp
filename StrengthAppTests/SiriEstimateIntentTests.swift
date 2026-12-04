@@ -16,7 +16,7 @@ final class SiriEstimateIntentTests: XCTestCase {
                     field: "e1rm_kg",
                     label: "Anything from the model",
                     value: 142.5,
-                    unit: "lb"
+                    unit: "kg"
                 ),
                 facts: facts,
                 model: ModelEstimate.onDeviceName,
@@ -31,6 +31,56 @@ final class SiriEstimateIntentTests: XCTestCase {
         XCTAssertEqual(estimate.authoritative?.value, 140)
         XCTAssertEqual(estimate.authoritative?.unit, "kg")
         XCTAssertEqual(estimate.model, ModelEstimate.onDeviceName)
+        XCTAssertNil(
+            SiriEstimateModelSupport.pairedEstimate(
+                ModelEstimateDraft(field: "e1rm_kg", value: 142.5, unit: "lb"),
+                facts: facts,
+                model: ModelEstimate.onDeviceName
+            )
+        )
+    }
+
+    func testLoadEstimateRequiresKilogramsWhenAUnitIsExplicit() throws {
+        let facts = facts(
+            field: "load_kg",
+            label: "planned load",
+            authoritative: ModelEstimate.Authoritative(value: 100, unit: "kg")
+        )
+        let estimate = try XCTUnwrap(
+            SiriEstimateModelSupport.pairedEstimate(
+                ModelEstimateDraft(field: "load_kg", value: 102.5, unit: "kg"),
+                facts: facts,
+                model: ModelEstimate.onDeviceName
+            )
+        )
+
+        XCTAssertEqual(estimate.value, 102.5)
+        XCTAssertEqual(estimate.unit, "kg")
+        XCTAssertNil(
+            SiriEstimateModelSupport.pairedEstimate(
+                ModelEstimateDraft(field: "load_kg", value: 102.5, unit: "lb"),
+                facts: facts,
+                model: ModelEstimate.onDeviceName
+            )
+        )
+    }
+
+    func testDimensionlessReadinessEstimateKeepsNoUnit() throws {
+        let facts = facts(
+            field: "readiness.score",
+            label: "readiness score",
+            authoritative: ModelEstimate.Authoritative(value: 0.72)
+        )
+        let estimate = try XCTUnwrap(
+            SiriEstimateModelSupport.pairedEstimate(
+                ModelEstimateDraft(field: "readiness.score", value: 0.74),
+                facts: facts,
+                model: ModelEstimate.onDeviceName
+            )
+        )
+
+        XCTAssertEqual(estimate.value, 0.74)
+        XCTAssertNil(estimate.unit)
     }
 
     func testRejectsMismatchedFieldsAndInvalidValues() {

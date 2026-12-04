@@ -3823,6 +3823,7 @@ final class AppModel: ObservableObject {
             velocityMps: body.velocityMps,
             setIndex: body.setIndex,
             planItemIndex: body.planItemIndex,
+            substitutesPlanItemIndex: body.substitutesPlanItemIndex,
             repVelocities: body.repVelocities,
             performedAt: performedAt,
             originDeviceId: body.originDeviceId
@@ -3834,6 +3835,7 @@ final class AppModel: ObservableObject {
                 exerciseId: request.exerciseId,
                 setIndex: request.setIndex,
                 planItemIndex: request.planItemIndex,
+                substitutesPlanItemIndex: request.substitutesPlanItemIndex,
                 loadKg: request.loadKg,
                 reps: request.reps,
                 rir: request.rir,

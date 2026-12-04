@@ -61,7 +61,7 @@ struct MainTabView: View {
             ExplainView(model: model)
                 .tabItem { Label("Explain", systemImage: "doc.text.magnifyingglass") }
                 .tag(AppTab.explain)
-            WebPortalView(model: model)
+            WebPortalView(model: model, selectedTab: $model.selectedTab)
                 .tabItem { Label("Web", systemImage: "globe") }
                 .tag(AppTab.web)
             SettingsView(model: model)
@@ -74,7 +74,9 @@ struct MainTabView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            RestTimerBar(timer: model.restTimer)
+            if model.selectedTab != .web {
+                RestTimerBar(timer: model.restTimer)
+            }
         }
     }
 }

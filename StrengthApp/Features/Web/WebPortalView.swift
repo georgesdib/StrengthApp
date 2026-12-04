@@ -5,10 +5,12 @@ import WebKit
 /// Displays the active paired server's unauthenticated web UI inside the app.
 ///
 /// The Web tab uses the currently selected Home or Away server URL. It does not attach the
-/// Keychain credential used by native API requests. The Done button returns to Today; the other
-/// native tabs remain available while browsing.
+/// Keychain credential used by native API requests. It hides the app tab bar and rest timer to
+/// maximize the browser area. Back to app returns to Today; browser Back and Reload stay in the
+/// navigation bar.
 struct WebPortalView: View {
     @ObservedObject var model: AppModel
+    @Binding var selectedTab: AppTab
     @StateObject private var browser = WebPortalBrowser()
 
     private var serverURL: URL? {
@@ -62,8 +64,10 @@ struct WebPortalView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") {
-                        model.selectedTab = .today
+                    Button {
+                        selectedTab = .today
+                    } label: {
+                        Label("Back to app", systemImage: "chevron.left")
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -79,6 +83,7 @@ struct WebPortalView: View {
                     .accessibilityLabel("Reload web UI")
                 }
             }
+            .toolbar(.hidden, for: .tabBar)
         }
     }
 }

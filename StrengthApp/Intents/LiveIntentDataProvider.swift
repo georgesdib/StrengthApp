@@ -1,5 +1,6 @@
 import Foundation
 import StrengthCore
+import StrengthIntelligence
 import StrengthIntents
 
 /// Live read-only facts for App Intents. It reuses the paired session stored by the app and the

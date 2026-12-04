@@ -1,6 +1,7 @@
 import Foundation
 import FoundationModels
 import StrengthCore
+import StrengthIntelligence
 import StrengthIntents
 import os
 

@@ -1,6 +1,7 @@
 import AppIntents
 import Foundation
 import StrengthCore
+import StrengthIntelligence
 import StrengthIntents
 import os
 

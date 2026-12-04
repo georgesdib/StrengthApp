@@ -33,11 +33,12 @@ Watch models and relays mirror the server's plan and execution state between the
 phone and watch. ``WatchExecutionEngine`` owns watch-side session control and
 preserves the server's operation identities.
 
-## Intelligence
+## Intelligence contracts
 
-Intelligence types decode read-only server envelopes and generate presentation
-text. They must not calculate training decisions, gates, evidence identifiers,
-or percentages from fact blocks.
+StrengthCore contains the shared read-only server envelope and transport
+contracts. The iPhone-only model and presentation layer is in
+StrengthIntelligence; it must not calculate training decisions, gates, evidence
+identifiers, or percentages from fact blocks.
 
 ## Topics
 
@@ -72,7 +73,3 @@ or percentages from fact blocks.
 ### Intelligence
 
 - ``IntelligenceEnvelope``
-- ``NudgeMessage``
-- ``TodaySummary``
-- ``WeeklyReviewViewModel``
-- ``ModelEstimateBlock``

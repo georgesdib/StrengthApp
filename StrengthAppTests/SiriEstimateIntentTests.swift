@@ -1,6 +1,7 @@
 import XCTest
 @testable import StrengthApp
 import StrengthCore
+import StrengthIntelligence
 import StrengthIntents
 
 final class SiriEstimateIntentTests: XCTestCase {

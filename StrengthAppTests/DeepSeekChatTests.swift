@@ -1,5 +1,6 @@
 import XCTest
 import StrengthCore
+import StrengthIntelligence
 
 private final class MockURLProtocol: URLProtocol {
     static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?

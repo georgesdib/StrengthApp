@@ -1,4 +1,5 @@
 import SwiftUI
+import StrengthCore
 
 /// Deterministic weekly review: sections, coverage and limitations, with no model and no
 /// client-side arithmetic. Every value is rendered from the envelope the server produced.

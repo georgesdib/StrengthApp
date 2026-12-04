@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import StrengthCore
+import StrengthIntelligence
 
 @MainActor
 final class TodaySummaryModel: ObservableObject {

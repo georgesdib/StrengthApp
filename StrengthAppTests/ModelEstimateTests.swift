@@ -1,5 +1,6 @@
 import XCTest
 import StrengthCore
+import StrengthIntelligence
 
 final class ModelEstimateTests: XCTestCase {
     private let serverJSON = """

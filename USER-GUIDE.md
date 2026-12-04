@@ -289,24 +289,39 @@ the attempted write is journaled like the other Phase 2 mutations, and the autho
 refreshes when the server confirms it. Offline records are performed-work capture, not a new
 prescription.
 
-## 6. History and execution timeline
+## 6. History and execution timing
 
 Completed sessions in **History** show:
 
 - the session facts, sets and duration;
 - a recorded execution section when execution events exist;
 - active lifting, recorded rest, transition and total elapsed time;
-- set durations;
-- prescribed versus actual rest and deviation;
-- a chronological event timeline;
 - missing-timestamp indicators.
 
-Older or imported sessions without execution events show that the timeline is unavailable. The
-app does not invent starts, ends or rest periods. These are observations, not fatigue, readiness
-or compliance scores.
+Older or imported sessions without execution events show that execution timing is unavailable.
+The app does not invent starts, ends or rest periods. These are observations, not fatigue,
+readiness or compliance scores.
 
-The server's web UI **History → Details** shows the same read-only execution timeline for
-completed workouts.
+Per-set durations, the prescribed-versus-actual rest comparison and the event-by-event timeline
+are not shown in the iPhone app; the server's web UI **History → Details** remains the place to
+inspect them.
+
+**Critique Workout** sits in the same **Coaching report** section of a session. It writes a short
+critique in three parts — how it went, what to adjust, and one priority for the next session —
+from the server's facts for that workout. The words come from the model configured for Chat
+(Settings → Chat): the on-device model sends nothing off the iPhone, while DeepSeek receives the
+workout facts. The sheet names the model it used. The critique is guidance to read, not a training
+decision: it never changes a load, set or plan, and it is not stored as a report.
+
+When the on-device model writes the critique it also reads the session's own review facts: the
+athlete's session and workout notes, post-lift form ratings (1 to 5) and any symptoms logged that
+day, from the server's read-only session-review-facts route. Those health facts stay on the
+iPhone. They are not fetched, and never sent, when DeepSeek is selected — the existing health
+toggle covers cardio and VO₂max data and is not consent for notes or symptoms.
+
+Below the critique, a chat box answers follow-up questions about that session. It uses the same
+model and the same facts, and the answers are guidance to read, never applied. The conversation
+is session-only: closing the sheet, or asking for a new critique, discards it.
 
 ## 7. Progress and Exercise Library
 

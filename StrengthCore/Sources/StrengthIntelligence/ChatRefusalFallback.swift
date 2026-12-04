@@ -1,4 +1,5 @@
 import Foundation
+import StrengthCore
 
 /// Deterministic answer for a health-flavoured question the on-device model refuses.
 ///

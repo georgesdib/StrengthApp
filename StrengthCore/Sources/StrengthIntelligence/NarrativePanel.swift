@@ -1,4 +1,5 @@
 import SwiftUI
+import StrengthCore
 
 /// Renders the opt-in on-device explanation for one envelope.
 ///

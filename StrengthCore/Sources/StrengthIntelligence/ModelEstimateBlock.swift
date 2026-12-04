@@ -1,4 +1,5 @@
 import SwiftUI
+import StrengthCore
 
 /// The labelled estimates block: "Model estimates — not used for your plan".
 ///

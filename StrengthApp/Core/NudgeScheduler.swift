@@ -1,6 +1,7 @@
 import Foundation
 import UserNotifications
 import StrengthCore
+import StrengthIntelligence
 
 /// The notification centre seam, so scheduling is testable without a real centre.
 ///

@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import OSLog
 import StrengthCore
+import StrengthIntelligence
 
 struct OfflineRecoveryConflict: Equatable {
     let currentWorkoutID: String
@@ -1338,6 +1339,69 @@ final class AppModel: ObservableObject {
             modelLabel: "On this iPhone",
             sendsFactsOffDevice: false,
             facts: facts
+        )
+    }
+
+    // MARK: - Workout critique
+
+    func makeWorkoutCritiqueModel(sessionID: String) -> WorkoutCritiqueModel {
+        let facts: @MainActor () async throws -> WorkoutCritiqueFacts = { [weak self] in
+            guard let self else { throw NarrativeError.failed("The app is not ready.") }
+            return try await self.workoutCritiqueFacts(sessionID: sessionID)
+        }
+        // The configured chat model is the configured agent. There is no silent fallback: a
+        // DeepSeek selection with no key shows the reason instead of using the on-device model.
+        if chatModelChoice == .deepSeek {
+            let key = (try? deepSeekKeyStore.load()) ?? nil
+            return WorkoutCritiqueModel(
+                generator: DeepSeekWorkoutCritiqueGenerator(
+                    api: DeepSeekClient(apiKey: key, timeout: 30),
+                    keyPresent: key?.isEmpty == false
+                ),
+                modelLabel: "DeepSeek",
+                sendsFactsOffDevice: true,
+                facts: facts
+            )
+        }
+        return WorkoutCritiqueModel(
+            generator: FoundationWorkoutCritiqueGenerator(),
+            modelLabel: "On this iPhone",
+            sendsFactsOffDevice: false,
+            facts: facts
+        )
+    }
+
+    /// The server facts for one completed workout. The summary report adds the server's own
+    /// feedback and observation, which can carry plan/adherence data, so it is withheld when the
+    /// athlete has not consented to sending plan-derived facts off the device. The performed sets
+    /// and execution timing alone are still enough for a critique.
+    ///
+    /// Notes, form ratings and symptoms come from the health-class review-facts route. They are
+    /// fetched only for the on-device model: the existing health toggle covers cardio and VO₂max,
+    /// not these, so it is not consent to send them to DeepSeek.
+    func workoutCritiqueFacts(sessionID: String) async throws -> WorkoutCritiqueFacts {
+        let detail = try await historyDetail(sessionID: sessionID)
+        let includeReport = chatModelChoice == .onDevice || chatPlanEnabled
+        var report: WorkoutSummary?
+        let workoutID = detail.workoutId.flatMap { $0.isEmpty ? nil : $0 }
+        if includeReport, let workoutID {
+            report = try? await workoutSummary(workoutId: workoutID)
+        }
+        let execution = try? await executionAnalytics(workoutId: sessionID)
+        var reviewFacts: IntelligenceEnvelope?
+        if chatModelChoice == .onDevice, let session {
+            // Exactly one identifier: prefer the workout, fall back to the session row.
+            reviewFacts = try? await client.intelligenceSessionReviewFacts(
+                session: session,
+                workoutID: workoutID,
+                sessionID: workoutID == nil ? detail.sessionId : nil
+            )
+        }
+        return WorkoutCritiqueFacts(
+            detail: detail,
+            report: report,
+            execution: execution,
+            reviewFacts: reviewFacts
         )
     }
 

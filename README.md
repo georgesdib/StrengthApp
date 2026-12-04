@@ -56,7 +56,7 @@ available.
 ## User guide
 
 See [USER-GUIDE.md](USER-GUIDE.md) for pairing, Home/Away routing, workout controls, rest
-notifications, offline behaviour, History execution timeline, HealthKit and troubleshooting.
+notifications, offline behaviour, History execution timing, HealthKit and troubleshooting.
 
 ## Requirements
 

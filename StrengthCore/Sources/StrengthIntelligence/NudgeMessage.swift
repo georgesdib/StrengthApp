@@ -1,4 +1,5 @@
 import Foundation
+import StrengthCore
 
 /// Everything a daily reminder is allowed to say about. Assembled by the app from data it already
 /// holds; no metric is computed here and no training decision is made.

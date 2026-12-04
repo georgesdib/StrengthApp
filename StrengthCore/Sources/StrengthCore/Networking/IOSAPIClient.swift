@@ -1254,6 +1254,25 @@ public final class IOSAPIClient {
         )
     }
 
+    /// The health-class companion to `session-details`: the same session envelope plus the
+    /// athlete's notes, post-lift form ratings and session-day symptoms. Facts only — the route
+    /// never calls a model, and the caller owns any disclosure before sending them onward.
+    public func intelligenceSessionReviewFacts(
+        session: IOSSession,
+        workoutID: String? = nil,
+        sessionID: String? = nil,
+        includeRatios: Bool = false
+    ) async throws -> IntelligenceEnvelope {
+        var query = [URLQueryItem(name: "include_ratios", value: includeRatios ? "true" : "false")]
+        if let workoutID { query.append(URLQueryItem(name: "workout_id", value: workoutID)) }
+        if let sessionID { query.append(URLQueryItem(name: "session_id", value: sessionID)) }
+        return try await get(
+            path: "api/ios/v1/intelligence/session-review-facts",
+            query: query,
+            session: session
+        )
+    }
+
     // MARK: Pending operations
 
     public func pendingMutations(for session: IOSSession) -> [PendingMutation] {

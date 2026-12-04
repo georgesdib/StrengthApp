@@ -1,5 +1,6 @@
 import SwiftUI
 import StrengthCore
+import StrengthIntelligence
 
 struct ProgressDashboardView: View {
     @ObservedObject var model: AppModel

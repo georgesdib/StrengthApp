@@ -1,4 +1,5 @@
 import Foundation
+import StrengthCore
 
 /// Grounding for any chat provider. Returns digits that are not in the returned facts.
 public enum ChatGrounding {

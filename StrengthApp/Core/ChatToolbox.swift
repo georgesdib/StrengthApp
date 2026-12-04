@@ -1,5 +1,6 @@
 import Foundation
 import StrengthCore
+import StrengthIntelligence
 
 /// REST-backed facts for the chat tools. Records every envelope so the answer can be grounded.
 final class ChatToolbox: ChatFactsProviding, PlanFactsProviding, @unchecked Sendable {

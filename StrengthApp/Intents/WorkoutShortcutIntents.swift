@@ -84,6 +84,7 @@ struct StartWorkoutShortcutIntent: AppIntent {
 
 /// "Finish a workout" from the Shortcuts app. Like the Action button on the watch, it does not
 /// finish anything: it opens the running workout, where sRPE is entered and Finish is pressed.
+@AppIntent(.tool)
 struct FinishWorkoutShortcutIntent: AppIntent {
     static var title: LocalizedStringResource = "Open Workout to Finish"
     static var description = IntentDescription(

@@ -73,7 +73,7 @@ public struct OverviewDigest: Equatable {
     public let windowWeeks: Int?
     public let completedSessions: Int?
     public let targetSessions: Int?
-    public let adherencePct: Double?
+    public let attendancePct: Double?
     public let meanSessionMinutes: Double?
     public let readinessDaysObserved: Int?
     public let readinessWindowDays: Int?
@@ -90,7 +90,7 @@ public struct OverviewDigest: Equatable {
         windowWeeks = envelope.period.weeks
         completedSessions = attendance?["completed"]?.intValue
         targetSessions = attendance?["target"]?.intValue
-        adherencePct = attendance?["pct"]?.doubleValue
+        attendancePct = attendance?["pct"]?.doubleValue
         meanSessionMinutes = duration?["mean_min"]?.doubleValue
         readinessDaysObserved = readiness?["observed_days"]?.intValue
         readinessWindowDays = readiness?["window_days"]?.intValue
@@ -122,8 +122,8 @@ public struct OverviewDigest: Equatable {
         if let completedSessions, let targetSessions {
             lines.append(.init(label: "Sessions", value: String(completedSessions) + " of " + String(targetSessions)))
         }
-        if let adherencePct {
-            lines.append(.init(label: "Adherence", value: String(Int(adherencePct.rounded())) + "%"))
+        if let attendancePct {
+            lines.append(.init(label: "Attendance vs target", value: String(Int(attendancePct.rounded())) + "%"))
         }
         if let meanSessionMinutes {
             lines.append(.init(label: "Mean session", value: LastWorkoutSummary.minutesText(meanSessionMinutes)))

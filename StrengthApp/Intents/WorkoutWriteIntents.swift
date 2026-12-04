@@ -23,6 +23,16 @@ enum WorkoutWriteIntentSupport {
 
         let outcome = await model.refresh()
         guard outcome.succeeded else {
+            // A failed refresh may be the first operation that establishes offline state.
+            // Only fall back once the model explicitly confirms that state.
+            if allowDurableOfflineCapture, model.isOffline {
+                guard let workout = model.activeWorkout, workout.status == "in_progress" else {
+                    throw IntentServiceError.requestFailed(
+                        "No active workout is available to record offline."
+                    )
+                }
+                return try phoneOwnedWorkout(workout, model: model)
+            }
             throw IntentServiceError.requestFailed(outcome.message ?? "The current workout could not be refreshed.")
         }
         guard let workout = model.activeWorkout, workout.status == "in_progress" else {
@@ -143,12 +153,15 @@ struct LogSetIntent: AppIntent {
             model: model,
             allowDurableOfflineCapture: true
         )
-        let plannedItems = (workout.plan?.items ?? []).filter { $0.exerciseId == exercise.id }
-        guard plannedItems.count <= 1,
-              plannedItems.first?.orderIndex != nil || plannedItems.isEmpty else {
-            return IntentAnswer.text("This exercise has more than one matching plan slot. Open the workout and choose the slot there; nothing was recorded.")
+        // Resolve against the effective execution view, not just the frozen prescription.
+        // This preserves the original slot when the performed exercise is a substitution.
+        let matchingRows = model.executionRows.filter { $0.exerciseId == exercise.id }
+        guard matchingRows.count <= 1 else {
+            return IntentAnswer.text("This exercise matches more than one workout row. Open the workout and choose the row there; nothing was recorded.")
         }
-        let planItemIndex = plannedItems.first?.orderIndex
+        let executionRow = matchingRows.first
+        let planItemIndex = executionRow?.planItemIndex
+        let substitutesPlanItemIndex = executionRow?.substitutesPlanItemIndex
 
         let readBack = "Record \(loadKg.formatted()) kilograms for \(reps) reps at RIR \(rir) on \(exercise.name)."
         try await requestConfirmation(dialog: IntentDialog(stringLiteral: readBack))
@@ -160,10 +173,11 @@ struct LogSetIntent: AppIntent {
         guard currentWorkout.workoutId == workout.workoutId else {
             return IntentAnswer.text("The active workout changed before the set was recorded. Open StrengthApp and try again.")
         }
-        let currentPlannedItems = (currentWorkout.plan?.items ?? []).filter { $0.exerciseId == exercise.id }
-        guard currentPlannedItems.count == plannedItems.count,
-              currentPlannedItems.first?.orderIndex == planItemIndex else {
-            return IntentAnswer.text("The workout plan changed before the set was recorded. Open StrengthApp and try again.")
+        let currentMatchingRows = model.executionRows.filter { $0.exerciseId == exercise.id }
+        guard currentMatchingRows.count == matchingRows.count,
+              currentMatchingRows.first?.planItemIndex == planItemIndex,
+              currentMatchingRows.first?.substitutesPlanItemIndex == substitutesPlanItemIndex else {
+            return IntentAnswer.text("The workout execution changed before the set was recorded. Open StrengthApp and try again.")
         }
 
         model.clearMutationError()
@@ -175,7 +189,8 @@ struct LogSetIntent: AppIntent {
                 rir: rir,
                 velocityMps: nil,
                 setIndex: nil,
-                planItemIndex: planItemIndex
+                planItemIndex: planItemIndex,
+                substitutesPlanItemIndex: substitutesPlanItemIndex
             ),
             idempotencyKey: UUID().uuidString.lowercased()
         )

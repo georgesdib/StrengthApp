@@ -36,6 +36,7 @@ final class IntentReturnValueTests: XCTestCase {
         requireToolIntent(ExerciseProgressionIntent())
         requireToolIntent(WeeklyReviewIntent())
         requireToolIntent(StartWorkoutShortcutIntent())
+        requireToolIntent(FinishWorkoutShortcutIntent())
         requireToolIntent(LogSetIntent())
         requireToolIntent(CorrectSetIntent())
         requireToolIntent(RemoveSetIntent())

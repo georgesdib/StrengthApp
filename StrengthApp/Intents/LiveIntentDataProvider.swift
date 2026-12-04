@@ -41,8 +41,22 @@ final class LiveIntentDataProvider: IntentDataProviding {
     }
 
     func exerciseCatalogue() async throws -> [ExerciseEntity] {
-        let response = try await client.exerciseCatalogue(session: session())
-        return response.exercises.map { ExerciseEntity(id: $0.id, name: $0.display) }
+        let activeSession = try session()
+        do {
+            let response = try await client.exerciseCatalogue(session: activeSession)
+            return response.exercises.map { ExerciseEntity(id: $0.id, name: $0.display) }
+        } catch let error as APIError where error.isAuthenticationFailure {
+            // A cached catalogue must not bypass an authentication failure.
+            throw error
+        } catch {
+            // The catalogue is only a naming/selection aid, not training authority.
+            guard let cached = ExerciseCatalogueCache().load(
+                serverURL: activeSession.baseURL.absoluteString
+            ) else {
+                throw error
+            }
+            return cached.exercises.map { ExerciseEntity(id: $0.id, name: $0.display) }
+        }
     }
 
     func lastWorkout() async throws -> LastWorkoutSummary? {

@@ -325,7 +325,9 @@ feature on 2026-12-01. No authenticated iOS symptom route, client service, contr
 `LogSymptomIntent` is added. `POST /api/state/symptom` stays the web/CLI surface, unchanged, and the
 Progress screen keeps displaying the server-computed back-symptom summary.
 
-**Watch.** Out of scope. watchOS 27.3 does not receive the Siri SDK, so there is no watch Siri read
+**Watch.** Out of scope for the Siri AI surface. watchOS 27.3 receives no Siri SDK, so
+`@AppIntent(.tool)` and the evaluation harness stay iPhone-only while the watch keeps answering its
+own App Shortcut phrases (re-verified 2026-12-05). Concretely, watchOS 27.3 has no watch Siri read
 or write surface; execution writes stay phone-committed through the app, unchanged.
 
 **Offline.** Reuse the existing offline ledger where the app already supports it. If a write cannot

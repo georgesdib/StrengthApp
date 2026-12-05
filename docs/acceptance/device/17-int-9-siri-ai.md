@@ -50,6 +50,9 @@ The owner reported all physical-device cases in `SIRI-EVALUATIONS.md` passed:
 - [x] EV-30–EV-36 — estimate values, unsupported requests, fallback, freshness and resolution.
 - [x] EV-41–EV-42 — no paid path and quote-only grounding.
 - [x] Skills discovery/routing, snippet cards and Spotlight behavior (owner-reported).
+- [x] Watch Siri answers the watch App Shortcut phrases on watchOS 27.3 and watch app 1.191
+  (owner-confirmed 2026-12-05, after opening the app once). Paraphrases are not supported on the
+  watch; see the watch phrase section.
 - [x] App launch on the physical iPhone (owner-reported).
 
 ## Post-change retest (2026-12-05, Siri commit `b87430c`, tip `f92b8f2`)

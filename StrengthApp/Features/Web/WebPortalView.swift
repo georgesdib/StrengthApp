@@ -2,14 +2,15 @@ import Combine
 import SwiftUI
 import WebKit
 
-/// Presents the active paired server's unauthenticated web UI full-screen.
+/// Displays the active paired server's unauthenticated web UI in the Web tab.
 ///
 /// The Web tab uses the currently selected Home or Away server URL. It does not attach the
 /// Keychain credential used by native API requests. Its single custom header row contains the
-/// app-return and refresh controls; dismissing it reveals the previously selected native tab.
+/// app-return and refresh controls; Back to app returns to Today.
 struct WebPortalView: View {
     @ObservedObject var model: AppModel
-    @Environment(\.dismiss) private var dismiss
+    /// Returns to the native app tab selected by the host.
+    let onBackToApp: () -> Void
     @StateObject private var browser = WebPortalBrowser()
 
     private var serverURL: URL? {
@@ -27,10 +28,11 @@ struct WebPortalView: View {
         VStack(spacing: 0) {
             HStack {
                 Button {
-                    dismiss()
+                    onBackToApp()
                 } label: {
                     Label("Back to app", systemImage: "chevron.left")
                 }
+                .accessibilityIdentifier("web-back-to-app")
 
                 Spacer()
 
@@ -42,6 +44,7 @@ struct WebPortalView: View {
             .padding(.horizontal)
             .padding(.vertical, 8)
             .background(.regularMaterial)
+            .zIndex(1)
 
             Group {
                 if let serverURL {

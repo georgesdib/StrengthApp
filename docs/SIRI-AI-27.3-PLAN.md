@@ -1,7 +1,8 @@
 # SIRI AI 27.3 — IMPLEMENTATION, TEST AND DEVICE-ACCEPTANCE PLAN
 
-**Status:** iOS 27.3 / watchOS 27.0 configuration is active on `siri-intelligence`. The owner
-accepted portfolio `ADR-INT-024` and reported the iPhone on iOS 27.3. On 2026-12-04,
+**Status:** iOS 27.3 / watchOS 27.0 configuration is active on `siri-intelligence`; a watchOS 27.3
+uplift is planned but not yet applied. The owner accepted portfolio `ADR-INT-024`, reported the
+iPhone on iOS 27.3, and confirmed the app was installed on the iPhone on 2026-12-05. On 2026-12-04,
 `scripts/ci.sh` passed with Xcode 27.3 (27C5035i) and the iOS 27.3 simulator: the `StrengthWatch`
 and `StrengthApp` schemes built, and 707 tests passed with 4 skipped and 0 failures. Physical Siri
 evaluation, device acceptance, and adoption/merge remain open. Work happens on branch `siri-intelligence` in this
@@ -17,8 +18,9 @@ cross-repository scope and gates are in the
 ## 1. Decision summary
 
 - The owner's iPhone is the only Siri target. Raise the iPhone deployment target from 27.0 to 27.3;
-  the watch stays at 27.0 because watchOS 27.3 does not receive the Siri SDK. Use the preview symbols
-  directly, with no `@available` guards and no dual code path.
+  the currently validated watch target is 27.0. The owner has directed a watchOS 27.3 target uplift,
+  which is pending implementation and validation and does not add a watch Siri surface. Use the
+  preview symbols directly, with no `@available` guards and no dual code path.
 - Annotate the five read-only intents in 9a, and the lifecycle and Siri **write** intents in 9b, for
   the confirmed contracts. The existing finish intent stays an open-finish action; a new finish intent
   collects sRPE and completes. Every write calls the same route and validation as the app. Symptom logging is
@@ -57,6 +59,8 @@ cross-repository scope and gates are in the
    4 skipped, 0 failures, zero compiler warnings (one permitted AppIntents tool notice). The Skills
    bundle validator passed, and the run includes the write-contract tests added for the 9b routes
    (`d0d139e`, `2cda693`, `838b077`, `2465137`). Documentation-only commits followed the build.
+5. [x] App installed on the physical iPhone running iOS 27.3 (owner-reported 2026-12-05; this does
+   not establish Siri runtime acceptance).
 
 **27.3 CI (2026-12-04):** `scripts/ci.sh` passed on the `siri-intelligence` working tree with Xcode
 27.3 (27C5035i) and an iOS 27.3 simulator. `StrengthWatch` and `StrengthApp` built; the simulator
@@ -64,7 +68,7 @@ unit suite ran 707 tests, with 4 skipped and 0 failures. The Skills package tree
 build. The one App Intents metadata notice for the UI-test target is the documented non-compiler
 notice; no compiler warnings were reported.
 
-Preconditions 1–3 now permit integrated preview validation, and simulator CI is green. This is not
+Preconditions 1–5 now permit integrated preview validation, and simulator CI is green. This is not
 physical Siri acceptance: the `SiriEvaluations` UI suite, Siri skill discovery, write/conflict flows,
 and owner device acceptance remain outstanding. Adoption and merging remain gated on that evidence
 and owner approval.
@@ -116,12 +120,14 @@ and owner approval.
 
 - **Applied on `siri-intelligence` per owner instruction (2026-12-04):** set the iPhone app,
   extensions, tests and Swift package platform to iOS 27.3; set CI to Xcode 27.3 and make
-  `scripts/ci.sh` assert the new minimum. Leave `WATCHOS_DEPLOYMENT_TARGET` and the package's
-  watchOS platform at 27.0 because the watch keeps its existing stable intents. No per-declaration
-  availability guards or older-iOS fallback path.
+  `scripts/ci.sh` assert the new minimum. The validated watch target remained at 27.0 for this run.
+  No per-declaration availability guards or older-iOS fallback path.
 - **Verified (2026-12-04):** Xcode 27.3 reports build 27C5035i; effective deployment targets are
   iOS 27.3 and watchOS 27.0. The complete `scripts/ci.sh` simulator gate passes (707 tests, 4
   skipped, 0 failures).
+- **Planned per owner direction (2026-12-05):** raise `WATCHOS_DEPLOYMENT_TARGET` and the Swift
+  package watchOS platform from 27.0 to 27.3. This is not yet implemented or validated; rerun the
+  watch build and full simulator CI after the target/runtime uplift.
 - The Xcode 27 project format remains unchanged.
 - Any Siri capability/Info.plist key required by the 27.3 SDK is added only after the SDK check —
   do not guess an entitlement.
@@ -247,7 +253,8 @@ For a question about overall current training, use the training overview skill. 
 
 - `StrengthAppUITests/StrengthAppSiriEvaluations.swift` uses the 27.3 Swift Testing evaluation API
   for the five read-only tools, parameter resolution, paraphrases and the unknown-exercise
-  clarification path. It is source-only here: no Xcode compile or device run is available.
+  clarification path. Its target compiled in the 2026-12-04 Xcode 27.3 simulator CI run, but the
+  suite was not run.
 - The suite asserts tool selection and parameters, not seeded runtime values or an empty-window
   response. Unit tests cover digest-card values against supplied provider envelopes. The full
   physical-device matrix, runtime value grounding and seed discipline remain in
@@ -383,8 +390,9 @@ decision 2026-12-01). Bulk import and profile editing stay app-only.
 - **Out of scope.** watchOS 27.3 does not receive the Siri SDK, so this pass claims no watch Siri
   surface. The watch keeps its existing stable intents (Action button, open-finish, and the watch
   overview/progression/review intents), its own app, and its snippets stay on the phone.
-- The watch deployment target stays at 27.0; no watch intent is annotated, evaluated or accepted for
-  Siri, and this is recorded rather than left conditional.
+- The currently validated watch deployment target is 27.0. The owner directed an upgrade to
+  watchOS 27.3 on 2026-12-05; implementing and validating that target uplift remains pending. It
+  does not add a watch Siri surface; no watch intent is annotated, evaluated or accepted for Siri.
 
 ## 9. Privacy and security
 
@@ -438,7 +446,9 @@ decision 2026-12-01). Bulk import and profile editing stay app-only.
 Create `docs/acceptance/device/17-int-9-siri-ai.md` at acceptance and add the row to
 `DEVICE-ACCEPTANCE.md`. Checklist:
 
-- [ ] Install and launch on iOS 27.3; the app still builds from a clean checkout on Xcode 27.3.
+- [x] Install the app on the physical iPhone running iOS 27.3 (owner-reported 2026-12-05).
+- [ ] Launch and complete device acceptance; verify the app builds from a clean checkout on Xcode
+     27.3.
 - [ ] Free-form Siri answers each read-only question with the same deterministic values as the
       shortcut phrases.
 - [ ] Snippet cards render; Spotlight finds an exercise and opens the app.
@@ -493,8 +503,12 @@ finish and form-rating contracts carry a note only when the athlete dictates it,
 is loosened to match. The set-identification, readiness-registry and settings/substitution protocols
 in §6 are normative, and skills runtime acceptance is separate from static validation.
 
-**Decided 2026-12-02:** watchOS 27.3 does not receive the Siri SDK. Watch Siri is out of scope, the
-watch deployment target stays at 27.0, and no watch intent is annotated or accepted for Siri.
+**Decided 2026-12-02:** watchOS 27.3 does not receive the Siri SDK. Watch Siri is out of scope and
+no watch intent is annotated or accepted for Siri.
+
+**Owner direction 2026-12-05 (pending):** upgrade the watch deployment target to watchOS 27.3. This
+supersedes only the prior 27.0 target decision; watch Siri remains out of scope. Implementation and
+validation are still required.
 
 ## 14. References
 

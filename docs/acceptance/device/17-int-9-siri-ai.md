@@ -164,12 +164,14 @@ Two mitigations are in the source:
   workout in StrengthApp", plus "Review my week in StrengthApp" beside "Weekly review in StrengthApp".
   Seven phrases in total, inside the ten-phrase cap; `scripts/check-shortcut-phrases.sh` passes and
   the watch scheme builds with zero warnings.
-- These phrases only reach the watch once that build is installed. Installing replaces the watch app
-  and clears its HealthKit authorisation, so it is an owner decision.
+- Installed on 2026-12-05 at the owner's direction: iPhone `StrengthApp`
+  `20261205T114808Z-5c2f944` and watch `StrengthWatch` version 1.191 (watch content stamp
+  `w4ffc1442f2ba`). Replacing the watch app clears its HealthKit authorisation, so the watch needs a
+  re-grant; the owner approved that cost.
 
-To use the installed build without reinstalling: open the watch app once, then say
-"How long was my last workout in StrengthApp" — the phrase that was already registered and accepted
-on 2026-11-15.
+After installing, open the watch app once so the shortcuts register, then say one of the phrases
+above. Watch Siri still will not answer a paraphrase such as "using the StrengthApp, how did my last
+workout go"; say the phrasing itself.
 
 ## Checklist
 

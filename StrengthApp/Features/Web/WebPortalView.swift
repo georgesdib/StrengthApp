@@ -4,13 +4,10 @@ import WebKit
 
 /// Displays the active paired server's unauthenticated web UI in the Web tab.
 ///
-/// The Web tab uses the currently selected Home or Away server URL. It does not attach the
-/// Keychain credential used by native API requests. Its single custom header row contains the
-/// app-return and refresh controls; Back to app returns to Today.
+/// The Web tab uses the currently selected Home or Away server URL without attaching the
+/// Keychain credential used by native API requests.
 struct WebPortalView: View {
     @ObservedObject var model: AppModel
-    /// Returns to the native app tab selected by the host.
-    let onBackToApp: () -> Void
     @StateObject private var browser = WebPortalBrowser()
 
     private var serverURL: URL? {
@@ -26,26 +23,6 @@ struct WebPortalView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Button {
-                    onBackToApp()
-                } label: {
-                    Label("Back to app", systemImage: "chevron.left")
-                }
-                .accessibilityIdentifier("web-back-to-app")
-
-                Spacer()
-
-                Button(action: { browser.reload() }) {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .accessibilityLabel("Refresh web UI")
-            }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
-            .background(.regularMaterial)
-            .zIndex(1)
-
             Group {
                 if let serverURL {
                     WebPortalRepresentable(browser: browser)

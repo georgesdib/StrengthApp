@@ -62,9 +62,7 @@ struct MainTabView: View {
             ExplainView(model: model)
                 .tabItem { Label("Explain", systemImage: "doc.text.magnifyingglass") }
                 .tag(AppTab.explain)
-            WebPortalView(model: model) {
-                model.selectedTab = .today
-            }
+            WebPortalView(model: model)
                 .tabItem { Label("Web", systemImage: "globe") }
                 .tag(AppTab.web)
             SettingsView(model: model)

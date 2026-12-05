@@ -77,9 +77,9 @@ server may require pairing again. A Tailscale HTTPS URL should use the MagicDNS 
 raw 100.x address.
 
 The **Web** tab opens that active server's web UI in the tab. It is unauthenticated and does not
-receive the app's Keychain credential. The bottom tab bar is hidden while viewing Web; one top row
-contains **Back to app** and **Refresh**. **Back to app** returns to Today and restores the tab bar.
-Keep the server on a trusted network; do not expose its web UI to the public Internet.
+receive the app's Keychain credential. The bottom tab bar is hidden while viewing Web, and the web
+page fills the available space. Keep the server on a trusted network; do not expose its web UI to
+the public Internet.
 
 ## 4. Daily workout flow
 

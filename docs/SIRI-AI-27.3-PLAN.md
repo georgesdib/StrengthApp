@@ -1,6 +1,8 @@
 # SIRI AI 27.3 — IMPLEMENTATION, TEST AND DEVICE-ACCEPTANCE PLAN
 
-**Status:** iOS 27.3 / watchOS 27.0 configuration is active on `siri-intelligence`; a watchOS 27.3
+**Status:** iOS 27.3 / watchOS 27.0 configuration is on `development` — the `siri-intelligence` branch
+was merged there on 2026-12-05 and deleted in the portfolio, the iOS client and the backend; a
+watchOS 27.3
 uplift is planned but not yet applied. The owner accepted portfolio `ADR-INT-024`, reported the
 iPhone on iOS 27.3, and confirmed the app was installed on the iPhone on 2026-12-05. On 2026-12-04,
 `scripts/ci.sh` passed with Xcode 27.3 (27C5035i) and the iOS 27.3 simulator: the `StrengthWatch`
@@ -17,11 +19,11 @@ catalogue name instead. The owner ran the Siri-spoken retest of the regrouped wr
 on 2026-12-05 and reported them done; the exact iOS build, Xcode build and clean-checkout evidence are
 recorded in the acceptance record. The watchOS 27.3 target uplift remains open, and `development`
 already carries the Siri commits.
-Work happens on branch `siri-intelligence` in this
-repository, with the coordinated portfolio branch of the same name. The branch was merged to
-`development` on 2026-11-30 carrying only INT-14 (`MODEL-ESTIMATES.md`) and this draft, and again
-on 2026-12-02 carrying the SDK-independent prework (skills bundle, validator, write-contract tests);
-**no Siri preview code merges to `development` before physical-device acceptance and owner approval.**
+Work is on `development` in this repository, with the matching portfolio branch of the same name
+until 2026-12-05. The `siri-intelligence` branch was merged to `development` on 2026-11-30 carrying
+only INT-14 (`MODEL-ESTIMATES.md`) and this draft, again on 2026-12-02 carrying the SDK-independent
+prework (skills bundle, validator, write-contract tests), and finally on 2026-12-05 with the Siri
+preview code after physical-device acceptance and the owner's Siri-spoken retest.
 The watch has no Siri surface; watchOS 27.3 does not receive the Siri SDK. The canonical
 cross-repository scope and gates are in the
 [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/TRAINING-INTELLIGENCE.md)
@@ -47,13 +49,13 @@ cross-repository scope and gates are in the
 
 ## 2. Branch, preconditions and environment
 
-- Siri source work continues on branch `siri-intelligence`; the matching portfolio branch carries the
-  plan and ADR. Preview source remains branch-only until physical-device acceptance and owner approval. The
-  branch was merged to `development` on 2026-11-30 with INT-14 only, because INT-14 has no 27.3 dependency.
-- No preview code is written on `development`.
+- Siri source work moved from branch `siri-intelligence` to `development` on 2026-12-05; the branch is
+  deleted in this repository, the portfolio and the backend. Preview source stayed branch-only until
+  the physical-device acceptance of 2026-12-05, and the merge landed after it. The earlier
+  `development` merge on 2026-11-30 carried INT-14 only, because INT-14 has no 27.3 dependency.
 - The owner authorized the iOS deployment-target and CI uplift on 2026-12-04 and accepted
-  `ADR-INT-024`; the uplift is applied on `siri-intelligence`. Simulator CI does not establish
-  physical-device acceptance or authorize merging preview code to `development`.
+  `ADR-INT-024`; the uplift is applied on `development`. Simulator CI does not establish
+  physical-device acceptance, which is why the acceptance record carries the device evidence.
 - Cross-repository links point at `development`, where these documents now live.
 
 **Preconditions for integrated preview validation and adoption.**
@@ -86,8 +88,9 @@ the manual physical-device acceptance matrix passed. The automated `SiriEvaluati
 asked for a lookback window once, and later routed three other prompts to a neighbouring tool or a
 clarification. The tool accepts a missing week count and falls back to four weeks (focused unit test),
 and the gate now covers one canonical phrase per tool so the suite measures product behaviour instead
-of model variance. Exact OS/build/SDK and seed metadata are not recorded. Physical retest, adoption
-and merging remain gated on the remaining evidence and owner approval.
+of model variance. Exact OS/build/SDK are recorded in the acceptance record; the automated suite is
+seed-free. The owner confirmed the Siri-spoken retest on 2026-12-05, the work is merged to
+`development`, and only the watchOS 27.3 target uplift and the approval record remain open.
 
 ## 3. What already exists
 

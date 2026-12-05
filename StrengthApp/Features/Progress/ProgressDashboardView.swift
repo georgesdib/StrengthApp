@@ -147,12 +147,20 @@ struct ProgressDashboardView: View {
                         }
                     }
 
-                    Section("Back symptom") {
-                        if let level = progress.back.level {
-                            LabeledContent("Level", value: "\(level)")
-                            LabeledContent("Date", value: progress.back.date ?? "—")
+                    Section("Symptoms") {
+                        if let symptoms = progress.symptoms, !symptoms.isEmpty {
+                            ForEach(symptoms) { row in
+                                HStack {
+                                    Text(row.date)
+                                    Text(row.regionLabel)
+                                    Spacer()
+                                    Text(row.severity)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .font(.callout)
+                            }
                         } else {
-                            Text("No recent back-symptom reading.")
+                            Text("None logged.")
                                 .foregroundStyle(.secondary)
                         }
                     }

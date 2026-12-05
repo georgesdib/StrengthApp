@@ -31,7 +31,7 @@ final class WeeklyReviewTests: XCTestCase {
       "evidence": [],
       "observations": [{"family": "rir", "text": "RIR was below band.", "gate": "signal",
                         "n": 2, "evidence_id": "ev:1", "limitations": ["Descriptive only."]}],
-      "coverage": {"sessions_considered": 2, "planned_sessions": "not_tracked"},
+      "coverage": {"sessions_considered": 2},
       "missing": ["no observation passed its evidence gate"],
       "limitations": ["Attendance is target-based."],
       "quality_flags": ["incomplete"],

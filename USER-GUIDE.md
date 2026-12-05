@@ -331,11 +331,13 @@ is session-only: closing the sheet, or asking for a new critique, discards it.
 ## 7. Progress and Exercise Library
 
 - **Progress** shows the server's descriptive dashboard: sRPE coverage, performance points,
-  weekly volume, attendance and back-symptom summary over the selected window.
+  weekly volume, attendance and the recent symptom readings over the selected window — every
+  region, newest first, with a severity label, or "None logged."
 - **Progress → Weekly review** shows the server's deterministic Monday–Sunday package: activity,
   adherence, sessions, main-lift progression, volume, readiness coverage, programme state and up to
   two gated observations, with coverage and limitations. It is read-only and has no model; an empty
-  week says so instead of showing zeros.
+  week says so instead of showing zeros. The status line and the volume badge explain their own
+  labels in place; attendance is target-based, with no planned-session calendar.
 - **Settings → Exercises** provides a searchable catalogue, exercise configuration, server e1RM
   and paginated working-set history.
 - Catalogue/configuration is cached for the app session; entering an exercise fetches e1RM and

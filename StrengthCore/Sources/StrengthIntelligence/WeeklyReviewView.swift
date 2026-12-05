@@ -76,6 +76,11 @@ public struct WeeklyReviewView: View {
                                 systemImage: "exclamationmark.circle", tint: .orange)
                 }
             }
+            if let note = statusExplanation(envelope) {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if envelope.status == "no_data" {
                 Text("No completed session in this week. This is missing data, not a negative result.")
                     .font(.callout)
@@ -217,6 +222,9 @@ public struct WeeklyReviewView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                Text(volumeExplanation(status))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 if let coverage = value["coverage"]?.objectValue,
                    let observed = coverage["observed_weeks"]?.intValue,
                    let denominator = coverage["denominator"]?.intValue {
@@ -396,7 +404,7 @@ public struct WeeklyReviewView: View {
         switch status {
         case "within_budget", "within", "optimal": return .green
         case "above_budget", "over": return .orange
-        case "mixed", "under": return .yellow
+        case "below_budget", "mixed", "under": return .yellow
         default: return .secondary
         }
     }
@@ -415,6 +423,47 @@ public struct WeeklyReviewView: View {
             parts.append("substitute \(lift) +\(increase)")
         }
         return parts.joined(separator: " · ")
+    }
+
+    /// One sentence explaining the envelope status and any `incomplete` quality flag.
+    ///
+    /// The wording only restates what the server means by each value; the client decides
+    /// nothing. A no-data week is explained by its own paragraph, so it returns nil here.
+    private func statusExplanation(_ envelope: IntelligenceEnvelope) -> String? {
+        var parts: [String] = []
+        switch envelope.status {
+        case "ok":
+            parts.append("ok means the week has enough data to report; it is not a judgement of the training.")
+        case "insufficient":
+            parts.append("insufficient means some sections had too little data to report.")
+        default:
+            break
+        }
+        if envelope.qualityFlags?.contains("incomplete") == true {
+            parts.append("incomplete means a session ended with prescribed work missing or short.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    /// One sentence describing what the rolling Volume badge is summarising.
+    ///
+    /// The label comes from the server; this only makes its vocabulary readable in place.
+    private func volumeExplanation(_ status: String) -> String {
+        switch status {
+        case "within_budget":
+            return "Every targeted pattern is inside its target range."
+        case "above_budget":
+            return "At least one pattern is above its target range."
+        case "below_budget":
+            return "Every targeted pattern is below its target range."
+        case "mixed":
+            return "No pattern is above its target range, but they disagree: some targeted "
+                + "patterns are below range and some are inside it."
+        case "untargeted":
+            return "No pattern in this window has a target range to compare."
+        default:
+            return "No pattern had enough data to compare."
+        }
     }
 
     private func statusIcon(_ status: String) -> String {

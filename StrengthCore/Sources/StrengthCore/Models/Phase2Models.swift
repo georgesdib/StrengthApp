@@ -421,6 +421,10 @@ public struct PlanRequestAck: Decodable {
 public struct PlanErrorBody: Decodable, Equatable {
     public let code: String
     public let message: String
+    /// Per-session identities and the reason each is unavailable, when the server has them.
+    public let reasons: [String: String]?
+    /// Owner-facing recovery options; empty or absent for failures that have none.
+    public let suggestions: [String]?
 }
 
 /// The authoritative read: status is queued, building, ready, error or none.
@@ -742,6 +746,7 @@ public struct ProgressResponse: Decodable {
     public let performance: ProgressPerformance
     public let volume: [ProgressVolume]
     public let back: ProgressBack
+    public let symptoms: [ProgressSymptom]?
     public let attendance: ProgressAttendance
     public let note: String?
 }
@@ -780,6 +785,20 @@ public struct ProgressVolume: Decodable, Identifiable {
 public struct ProgressBack: Decodable {
     public let level: Int?
     public let date: String?
+}
+
+/// One non-zero symptom reading for the Progress list.
+///
+/// The server picks the rows and supplies the display labels; the client only formats them.
+public struct ProgressSymptom: Decodable, Identifiable {
+    public let logId: Int
+    public let date: String
+    public let region: String
+    public let regionLabel: String
+    public let level: Int
+    public let severity: String
+
+    public var id: Int { logId }
 }
 
 public struct ProgressAttendance: Decodable {

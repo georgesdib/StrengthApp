@@ -9,11 +9,12 @@
 # Environment overrides:
 #   SERVER_DIR       server checkout (default: sibling strength-training-app)
 #   WATCH_SIMULATOR  watch simulator name (default: first available Apple Watch)
-#   DERIVED_DATA     derived-data path (default: .build/DerivedData)
+#   DERIVED_DATA     derived-data path (default: .build/DerivedData, the one shared path)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/require-xcode-27.3.sh"
+source "$SCRIPT_DIR/derived-data.sh"
 
 cd "$SCRIPT_DIR/.."
 APP_DIR="$PWD"
@@ -23,7 +24,6 @@ PORT="${SMOKE_PORT:-8011}"
 # The watch simulator does not share the Mac's loopback; reach the server by LAN address.
 HOST_IP="${SMOKE_HOST_IP:-$(ipconfig getifaddr en0 2>/dev/null || echo 127.0.0.1)}"
 BASE="http://$HOST_IP:$PORT"
-DERIVED_DATA="${DERIVED_DATA:-$APP_DIR/.build/DerivedData}"
 
 if [[ ! -x "$SERVER_DIR/.venv/bin/strength-coach" ]]; then
   echo "error: server checkout not found at $SERVER_DIR" >&2

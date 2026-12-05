@@ -238,21 +238,29 @@ The repository tracks `project.xcproj` rather than a `project.pbxproj`; Xcode 27
 # What exists: four targets and two shared schemes.
 xcodebuild -list -project StrengthApp.xcodeproj
 
+Every command below reuses one shared derived-data path, `.build/DerivedData` (defined by
+`scripts/derived-data.sh`, override with `DERIVED_DATA`). Keep it shared — a per-task path starts
+cold and multiplies disk use. `./scripts/clean-build.sh` removes it.
+
 # Build the app for a simulator. This also builds and embeds StrengthWatch.app.
 xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' build
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -derivedDataPath .build/DerivedData build
 
 # Build the watch app on its own (use an available watch simulator id).
 xcodebuild -project StrengthApp.xcodeproj -scheme StrengthWatch \
-  -destination 'platform=watchOS Simulator,id=<watch-simulator-id>' build
+  -destination 'platform=watchOS Simulator,id=<watch-simulator-id>' \
+  -derivedDataPath .build/DerivedData build
 
 # Run every unit test.
 xcodebuild test -project StrengthApp.xcodeproj -scheme StrengthApp \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -only-testing:StrengthAppTests
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -derivedDataPath .build/DerivedData -only-testing:StrengthAppTests
 
 # Run one test while iterating.
 xcodebuild test -project StrengthApp.xcodeproj -scheme StrengthApp \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -derivedDataPath .build/DerivedData \
   -only-testing:StrengthAppTests/Phase2AppModelTests/testIssueStartSetAndCompleteFlow
 ```
 
@@ -263,7 +271,7 @@ Install and launch the built app by hand (the UI test does this itself when it i
 
 ```bash
 xcrun simctl boot 'iPhone 18 Pro'
-xcrun simctl install 'iPhone 18 Pro' <DerivedData>/Build/Products/Debug-iphonesimulator/StrengthApp.app
+xcrun simctl install 'iPhone 18 Pro' .build/DerivedData/Build/Products/Debug-iphonesimulator/StrengthApp.app
 xcrun simctl launch 'iPhone 18 Pro' com.georgesdibpersonalteam.StrengthApp
 ```
 

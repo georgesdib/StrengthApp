@@ -26,14 +26,18 @@
 #   KEEP_WORKTREE  1 keeps the REF worktree after a successful install
 #   APP_PATH       install this .app instead of building
 #   BUILD=0        skip the build; requires APP_PATH or a previous build in DERIVED_DATA
-#   DERIVED_DATA   build directory (default: .build/device inside the build root)
+#   DERIVED_DATA   build directory (default: .build/DerivedData, the one shared path; a
+#                  REF build keeps its derived data inside its throwaway worktree)
 #   LAUNCH=1       launch after install (same as --launch)
 #   PROFILE_RESIGN_HOURS  rebuild from clean when an embedded profile has fewer hours left than
 #                  this (default: 48; 0 disables the forced rebuild)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Captured before derived-data.sh fills in the shared default.
+DERIVED_DATA_EXPLICIT="${DERIVED_DATA:-}"
 source "$SCRIPT_DIR/require-xcode-27.3.sh"
+source "$SCRIPT_DIR/derived-data.sh"
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -129,7 +133,15 @@ if [[ -n "$REF" ]]; then
   echo "ref:    $REF ($ref_sha) -> $BUILD_ROOT"
 fi
 
-DERIVED_DATA="${DERIVED_DATA:-$BUILD_ROOT/.build/device}"
+# A REF build runs in a throwaway worktree, so it keeps its derived data (and its cold-build
+# cost) inside that worktree and discards both together. Every other build reuses the one shared
+# path, so a later build is incremental. An explicit DERIVED_DATA always wins.
+if [[ -n "$DERIVED_DATA_EXPLICIT" ]]; then
+  DERIVED_DATA="$DERIVED_DATA_EXPLICIT"
+elif [[ -n "$REF" ]]; then
+  DERIVED_DATA="$BUILD_ROOT/.build/DerivedData"
+fi
+export DERIVED_DATA
 
 if [[ -z "${APP_PATH:-}" ]]; then
   APP_PATH="$DERIVED_DATA/Build/Products/$CONFIGURATION-iphoneos/StrengthApp.app"

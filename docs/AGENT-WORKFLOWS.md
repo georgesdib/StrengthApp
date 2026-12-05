@@ -34,9 +34,15 @@ xcodebuild test needs pseudo-terminal access. Under the sandbox it fails with
 IDEPseudoTerminalDomain code 7; request danger-full-access for that invocation, do not keep
 retrying under workspace-write. Do not run sudo xcode-select -s.
 
-Use a fresh derived-data path for a clean gate. Disable macro sandbox nesting when needed:
+Every script and command builds into one shared derived-data path, `.build/DerivedData`, resolved
+by `scripts/derived-data.sh`. Reuse it: a per-task path (`.build/agent-fix`, `.build/DerivedData-live`, ...)
+starts cold and multiplies disk use — that pattern filled the disk on 2026-12-05. Override
+`DERIVED_DATA` only for a throwaway path (CI runners use an ephemeral temp directory). For a clean
+gate, remove the shared path with `scripts/clean-build.sh` instead of inventing another one.
 
-    OTHER_SWIFT_FLAGS='-disable-sandbox -Xcc -fmodules-cache-path=<derived>/clang-module-cache'
+Disable macro sandbox nesting when needed:
+
+    OTHER_SWIFT_FLAGS='-disable-sandbox -Xcc -fmodules-cache-path=.build/DerivedData/clang-module-cache'
 
 ## 3. Build and test lanes
 
@@ -53,14 +59,14 @@ Focused unit run:
 
     xcodebuild test -project StrengthApp.xcodeproj -scheme StrengthApp \
       -destination 'platform=iOS Simulator,id=<simulator-id>' \
-      -derivedDataPath <derived> -only-testing:StrengthAppTests \
-      OTHER_SWIFT_FLAGS='-disable-sandbox -Xcc -fmodules-cache-path=<derived>/clang-module-cache'
+      -derivedDataPath .build/DerivedData -only-testing:StrengthAppTests \
+      OTHER_SWIFT_FLAGS='-disable-sandbox -Xcc -fmodules-cache-path=.build/DerivedData/clang-module-cache'
 
 Watch-only build:
 
     xcodebuild -project StrengthApp.xcodeproj -scheme StrengthWatch \
       -destination 'platform=watchOS Simulator,id=<watch-simulator-id>' \
-      -derivedDataPath <derived> build
+      -derivedDataPath .build/DerivedData build
 
 Install the watch app on a paired physical watch:
 
@@ -151,7 +157,7 @@ Release compile:
 
     xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \
       -configuration Release -destination 'platform=iOS Simulator,id=<simulator-id>' \
-      -derivedDataPath <derived> build CODE_SIGNING_ALLOWED=NO
+      -derivedDataPath .build/DerivedData build CODE_SIGNING_ALLOWED=NO
 
 **Warnings are defects.** Both schemes must build with zero compiler warnings. Confirm with a
 clean build of each scheme, or rely on `scripts/ci.sh`, which passes

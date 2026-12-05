@@ -5,25 +5,24 @@
 # reproduce CI locally. Environment overrides:
 #   DESTINATION        xcodebuild destination (default: platform=iOS Simulator,name=iPhone 18 Pro)
 #   WATCH_DESTINATION  watch xcodebuild destination (default: first available Apple Watch)
-#   DERIVED_DATA       derived-data path (default: .build/DerivedData)
+#   DERIVED_DATA       derived-data path (default: .build/DerivedData, the one shared path)
 #   ONLY_TESTING       test target or class filter (default: StrengthAppTests)
 #   RESULT_BUNDLE      optional .xcresult path; must not already exist
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/require-xcode-27.3.sh"
+source "$SCRIPT_DIR/derived-data.sh"
 
 cd "$(dirname "$0")/.."
 
 DESTINATION="${DESTINATION:-platform=iOS Simulator,name=iPhone 18 Pro}"
-DERIVED_DATA="${DERIVED_DATA:-$PWD/.build/DerivedData}"
 ONLY_TESTING="${ONLY_TESTING:-StrengthAppTests}"
 
 if [[ -z "${WATCH_DESTINATION:-}" ]]; then
   watch_udid=$(xcrun simctl list devices available --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x.get('isAvailable') and x['name'].startswith('Apple Watch')))")
   WATCH_DESTINATION="id=$watch_udid"
 fi
-WATCH_DERIVED_DATA="${WATCH_DERIVED_DATA:-$DERIVED_DATA-watch}"
 
 # A filled-in LiveConfig carries a real server address and a one-use pairing code. CI must never
 # pair a device or write to a real database, and a filled copy must never be committed.
@@ -54,7 +53,7 @@ echo "Watch simulator: $WATCH_DESTINATION"
 WARNING_FLAGS=(SWIFT_TREAT_WARNINGS_AS_ERRORS=YES GCC_TREAT_WARNINGS_AS_ERRORS=YES)
 
 xcodebuild -project StrengthApp.xcodeproj -scheme StrengthWatch \
-  -destination "$WATCH_DESTINATION" -derivedDataPath "$WATCH_DERIVED_DATA" \
+  -destination "$WATCH_DESTINATION" -derivedDataPath "$DERIVED_DATA" \
   "${WARNING_FLAGS[@]}" build
 
 xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \

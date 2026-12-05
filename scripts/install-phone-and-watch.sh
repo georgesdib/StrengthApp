@@ -114,7 +114,8 @@ if [[ "$phone_needed" == "1" ]]; then
     phone_args+=(--launch)
   fi
   # BUILD=1 is explicit: the combined script always builds the app before deciding what to
-  # install, so an old .build/device bundle cannot be mistaken for the current commit.
+  # install, so an older bundle in the shared derived-data path cannot be mistaken for the
+  # current commit.
   if ! BUILD=1 CONFIGURATION="$CONFIGURATION" "$ROOT/scripts/install-iphone.sh" ${phone_args[@]+"${phone_args[@]}"}; then
     echo "error: the iPhone install failed" >&2
     exit 1
@@ -130,7 +131,7 @@ if [[ "$watch_needed" == "1" ]]; then
     # install-iphone.sh just built the embedded watch app with this identity.
     watch_build=0
   else
-    embedded="$ROOT/.build/device/Build/Products/$CONFIGURATION-iphoneos/StrengthApp.app/Watch/StrengthWatch.app"
+    embedded="$ROOT/.build/DerivedData/Build/Products/$CONFIGURATION-iphoneos/StrengthApp.app/Watch/StrengthWatch.app"
     embedded_stamp=""
     if [[ -f "$embedded/Info.plist" ]]; then
       embedded_stamp=$(/usr/libexec/PlistBuddy -c 'Print :StrengthBuildStamp' "$embedded/Info.plist" 2>/dev/null || true)

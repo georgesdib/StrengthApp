@@ -32,7 +32,7 @@
 #                  reachable, else a generic iOS device)
 #   CONFIGURATION  Release (default) or Debug
 #   APP_PATH       install this StrengthWatch.app instead of the one embedded in the phone build
-#   DERIVED_DATA   build directory (default: .build/device)
+#   DERIVED_DATA   build directory (default: .build/DerivedData, the one shared path)
 #   BUILD=0        skip the build; the bundle must still be newer than the watch sources
 #   FORCE=1        install even when the bundle is older than the watch sources, or unchanged
 #   LAUNCH=1       launch the watch app after install (same as --launch)
@@ -40,11 +40,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/require-xcode-27.3.sh"
+source "$SCRIPT_DIR/derived-data.sh"
 
 cd "$(dirname "$0")/.."
 
 CONFIGURATION="${CONFIGURATION:-Release}"
-DERIVED_DATA="${DERIVED_DATA:-$PWD/.build/device}"
 BUILD="${BUILD:-1}"
 FORCE="${FORCE:-0}"
 LAUNCH="${LAUNCH:-0}"
@@ -192,7 +192,8 @@ fi
 # --- Locate the bundle ------------------------------------------------------------------------
 
 if [[ -z "${APP_PATH:-}" ]]; then
-  # Prefer the repo-local device build, then fall back to Xcode's DerivedData location.
+  # Prefer the shared derived-data path, then fall back to the pre-shared layout and Xcode's
+  # DerivedData location so a bundle built before this change is still found.
   for candidate in \
     "$DERIVED_DATA/Build/Products/$CONFIGURATION-iphoneos/$WATCH_APP_RELATIVE" \
     "$PWD/.build/device/Build/Products/$CONFIGURATION-iphoneos/$WATCH_APP_RELATIVE" \

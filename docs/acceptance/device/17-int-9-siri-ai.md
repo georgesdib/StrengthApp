@@ -121,12 +121,15 @@ replacing the interim workaround that accepted a free-text exercise name and mat
 - `StrengthApp` generic iOS `build-for-testing`: **TEST BUILD SUCCEEDED**, 0 warnings.
 - `IntentDigestTests` plus `IntentReturnValueTests`: **25 tests, 0 failures**.
 
-**Environment prerequisites that are not met on this machine:**
+**Simulator gate — passed (2026-12-05).** The watchOS 27.3 runtime (`24S5296d`) was installed, so the
+full `scripts/ci.sh` gate now runs with the watch leg on an Apple Watch Series 12 (46 mm) 27.3
+simulator: Xcode 27.3 (`27C5035i`), both schemes built with warnings as errors, **708 tests, 4
+skipped, 0 failures**, `TEST SUCCEEDED`. The only warning-shaped line is the documented
+`appintentsmetadataprocessor` notice for the UI-test bundle.
 
-- No watchOS 27.3 **simulator runtime** is installed — only watchOS 27.2 — so no watch-simulator run,
-  and therefore no `scripts/ci.sh` watch leg, can pass until that runtime is downloaded.
-- The owner's Apple Watch reports **watchOS 27.2.1** (build `24S132`). A 27.3-target watch app cannot
-  be installed on it until the watch is updated. Nothing was installed on the watch.
+**Remaining prerequisite:** the owner's Apple Watch reports **watchOS 27.2.1** (build `24S132`). A
+27.3-target watch app cannot be installed on it until the watch is updated. Nothing was installed on
+the watch.
 
 **Port assessment — what cannot move to watchOS 27.3, with SDK evidence:**
 

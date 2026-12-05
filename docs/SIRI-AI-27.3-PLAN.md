@@ -3,7 +3,8 @@
 **Status:** iOS 27.3 / watchOS 27.3 configuration is on `development` — the `siri-intelligence` branch
 was merged there on 2026-12-05 and deleted in the portfolio, the iOS client and the backend. The
 watchOS 27.3 uplift was applied on 2026-12-05, which also ports the described `ExerciseEntity` to the
-watch. The owner accepted portfolio `ADR-INT-024`, reported the
+watch; `scripts/ci.sh` then passed on Xcode 27.3 with the watch leg on a watchOS 27.3 simulator
+(708 tests, 4 skipped, 0 failures). The owner accepted portfolio `ADR-INT-024`, reported the
 iPhone on iOS 27.3, and confirmed the app was installed on the iPhone on 2026-12-05. On 2026-12-04,
 `scripts/ci.sh` passed with Xcode 27.3 (27C5035i) and the iOS 27.3 simulator: the `StrengthWatch`
 and `StrengthApp` schemes built, and 707 tests passed with 4 skipped and 0 failures. On 2026-12-05,

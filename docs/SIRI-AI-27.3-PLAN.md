@@ -147,7 +147,8 @@ seed-free. The owner confirmed the Siri-spoken retest on 2026-12-05, the work is
 
 ## 4. Project and CI changes
 
-- **Applied on `siri-intelligence` per owner instruction (2026-12-04):** set the iPhone app,
+- **Applied on 2026-12-04 per owner instruction (then on `siri-intelligence`, now on
+  `development`):** set the iPhone app,
   extensions, tests and Swift package platform to iOS 27.3; set CI to Xcode 27.3 and make
   `scripts/ci.sh` assert the new minimum. The validated watch target remained at 27.0 for this run.
   No per-declaration availability guards or older-iOS fallback path.

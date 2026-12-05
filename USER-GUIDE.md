@@ -331,8 +331,10 @@ is session-only: closing the sheet, or asking for a new critique, discards it.
 ## 7. Progress and Exercise Library
 
 - **Progress** shows the server's descriptive dashboard: sRPE coverage, performance points,
-  weekly volume, attendance and the recent symptom readings over the selected window — every
-  region, newest first, with a severity label, or "None logged."
+  weekly volume, attendance and the current symptom reading for every region that has one —
+  newest first, with a severity label. This is a current picture, not a history: a region drops
+  out of the list once its latest reading is "None", and the section says "None logged." when no
+  region is active.
 - **Progress → Weekly review** shows the server's deterministic Monday–Sunday package: activity,
   adherence, sessions, main-lift progression, volume, readiness coverage, programme state and up to
   two gated observations, with coverage and limitations. It is read-only and has no model; an empty

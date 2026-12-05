@@ -79,9 +79,11 @@ For API, schema, authentication or client/server behaviour changes:
   `applied = true` is still startable but is shown with what was omitted and the per-slot reason;
   only `cause = injury` may use the injury-modified label, and the client never presents either
   note as full pattern coverage.
-- A `409 no_session_available` maps to `PrescriptionState.noSessionAvailable`: the app lists the
-  per-session reasons and the server's suggestions and offers the session-settings sheet. It is a
-  current-state answer, not a retryable transport failure.
+- A synchronous `409 no_session_available`, or an asynchronous plan-state `error.code =
+  no_session_available` from the worker, maps to `PrescriptionState.noSessionAvailable`: the app
+  lists the per-session reasons and the server's suggestions and offers the session-settings
+  sheet. The worker persists those reasons and suggestions in the failed request row, so a later
+  poll still has them. It is a current-state answer, not a retryable transport failure.
 - The server remains authoritative for which session is selected and which slots are omitted.
 
 ## 7. Documentation

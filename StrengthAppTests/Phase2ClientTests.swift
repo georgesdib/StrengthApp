@@ -257,6 +257,20 @@ final class Phase2ClientTests: XCTestCase {
         XCTAssertNil(readRequest.value(forHTTPHeaderField: "Idempotency-Key"))
     }
 
+    func testPlanStateDecodesNoSessionDetails() async throws {
+        let transport = StubTransport { request in
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/plans/current")
+            return (200, Data(#"{"status":"error","error":{"code":"no_session_available","message":"no session type is available","reasons":{"squat":"slot 'bench_support'"},"suggestions":["log a current symptom reading for the blocking region"]}}"#.utf8))
+        }
+        let state = try await IOSAPIClient(transport: transport).planState(session: session)
+        XCTAssertEqual(state.error?.code, "no_session_available")
+        XCTAssertEqual(state.error?.reasons?["squat"], "slot 'bench_support'")
+        XCTAssertEqual(
+            state.error?.suggestions,
+            ["log a current symptom reading for the blocking region"]
+        )
+    }
+
     func testStartAndAddSetSendSnakeCaseBodies() async throws {
         let transport = StubTransport { request in
             if request.url?.path.hasSuffix("/sets") == true {

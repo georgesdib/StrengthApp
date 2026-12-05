@@ -42,6 +42,8 @@ struct StartWorkoutShortcutIntent: AppIntent {
             return IntentAnswer.text("The workout plan is still \(progress.status). Wait for it to finish before starting.")
         case .failed(let message):
             return IntentAnswer.text(message)
+        case .noSessionAvailable(let info):
+            return IntentAnswer.text(info.message)
         case .readinessRequired, .confirmationRequired:
             return IntentAnswer.text("The workout is not ready to start. Resolve the request in StrengthApp first.")
         case .idle:

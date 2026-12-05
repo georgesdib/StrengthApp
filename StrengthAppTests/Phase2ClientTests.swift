@@ -19,6 +19,18 @@ final class Phase2ClientTests: XCTestCase {
         return dictionary
     }
 
+    func testPlanDecodesInjuryModified() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let plan = try decoder.decode(
+            PrescriptionPlan.self,
+            from: Data(#"{"items":[],"injury_modified":{"applied":true,"omitted_slots":[{"slot":"bench_support","reason":"no eligible candidate"}],"omitted_required_patterns":["horizontal_push"]}}"#.utf8)
+        )
+        XCTAssertEqual(plan.injuryModified?.applied, true)
+        XCTAssertEqual(plan.injuryModified?.omittedSlots?.first?.slot, "bench_support")
+        XCTAssertEqual(plan.injuryModified?.omittedRequiredPatterns, ["horizontal_push"])
+    }
+
     func testPlanItemChoicesListRepeatedOccurrences() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

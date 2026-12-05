@@ -173,6 +173,21 @@ struct PrescriptionPreviewView: View {
                 }
             }
 
+            if let modified = issued.plan.injuryModified, modified.applied == true,
+               let slots = modified.omittedSlots, !slots.isEmpty {
+                Section("Injury-modified session") {
+                    Label(
+                        "Omitted: \(slots.map { Self.label($0.slot) }.joined(separator: ", "))",
+                        systemImage: "bandage.fill"
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    Text("The main lift is unchanged. The omitted work has no eligible exercise under an active constraint.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             let warnings = issued.warnings + (issued.plan.warnings ?? [])
             if !warnings.isEmpty {
                 Section("Warnings") {

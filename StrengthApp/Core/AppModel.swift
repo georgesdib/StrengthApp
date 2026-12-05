@@ -59,6 +59,15 @@ final class AppModel: ObservableObject {
         case generating(PlanProgress)
         case issued(IssuedPlanResponse)
         case failed(String)
+        /// No identity has an eligible main lift. The server sends the per-session reasons and
+        /// the explicit fallbacks; this is not a retryable transient failure.
+        case noSessionAvailable(NoSessionInfo)
+    }
+
+    struct NoSessionInfo: Equatable {
+        let message: String
+        let reasons: [String: String]
+        let suggestions: [String]
     }
 
     enum RecoveryIssue: Equatable {
@@ -2559,6 +2568,19 @@ final class AppModel: ObservableObject {
                 prescriptionState = .readinessRequired(error.details ?? [:])
             case "confirmation_required":
                 prescriptionState = .confirmationRequired(error.details ?? [:])
+            case "no_session_available":
+                let details = error.details ?? [:]
+                let reasons = details["reasons"]?.objectValue?
+                    .compactMapValues { $0.stringValue } ?? [:]
+                let suggestions = details["suggestions"]?.arrayValue?
+                    .compactMap { $0.stringValue } ?? []
+                prescriptionState = .noSessionAvailable(
+                    NoSessionInfo(
+                        message: message(for: error),
+                        reasons: reasons,
+                        suggestions: suggestions
+                    )
+                )
             default:
                 handleMutation(error)
                 prescriptionState = .failed(message(for: error))

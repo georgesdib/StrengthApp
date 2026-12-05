@@ -56,6 +56,7 @@ public enum JSONValue: Codable, Equatable, Sendable {
         return nil
     }
 
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         switch self {
@@ -126,6 +127,9 @@ public struct PrescriptionPlan: Codable, Sendable {
     /// Server verdict that every load is real and no check failed. Optional: payloads issued
     /// before the field have no value, so the client must not read absence as "executable".
     public let executable: Bool?
+    /// Present when the resolver had to omit a slot with no eligible candidate. The plan is
+    /// still startable; the client must show what was omitted.
+    public let injuryModified: InjuryModified?
 
     public init(
         forDate: String?,
@@ -135,7 +139,8 @@ public struct PrescriptionPlan: Codable, Sendable {
         warnings: [String]?,
         issues: [String]?,
         topSet: TopSetStatus? = nil,
-        executable: Bool? = nil
+        executable: Bool? = nil,
+        injuryModified: InjuryModified? = nil
     ) {
         self.forDate = forDate
         self.sessionType = sessionType
@@ -145,6 +150,7 @@ public struct PrescriptionPlan: Codable, Sendable {
         self.issues = issues
         self.topSet = topSet
         self.executable = executable
+        self.injuryModified = injuryModified
     }
 
     /// Exercise ids a stored constraint refuses, read from the `CONSTRAINT_VETO:` issues.
@@ -457,6 +463,33 @@ public struct PlansStateResponse: Decodable {
             executionID: executionId,
             loadCatalogue: loadCatalogue
         )
+    }
+}
+
+/// A slot the resolver had to omit because no eligible candidate remained.
+public struct InjuryModified: Codable, Sendable, Equatable {
+    public let applied: Bool?
+    public let omittedSlots: [OmittedSlot]?
+    public let omittedRequiredPatterns: [String]?
+
+    public init(
+        applied: Bool?,
+        omittedSlots: [OmittedSlot]?,
+        omittedRequiredPatterns: [String]?
+    ) {
+        self.applied = applied
+        self.omittedSlots = omittedSlots
+        self.omittedRequiredPatterns = omittedRequiredPatterns
+    }
+}
+
+public struct OmittedSlot: Codable, Sendable, Equatable {
+    public let slot: String
+    public let reason: String?
+
+    public init(slot: String, reason: String?) {
+        self.slot = slot
+        self.reason = reason
     }
 }
 

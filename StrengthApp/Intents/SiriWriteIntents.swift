@@ -380,6 +380,8 @@ struct ScheduledDeloadIntent: AppIntent {
         switch model.prescriptionState {
         case .failed(let message):
             return IntentAnswer.text(message)
+        case .noSessionAvailable(let info):
+            return IntentAnswer.text(info.message)
         case .readinessRequired:
             return IntentAnswer.text("The server requires a readiness decision before issuing this plan. Open StrengthApp.")
         case .confirmationRequired:
@@ -436,7 +438,7 @@ struct PlanSettingsIntent: AppIntent {
             return IntentAnswer.text("Prescription requests are unavailable. Open StrengthApp to check the server connection.")
         }
         switch model.prescriptionState {
-        case .readinessRequired, .confirmationRequired, .generating:
+        case .readinessRequired, .confirmationRequired, .generating, .noSessionAvailable:
             return IntentAnswer.text("Resolve the current plan request in StrengthApp before changing its settings.")
         case .idle, .issued, .failed:
             break
@@ -494,6 +496,8 @@ struct PlanSettingsIntent: AppIntent {
             switch model.prescriptionState {
             case .failed(let message):
                 return IntentAnswer.text(message)
+            case .noSessionAvailable(let info):
+                return IntentAnswer.text(info.message)
             case .readinessRequired:
                 return IntentAnswer.text("The server requires a readiness review before issuing this plan. Open StrengthApp.")
             case .confirmationRequired:

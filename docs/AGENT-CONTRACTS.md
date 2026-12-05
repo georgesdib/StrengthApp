@@ -70,6 +70,16 @@ For API, schema, authentication or client/server behaviour changes:
 - Add fixtures/tests for new payload shapes.
 - Intelligence payloads (if INT-3 lands) decode into `StrengthCore/Intelligence`; unknown fields must not break decoding, and no Swift code may derive a metric, percentage, gate or evidence id from a fact block. Model-specific code stays in `StrengthApp/Intelligence`, never in `StrengthCore`.
 
+## 6.1 Injury-modified plans and no-session responses (2026-12-05)
+
+- `PrescriptionPlan.injuryModified` decodes the additive `injury_modified` object. A plan with
+  `applied = true` is still startable but is shown as injury-modified, naming the omitted slots;
+  the client never presents it as full pattern coverage.
+- A `409 no_session_available` maps to `PrescriptionState.noSessionAvailable`: the app lists the
+  per-session reasons and the server's suggestions and offers the session-settings sheet. It is a
+  current-state answer, not a retryable transport failure.
+- The server remains authoritative for which session is selected and which slots are omitted.
+
 ## 7. Documentation
 
 Update the server API/data-model docs and the client README/USER-GUIDE when user-visible

@@ -85,6 +85,27 @@ struct TodayView: View {
                     }
                 }
 
+                if case .noSessionAvailable(let info) = model.prescriptionState {
+                    Section("No workout available") {
+                        Label(info.message, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                        ForEach(info.reasons.keys.sorted(), id: \.self) { key in
+                            Text("\(Self.label(key)): \(info.reasons[key] ?? "")")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(info.suggestions, id: \.self) { suggestion in
+                            Text("• \(suggestion)")
+                                .font(.footnote)
+                        }
+                        Button("Choose a session") {
+                            draftSettings = model.planSettings
+                            showingPlanSettings = true
+                        }
+                        .accessibilityIdentifier("choose-session-fallback")
+                    }
+                }
+
                 if !model.pendingMutations.isEmpty {
                     Section("Pending operation") {
                         Text("A request was sent but not confirmed. It is kept with its original operation ID and will be retried against the server.")
@@ -552,6 +573,18 @@ struct TodayView: View {
                 Text(issued.warnings.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(.orange)
+            }
+            if let modified = issued.plan.injuryModified, modified.applied == true {
+                Divider()
+                Label("Injury-modified session", systemImage: "bandage.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("injury-modified")
+                if let slots = modified.omittedSlots, !slots.isEmpty {
+                    Text("Omitted: \(slots.map { Self.label($0.slot) }.joined(separator: ", ")). Main lift unchanged.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             // Borderless keeps the two buttons independent; the default list style made
             // either tap fire both of them.

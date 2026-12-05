@@ -32,10 +32,8 @@
 #                  this (default: 48; 0 disables the forced rebuild)
 set -euo pipefail
 
-if [[ -z "${DEVELOPER_DIR:-}" ]]; then
-  export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
-fi
-export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/require-xcode-27.3.sh"
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"

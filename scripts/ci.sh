@@ -10,11 +10,8 @@
 #   RESULT_BUNDLE      optional .xcresult path; must not already exist
 set -euo pipefail
 
-# Pin the client build to Xcode 27.3; DEVELOPER_DIR overrides xcode-select.
-if [[ -z "${DEVELOPER_DIR:-}" ]]; then
-  export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
-fi
-export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/require-xcode-27.3.sh"
 
 cd "$(dirname "$0")/.."
 
@@ -40,13 +37,13 @@ for expected in 'static let enabled = false' 'static let serverURL = ""' 'static
 done
 
 # App Shortcuts phrases must carry the app-name token; malformed ones are dropped silently.
-"$(dirname "$0")/check-shortcut-phrases.sh"
+"$SCRIPT_DIR/check-shortcut-phrases.sh"
 
 # The approved Siri Skills content is static and can be validated before the 27.3 SDK is available.
-"$(dirname "$0")/check-siri-skills.sh"
+"$SCRIPT_DIR/check-siri-skills.sh"
 
 # The watch identity and installed-state checks are pure shell; run them before the builds.
-"$(dirname "$0")/test-watch-inputs.sh"
+"$SCRIPT_DIR/test-watch-inputs.sh"
 
 echo "Xcode: $(xcodebuild -version | paste -sd ' ' -)"
 echo "Watch simulator: $WATCH_DESTINATION"
@@ -69,7 +66,7 @@ if [[ -z "$app_bundle" ]]; then
   echo "error: StrengthApp.app was not produced under $DERIVED_DATA/Build/Products" >&2
   exit 1
 fi
-"$(dirname "$0")/check-siri-skills.sh" "$PWD/Skills.skillsbundle" "$app_bundle"
+"$SCRIPT_DIR/check-siri-skills.sh" "$PWD/Skills.skillsbundle" "$app_bundle"
 
 embedded_watch=$(find "$DERIVED_DATA/Build/Products" -type d \
   -path '*/StrengthApp.app/Watch/StrengthWatch.app' -print -quit)

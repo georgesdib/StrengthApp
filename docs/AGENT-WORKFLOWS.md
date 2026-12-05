@@ -25,6 +25,11 @@ Use Xcode 27.3 explicitly for build/test commands:
 Set `DEVELOPER_DIR` to the installed Xcode 27.3 app on this machine; do not assume
 `/Applications/Xcode.app` or the `xcode-select` result points to 27.3.
 
+The client build, install and simulator scripts validate Xcode 27.3 before using `xcodebuild` or
+`xcrun`. They honor `DEVELOPER_DIR`; when it is unset, they accept the active `xcode-select`
+directory only if its version is 27.3, otherwise they fail with instructions to set `DEVELOPER_DIR`.
+No machine-specific Xcode path is hardcoded in these scripts.
+
 xcodebuild test needs pseudo-terminal access. Under the sandbox it fails with
 IDEPseudoTerminalDomain code 7; request danger-full-access for that invocation, do not keep
 retrying under workspace-write. Do not run sudo xcode-select -s.

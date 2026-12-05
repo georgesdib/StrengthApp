@@ -12,11 +12,10 @@
 #   DERIVED_DATA     derived-data path (default: .build/DerivedData)
 set -euo pipefail
 
-DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-export DEVELOPER_DIR
-export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/require-xcode-27.3.sh"
 
-cd "$(dirname "$0")/.."
+cd "$SCRIPT_DIR/.."
 APP_DIR="$PWD"
 SERVER_DIR="${SERVER_DIR:-$APP_DIR/../strength-training-app}"
 DIR="${SMOKE_DIR:-/tmp/strengthapp-watch-smoke}"

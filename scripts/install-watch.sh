@@ -38,10 +38,8 @@
 #   LAUNCH=1       launch the watch app after install (same as --launch)
 set -euo pipefail
 
-if [[ -z "${DEVELOPER_DIR:-}" ]]; then
-  export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
-fi
-export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/require-xcode-27.3.sh"
 
 cd "$(dirname "$0")/.."
 

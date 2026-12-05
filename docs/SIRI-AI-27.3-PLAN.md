@@ -17,7 +17,8 @@ phrase per tool while reporting paraphrase probes without failing the suite. `Ex
 iOS-only: watchOS 27.0 cannot use the described property initializer, so the watch resolves a
 catalogue name instead. The owner ran the Siri-spoken retest of the regrouped write and estimate cases
 on 2026-12-05 and reported them done; the exact iOS build, Xcode build and clean-checkout evidence are
-recorded in the acceptance record. The watchOS 27.3 target uplift remains open, and `development`
+recorded in the acceptance record. The owner approved the merge to `development` on 2026-12-05. The
+watchOS 27.3 target uplift remains open, and `development`
 already carries the Siri commits.
 Work is on `development` in this repository, with the matching portfolio branch of the same name
 until 2026-12-05. The `siri-intelligence` branch was merged to `development` on 2026-11-30 carrying
@@ -90,7 +91,8 @@ clarification. The tool accepts a missing week count and falls back to four week
 and the gate now covers one canonical phrase per tool so the suite measures product behaviour instead
 of model variance. Exact OS/build/SDK are recorded in the acceptance record; the automated suite is
 seed-free. The owner confirmed the Siri-spoken retest on 2026-12-05, the work is merged to
-`development`, and only the watchOS 27.3 target uplift and the approval record remain open.
+`development`, and only the watchOS 27.3 target uplift remains open. The owner approved the merge to
+`development` on 2026-12-05, recorded in the acceptance record.
 
 ## 3. What already exists
 

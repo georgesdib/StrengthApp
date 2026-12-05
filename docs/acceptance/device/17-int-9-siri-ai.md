@@ -21,6 +21,9 @@ optional with a four-week fallback, and the gate uses the explicit four-week phr
   owner's paired server; that environment's seed is deliberately not recorded.
 - Evidence source: owner confirmation of the manual matrix, plus the assistant-run physical
   `xcodebuild test` result recorded below.
+- Merge approval: the owner approved merging the Siri preview work to `development` and directed
+  that the approval be recorded here, 2026-12-05. The `siri-intelligence` branch was merged on
+  2026-12-05 and deleted in the client, the portfolio and the backend.
 - Automated suite results: `0.9090909090909091` (10/11), `0.8181818181818182` (9/11),
   `0.9090909090909091` (10/11), then `0.7272727272727273` (8/11) before the restructure. The last
   pre-restructure report names “What did I train last time”, “Review my week” and “How long are my
@@ -112,6 +115,6 @@ Result: owner-reported pass. No transcript or personal training value is recorde
   server is involved. The manual matrix ran against the owner's own paired server; that server's
   seed remains unrecorded by design, because it is the owner's live data.
 - [ ] Complete the separately planned watchOS 27.3 target uplift and validation.
-- [ ] Owner approval record for merging the Siri preview to `development`. `development` already
-      carries the Siri commits (`b87430c`, `34d2d68`, `f92b8f2`), so what remains is the owner's
-      approval record, not the merge itself.
+- [x] Owner approval to merge the Siri preview to `development`: **approved 2026-12-05** at the
+      owner's direction, recorded in the run details above. `development` carries the Siri commits
+      (`b87430c`, `34d2d68`, `f92b8f2`, plus the acceptance and doc updates).

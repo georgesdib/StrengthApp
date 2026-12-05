@@ -1,6 +1,6 @@
 # INT-9 Siri AI — device acceptance
 
-**Status:** Owner-reported manual device acceptance passed 2026-12-05. The automated
+**Status: complete — closed 2026-12-05.** Owner-reported manual device acceptance passed 2026-12-05. The automated
 `StrengthApp - Siri` suite scored 10/11, 9/11, 10/11, then 8/11, and the failing paraphrase changed
 each run — “What is my average session time…”, then “What did I train last time”, “Review my week”
 and “How long are my workouts”. That variance is Siri's model selecting a neighbouring tool or asking
@@ -144,7 +144,13 @@ stamp `w969844a67474`). This closes the last prerequisite of the uplift; the pho
 | Snippet views (`ShowsSnippetView`) | Available since watchOS 9, but the phone tool results use `CardSnippet` cards built for the iOS surfaces; adding watch snippets would be new UI, not a port |
 | Model estimates (9c) | iPhone-only target and consent; `StrengthIntelligence` is not compiled for watchOS |
 
-## Still outstanding
+## Closure
+
+No item below is open. The one deliberately deferred follow-up is Siri URL tap-through, which
+the owner deferred on 2026-12-04 until a verified universal-link domain exists; it is recorded in the
+plan as an owner decision, not as pending work.
+
+## Checklist
 
 - [x] Rerun the restructured `StrengthApp - Siri` suite on the physical iPhone: canonical gate 6/6,
   suite exit 0; paraphrase probe statuses recorded above. The unit test separately verifies the

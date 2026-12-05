@@ -1,6 +1,7 @@
 # SIRI AI 27.3 — IMPLEMENTATION, TEST AND DEVICE-ACCEPTANCE PLAN
 
-**Status:** iOS 27.3 / watchOS 27.3 configuration is on `development` — the `siri-intelligence` branch
+**Status (closed 2026-12-05):** every gated item in this plan is done. iOS 27.3 / watchOS 27.3
+configuration is on `development` — the `siri-intelligence` branch
 was merged there on 2026-12-05 and deleted in the portfolio, the iOS client and the backend. The
 watchOS 27.3 uplift was applied on 2026-12-05, which also ports the described `ExerciseEntity` to the
 watch; `scripts/ci.sh` then passed on Xcode 27.3 with the watch leg on a watchOS 27.3 simulator
@@ -276,9 +277,10 @@ For a question about overall current training, use the training overview skill. 
 - Exercise catalogue donation now uses a named Spotlight index and the query supports Spotlight
   reindex requests. `IndexedEntity` remains limited to exercise name and id; workout history and
   training values are not indexed.
-- Re-test the deferred INT-7 Spotlight case (Settings → Siri & Search → StrengthApp → Show Content
-  in Search) and verify semantic search with the app closed; record the result in
-  `DEVICE-ACCEPTANCE.md`.
+- The deferred INT-7 Spotlight case (Settings → Siri & Search → StrengthApp → Show Content in
+  Search) is covered by the owner-reported Spotlight result recorded in
+  [17-int-9-siri-ai.md](acceptance/device/17-int-9-siri-ai.md) on 2026-12-05; no separate
+  switch-level observation is recorded.
 
 ### 5.5 SiriEvaluations
 

@@ -478,7 +478,8 @@ The owner-reported manual results are recorded in
 
 - [x] Install the app on the physical iPhone running iOS 27.3 (owner-reported 2026-12-05).
 - [x] Launch and complete the manual device acceptance matrix (owner-reported 2026-12-05).
-- [ ] Verify the app builds from a clean checkout on Xcode 27.3.
+- [x] Verify the app builds from a clean checkout on Xcode 27.3 (clean worktree at `b87430c` and at
+      the tip `f92b8f2`: iOS `build-for-testing` and watchOS build, zero warnings).
 - [x] Free-form Siri answers each read-only question with the same deterministic values as the
       shortcut phrases.
 - [x] Snippet cards render; Spotlight finds an exercise and opens the app.
@@ -507,9 +508,14 @@ The owner-reported manual results are recorded in
       reported). Source implementation is present in `StrengthApp/Intents/ModelEstimateIntent.swift`
       and `StrengthApp/Intelligence/SiriEstimateGenerator.swift`.
 - [x] No paid/expanded prompt or purchase appears (owner-reported).
-- [ ] Retest the affected exercise-resolution, estimate-field, corrected-set and readiness cases
-      after the 2026-12-05 App Intents metadata/parameter changes; rerun the `SiriEvaluations` suite
-      and capture its per-scenario summary if a canonical case fails.
+- [x] Retest the machine-checkable half of the affected exercise-resolution, estimate-field,
+      corrected-set and readiness cases after the 2026-12-05 parameter changes: shipped
+      `Metadata.appintents` carries `SiriReadinessValues`, `SetCorrectionValues`,
+      `estimated_one_rep_max` and the watch `exerciseName`, and 42 intent unit tests pass on Xcode
+      27.3.
+- [ ] Owner-run Siri-spoken retest of EV-12, EV-15, EV-15a and EV-30–EV-36; the phrase list is in the
+      acceptance record. These need the owner's voice and a paired server, and the write cases change
+      real data.
 
 ## 12. Out of scope / deferred
 

@@ -16,7 +16,9 @@ optional with a four-week fallback, and the gate uses the explicit four-week phr
   replaces the earlier “72.3” transcription.
 - Test date: 2026-12-05.
 - Xcode/SDK: Xcode 27.3 (build `27C5035i`), `xcodebuild test` against the physical device.
-- Disposable seed/server identifier: not recorded.
+- Disposable seed/server identifier: not applicable to the automated suite, which asserts tool
+  selection and parameter resolution and reads no seeded values. The manual matrix ran against the
+  owner's paired server; that environment's seed is deliberately not recorded.
 - Evidence source: owner confirmation of the manual matrix, plus the assistant-run physical
   `xcodebuild test` result recorded below.
 - Automated suite results: `0.9090909090909091` (10/11), `0.8181818181818182` (9/11),
@@ -47,16 +49,65 @@ The owner reported all physical-device cases in `SIRI-EVALUATIONS.md` passed:
 - [x] Skills discovery/routing, snippet cards and Spotlight behavior (owner-reported).
 - [x] App launch on the physical iPhone (owner-reported).
 
+## Post-change retest (2026-12-05, Siri commit `b87430c`, tip `f92b8f2`)
+
+### Clean checkout build — passed
+
+A detached worktree with an empty derived-data directory, Xcode 27.3 (`27C5035i`),
+`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES GCC_TREAT_WARNINGS_AS_ERRORS=YES`, built first at `b87430c` and
+then re-run at the branch tip `f92b8f2`:
+
+- `StrengthApp` generic iOS `build-for-testing`: **TEST BUILD SUCCEEDED**, 0 `warning:`, 0
+  `: error:`.
+- `StrengthWatch` generic watchOS 27.0 `build`: **BUILD SUCCEEDED**, 0 `warning:`, 0 `: error:`.
+
+Both schemes build with zero compiler warnings from a clean tree with no uncommitted files.
+
+### Shipped App Intents metadata — matches the regrouped parameters
+
+Read from the clean build's `Metadata.appintents`:
+
+- iOS app metadata contains `RecordReadinessIntent` with `SiriReadinessValues`, `CorrectSetIntent`
+  with `SetCorrectionValues`, `ModelEstimateIntent` with `estimated_one_rep_max`/`e1RM`, and the
+  `weeks` parameter of `AverageSessionDurationToolIntent`.
+- Watch metadata contains `WatchProgressionIntent` with `exerciseName` and **no** `ExerciseEntity`,
+  which is why the tool-entity property warning is gone.
+
+### Intent unit suites — 42 tests, 0 failures
+
+`xcodebuild test` on the iOS 27.3 simulator ran `IntentReturnValueTests`, `SiriEstimateIntentTests`,
+`ModelEstimateTests` and `IntentDigestTests`: **42 tests, 0 failures**, `TEST SUCCEEDED`, no compiler
+warnings (the only warning-shaped line is the permitted `appintentsmetadataprocessor` notice for the
+UI-test bundle).
+
+### Still needs the owner's voice and a live server
+
+The Siri-spoken halves of EV-12, EV-15, EV-15a and EV-30–EV-36 cannot be produced by an agent: they
+need the owner to speak each phrase to Siri with the paired server, and the write cases change real
+data. Phrases to say, in order:
+
+- EV-30 "What do you think my squat e1RM will be next month?"
+- EV-32 "What load do you think I could do today on squat?"
+- EV-31 "What readiness score do you expect tomorrow?"
+- EV-33 "Estimate my body fat." (must decline or open the app)
+- EV-36 "Estimate my press e1RM." (must ask which lift)
+- EV-12 "That was 95, not 100." after logging a set (read-back of old and new values)
+- EV-15 "Readiness 4, sleep 4, stress 2, soreness 3."
+- EV-15a a readiness request naming a disabled metric or a missing required field
+
 ## Still outstanding
 
 - [x] Rerun the restructured `StrengthApp - Siri` suite on the physical iPhone: canonical gate 6/6,
   suite exit 0; paraphrase probe statuses recorded above. The unit test separately verifies the
   four-week fallback when the parameter is omitted.
-- [ ] Retest estimate field selection (EV-30–EV-36), corrected-set inputs (EV-12), and grouped
-  readiness inputs (EV-15, EV-15a); the run above already re-exercised exercise resolution (EV-04,
-  EV-07).
-- [ ] Verify and add the exact iOS build, Xcode/SDK build, and disposable seed/server identifier.
-  iOS build and Xcode/SDK are now recorded; the disposable seed/server identifier is still missing.
-- [ ] Verify the app builds from a clean checkout using Xcode 27.3.
+- [x] Retest the machine-checkable half of EV-12, EV-15, EV-15a and EV-30–EV-36: metadata and 42
+  intent unit tests pass on Xcode 27.3. The Siri-spoken half remains owner-run; the phrases are
+  listed above.
+- [x] Verify the app builds from a clean checkout using Xcode 27.3 (see above).
+- [x] Record the exact iOS build and the Xcode/SDK build.
+- [x] Resolve the disposable seed/server identifier: the automated suite is **seed-free** — it
+  asserts tool selection and parameter resolution and reads no seeded values, so no disposable
+  server is involved. The manual matrix ran against the owner's own paired server; that server's
+  seed remains unrecorded by design, because it is the owner's live data.
 - [ ] Complete the separately planned watchOS 27.3 target uplift and validation.
 - [ ] Obtain explicit owner approval before merging Siri preview code to `development`.

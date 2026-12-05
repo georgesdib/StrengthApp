@@ -26,7 +26,7 @@ until 2026-12-05. The `siri-intelligence` branch was merged to `development` on 
 only INT-14 (`MODEL-ESTIMATES.md`) and this draft, again on 2026-12-02 carrying the SDK-independent
 prework (skills bundle, validator, write-contract tests), and finally on 2026-12-05 with the Siri
 preview code after physical-device acceptance and the owner's Siri-spoken retest.
-The watch has no Siri surface; watchOS 27.3 does not receive the Siri SDK. The canonical
+The watch answers its own App Shortcut phrases; the Siri AI tool surface is iPhone-only. The canonical
 cross-repository scope and gates are in the
 [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/TRAINING-INTELLIGENCE.md)
 §INT-9; this file owns the client build, tests and physical-device acceptance.
@@ -35,7 +35,7 @@ cross-repository scope and gates are in the
 
 - The owner's iPhone is the only Siri target. Raise the iPhone deployment target from 27.0 to 27.3;
   the watch target moved to 27.3 on 2026-12-05 on the owner's direction, which enables the described
-  entity metadata but still adds no watch Siri surface. Use the
+  entity metadata on the watch. Use the
   preview symbols directly, with no `@available` guards and no dual code path.
 - Annotate the five read-only intents in 9a, and the lifecycle and Siri **write** intents in 9b, for
   the confirmed contracts. The existing finish intent stays an open-finish action; a new finish intent
@@ -178,7 +178,7 @@ recorded in the acceptance record. The watchOS 27.3 uplift is applied, so no gat
 - Read-only `perform()` stays side-effect-free. Lifecycle effects remain the user-configured
   HomeKit/Shortcuts actions, not training mutations.
 - `RestActivityIntents` are `LiveActivityIntent`s, not Siri tools; leave them unannotated.
-- The watch intents are not annotated: watchOS 27.3 does not receive the Siri SDK (§8).
+- The watch intents are not annotated `.tool`: that trait is unavailable on watchOS (§8).
 
 ### 5.2 Skills bundle
 
@@ -325,10 +325,9 @@ feature on 2026-12-01. No authenticated iOS symptom route, client service, contr
 `LogSymptomIntent` is added. `POST /api/state/symptom` stays the web/CLI surface, unchanged, and the
 Progress screen keeps displaying the server-computed back-symptom summary.
 
-**Watch.** Out of scope for the Siri AI surface. watchOS 27.3 receives no Siri SDK, so
-`@AppIntent(.tool)` and the evaluation harness stay iPhone-only while the watch keeps answering its
-own App Shortcut phrases (re-verified 2026-12-05). Concretely, watchOS 27.3 has no watch Siri read
-or write surface; execution writes stay phone-committed through the app, unchanged.
+**Watch.** The watch answers its own App Shortcut phrases and stays read-only from Siri:
+`@AppIntent(.tool)` is unavailable on watchOS, and execution writes stay phone-committed through the
+app, unchanged.
 
 **Offline.** Reuse the existing offline ledger where the app already supports it. If a write cannot
 be made durable, say so; do not accept and drop it.
@@ -422,12 +421,12 @@ decision 2026-12-01). Bulk import and profile editing stay app-only.
 
 ## 8. Watch
 
-- **Out of scope.** watchOS 27.3 does not receive the Siri SDK, so this pass claims no watch Siri
-  surface. The watch keeps its existing stable intents (Action button, open-finish, and the watch
-  overview/progression/review intents), its own app, and its snippets stay on the phone.
-- The currently validated watch deployment target is 27.0. The owner directed an upgrade to
-  watchOS 27.3 on 2026-12-05; implementing and validating that target uplift remains pending. It
-  does not add a watch Siri surface; no watch intent is annotated, evaluated or accepted for Siri.
+- The watch owns its intents (Action button, open-finish, and the watch
+  overview/progression/review intents), its own app and its own App Shortcut phrases. Siri on the
+  watch answers those phrases; it does not paraphrase, so each intent registers the wordings the
+  owner says. Owner-confirmed on watchOS 27.3 with watch app 1.191 (2026-12-05).
+- The watch deployment target is 27.3. `@AppIntent(.tool)` is `@available(watchOS, unavailable)`, so
+  no watch intent is annotated, evaluated or accepted as a Siri tool; snippets stay on the phone.
 
 ## 9. Privacy and security
 
@@ -532,8 +531,6 @@ The owner-reported manual results are recorded in
 - Bulk import and profile editing by voice; Siri opens the app. Constraint, suitability, e1RM-override
   and declared-break forms are web/CLI-only and not Siri candidates.
 - Symptom logging, symptom write intents and an authenticated iOS symptom route (dropped 2026-12-01).
-- Watch Siri: watchOS 27.3 does not receive the Siri SDK, so there is no watch surface (decided
-  2026-12-02).
 
 ## 13. Decisions recorded before implementation
 
@@ -550,12 +547,8 @@ finish and form-rating contracts carry a note only when the athlete dictates it,
 is loosened to match. The set-identification, readiness-registry and settings/substitution protocols
 in §6 are normative, and skills runtime acceptance is separate from static validation.
 
-**Decided 2026-12-02:** watchOS 27.3 does not receive the Siri SDK. Watch Siri is out of scope and
-no watch intent is annotated or accepted for Siri.
-
-**Owner direction 2026-12-05 (pending):** upgrade the watch deployment target to watchOS 27.3. This
-supersedes only the prior 27.0 target decision; watch Siri remains out of scope. Implementation and
-validation are still required.
+**Decided 2026-12-05:** the watch deployment target is 27.3. The watch keeps its own App Shortcut
+phrases and gains the described entity metadata; no watch intent becomes a Siri tool.
 
 ## 14. References
 

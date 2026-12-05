@@ -140,7 +140,7 @@ stamp `w969844a67474`). This closes the last prerequisite of the uplift; the pho
 
 | iOS 27.3 capability | WatchOS 27.3 status |
 |---|---|
-| Siri tool intents (`@AppIntent(.tool)`, `AppIntentTraits.tool`) | `@available(watchOS, unavailable)` in the watchOS 27.3 AppIntents interface — no watch Siri surface |
+| Siri tool intents (`@AppIntent(.tool)`, `AppIntentTraits.tool`) | `@available(watchOS, unavailable)` in the watchOS 27.3 AppIntents interface; the watch answers its own App Shortcut phrases instead |
 | `SiriEvaluations` evaluation harness | No WatchOS variant of the framework; only `Evaluations.framework` ships for watchOS |
 | `IndexedEntity` / semantic Spotlight entity index | `@available(watchOS, unavailable)`; the Spotlight entity index has no watchOS API |
 | Described entity properties (`@Property(title:description:)`) | **Available and now adopted** — this is the port above |

@@ -574,16 +574,27 @@ struct TodayView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
-            if let modified = issued.plan.injuryModified, modified.applied == true {
+            if let modified = Self.modification(for: issued.plan), modified.applied == true {
+                let injury = Self.isInjuryModified(issued.plan)
                 Divider()
-                Label("Injury-modified session", systemImage: "bandage.fill")
-                    .font(.subheadline)
-                    .foregroundStyle(.orange)
-                    .accessibilityIdentifier("injury-modified")
+                Label(
+                    injury ? "Injury-modified session" : (modified.label ?? "Modified session"),
+                    systemImage: injury ? "bandage.fill" : "exclamationmark.triangle.fill"
+                )
+                .font(.subheadline)
+                .foregroundStyle(.orange)
+                .accessibilityIdentifier(injury ? "injury-modified" : "modified-session")
                 if let slots = modified.omittedSlots, !slots.isEmpty {
                     Text("Omitted: \(slots.map { Self.label($0.slot) }.joined(separator: ", ")). Main lift unchanged.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    ForEach(slots, id: \.slot) { slot in
+                        if let reason = slot.reason, !reason.isEmpty {
+                            Text("\(Self.label(slot.slot)): \(reason)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
             // Borderless keeps the two buttons independent; the default list style made
@@ -646,6 +657,21 @@ struct TodayView: View {
 
     nonisolated private static func label(_ value: String) -> String {
         value.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+
+    /// Either omission note: `injury_modified` when an active injury caused it, otherwise the
+    /// server's neutral `modified_session`. Nil when the plan omitted nothing.
+    private static func modification(for plan: PrescriptionPlan) -> SessionModification? {
+        plan.injuryModified ?? plan.modifiedSession
+    }
+
+    /// True only when the server attributed the omission to an active injury link. Plans written
+    /// before `cause` existed keep the injury label when they carry the `injury_modified` key.
+    private static func isInjuryModified(_ plan: PrescriptionPlan) -> Bool {
+        if let injury = plan.injuryModified {
+            return injury.cause == nil || injury.isInjuryCaused
+        }
+        return plan.modifiedSession?.isInjuryCaused == true
     }
 
     private static func progressLabel(_ progress: PlanProgress) -> String {

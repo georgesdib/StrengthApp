@@ -72,9 +72,13 @@ For API, schema, authentication or client/server behaviour changes:
 
 ## 6.1 Injury-modified plans and no-session responses (2026-12-05)
 
-- `PrescriptionPlan.injuryModified` decodes the additive `injury_modified` object. A plan with
-  `applied = true` is still startable but is shown as injury-modified, naming the omitted slots;
-  the client never presents it as full pattern coverage.
+- `PrescriptionPlan.injuryModified` decodes the additive `injury_modified` object; the server
+  writes it only when an active injury link caused the omission. `PrescriptionPlan.modifiedSession`
+  decodes the neutral `modified_session` object with the same shape for every other empty-pool
+  cause (constraint, preference, suitability, pattern or no candidates). A plan with
+  `applied = true` is still startable but is shown with what was omitted and the per-slot reason;
+  only `cause = injury` may use the injury-modified label, and the client never presents either
+  note as full pattern coverage.
 - A `409 no_session_available` maps to `PrescriptionState.noSessionAvailable`: the app lists the
   per-session reasons and the server's suggestions and offers the session-settings sheet. It is a
   current-state answer, not a retryable transport failure.

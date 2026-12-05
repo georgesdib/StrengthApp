@@ -348,11 +348,22 @@ Exercise information is read-only. The training rules and prescription engine ar
 ### Siri and Shortcuts
 
 Siri answers the app's read-only training questions — training overview, last workout, average
-workout duration, weekly review and one exercise's progression — on the iPhone and Apple Watch.
-On the phone, the same actions appear in the Shortcuts app, and each one returns the sentence it
-speaks as its output, so a shortcut can pass the answer to a later action, display it, or branch
-on it. **Start Workout** and **Finish Workout** return their status message in the same way; they
-also open the app, where the workout is started or finished by hand.
+workout duration, weekly review and one exercise's progression — without opening the app. On the
+phone, the same actions appear in the Shortcuts app, and each one returns the sentence it speaks
+as its output, so a shortcut can pass the answer to a later action, display it, or branch on it.
+
+Siri can also **write** the same server-backed record the app writes: record the readiness values
+you state, accept/defer/dismiss a scheduled deload, set plan preferences (session type, minimum
+session, top-set structure, technique throttle), substitute or add an exercise during a workout,
+log/correct/remove a set, rate form, and finish a workout. These requests open the app, where the
+values are read back and confirmed before anything is sent; the server validates them exactly as
+it validates the app's own writes, and a queued offline write is reported as queued rather than
+confirmed. **Start Workout** starts a plan the phone has already requested, and **Finish Workout**
+opens the running workout for sRPE and the finish action.
+
+If a request is ambiguous or the phone is not paired, Siri says so or opens the relevant app form
+instead of guessing. A model estimate is never turned into a load, set or plan decision (see
+below).
 
 ## 8. HealthKit
 

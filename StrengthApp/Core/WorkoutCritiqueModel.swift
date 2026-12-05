@@ -31,6 +31,9 @@ final class WorkoutCritiqueModel: ObservableObject {
     private let facts: @MainActor () async throws -> WorkoutCritiqueFacts
     private var started = false
     private var loadedFacts: WorkoutCritiqueFacts?
+    /// Incremented for every critique generation. A reply that started against an older
+    /// generation must not append to the conversation of a newer one.
+    private var generation = 0
 
     init(
         generator: any WorkoutCritiqueEngine,
@@ -48,15 +51,17 @@ final class WorkoutCritiqueModel: ObservableObject {
 
     func loadIfNeeded() async {
         guard !started else { return }
-        await load()
+        await load(generation: generation)
     }
 
     /// A regenerated critique is a different answer, so the old conversation is discarded with it.
+    /// Bumping the generation also invalidates any in-flight follow-up from the old critique.
     func refresh() async {
+        generation += 1
         chat = []
         chatError = nil
         loadedFacts = nil
-        await load()
+        await load(generation: generation)
     }
 
     func ask() async {
@@ -75,23 +80,28 @@ final class WorkoutCritiqueModel: ObservableObject {
         let history = chat
         chat.append(WorkoutCritiqueChatTurn(role: .user, text: question))
         isAsking = true
+        let startedIn = generation
         defer { isAsking = false }
         do {
             let answer = try await generator.reply(
                 to: question, history: history, facts: facts, critique: critique
             )
+            // A refresh during the model call replaced this conversation. The late answer
+            // belongs to the previous critique and must not appear under the new one.
+            guard startedIn == generation else { return }
             chat.append(WorkoutCritiqueChatTurn(role: .assistant, text: answer))
         } catch {
+            guard startedIn == generation else { return }
             chatError = (error as? LocalizedError)?.errorDescription
                 ?? "The answer could not be written."
         }
     }
 
-    private func load() async {
-        guard phase != .loading else { return }
+    private func load(generation: Int) async {
         started = true
         let availability = generator.availability()
         guard availability.isAvailable else {
+            guard generation == self.generation else { return }
             phase = .unavailable(availability.reasonText)
             return
         }
@@ -99,9 +109,13 @@ final class WorkoutCritiqueModel: ObservableObject {
         do {
             let loaded = try await facts()
             let critique = try await generator.generate(facts: loaded)
+            // A refresh can start a second load while this one is still in flight. Only the
+            // newest generation may publish its result.
+            guard generation == self.generation else { return }
             loadedFacts = loaded
             phase = .ready(critique)
         } catch {
+            guard generation == self.generation else { return }
             phase = .failed(
                 (error as? LocalizedError)?.errorDescription
                     ?? "The critique could not be written."

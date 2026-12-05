@@ -70,6 +70,7 @@ struct WorkoutCritiqueView: View {
                             Image(systemName: "arrow.clockwise")
                         }
                         .buttonStyle(.borderless)
+                        .disabled(critique.isAsking)
                         .accessibilityLabel("Write a new critique")
                         .accessibilityIdentifier("workout-critique-refresh")
                     }
@@ -174,6 +175,7 @@ struct WorkoutCritiqueView: View {
             Button("Try again") {
                 Task { await critique.refresh() }
             }
+            .disabled(critique.isAsking)
             .accessibilityIdentifier("workout-critique-retry")
         }
     }

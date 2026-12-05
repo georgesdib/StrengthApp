@@ -781,6 +781,74 @@ final class AppModelTests: XCTestCase {
         }
         XCTAssertNil(try capture.load().cachedPlan)
     }
+
+    func testApplyPlanStateMapsNoSessionAvailableWithReasons() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
+            tokens: InMemoryTokenStore(),
+            store: PairedStore(defaults: defaults)
+        )
+        let object: [String: Any] = [
+            "status": "error",
+            "issued_plan_id": "plan-1",
+            "for_date": "2026-12-05",
+            "error": [
+                "code": "no_session_available",
+                "message": "no session type is available on 2026-12-05",
+                "reasons": [
+                    "squat": "slot 'bench_support': no automatically eligible candidate",
+                ],
+                "suggestions": [
+                    "request a minimum session with an explicit session type",
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let state = try decoder.decode(PlansStateResponse.self, from: data)
+
+        model.applyPlanState(state)
+
+        guard case .noSessionAvailable(let availability) = model.prescriptionState else {
+            return XCTFail("the async error must reach the no-session state")
+        }
+        XCTAssertEqual(availability.message, "no session type is available on 2026-12-05")
+        XCTAssertEqual(
+            availability.reasons["squat"],
+            "slot 'bench_support': no automatically eligible candidate"
+        )
+        XCTAssertEqual(
+            availability.suggestions,
+            ["request a minimum session with an explicit session type"]
+        )
+    }
+
+    func testApplyPlanStateKeepsGenericErrorsAsFailures() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
+            tokens: InMemoryTokenStore(),
+            store: PairedStore(defaults: defaults)
+        )
+        let object: [String: Any] = [
+            "status": "error",
+            "error": ["code": "build_failed", "message": "the plan could not be built"],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        model.applyPlanState(try decoder.decode(PlansStateResponse.self, from: data))
+
+        guard case .failed(let message) = model.prescriptionState else {
+            return XCTFail("a generic failure must stay a plain failure")
+        }
+        XCTAssertEqual(message, "the plan could not be built")
+    }
 }
 
 @MainActor

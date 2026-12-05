@@ -20,6 +20,8 @@ private final class StubCritiqueGenerator: WorkoutCritiqueEngine, @unchecked Sen
     private let count = OSAllocatedUnfairLock(initialState: 0)
     var answer = "Answer."
     var replyError: Error?
+    /// Run while a reply is in flight, before it returns. Lets a test refresh mid-answer.
+    var onReply: (@MainActor () async -> Void)?
     private(set) var lastHistory: [WorkoutCritiqueChatTurn] = []
     private(set) var lastQuestion: String?
 
@@ -46,6 +48,7 @@ private final class StubCritiqueGenerator: WorkoutCritiqueEngine, @unchecked Sen
     ) async throws -> String {
         lastQuestion = question
         lastHistory = history
+        await onReply?()
         if let replyError { throw replyError }
         return answer
     }
@@ -304,6 +307,22 @@ final class WorkoutCritiqueModelTests: XCTestCase {
         await model.refresh()
         XCTAssertTrue(model.chat.isEmpty)
         XCTAssertNil(model.chatError)
+    }
+
+    func testARefreshDuringAFollowUpDropsTheLateReply() async {
+        let generator = StubCritiqueGenerator(critique: critique)
+        let model = makeModel(generator)
+        await model.loadIfNeeded()
+        // Refresh while the old follow-up is suspended inside the model call. The reply that
+        // comes back belongs to the previous critique generation.
+        generator.onReply = { await model.refresh() }
+
+        model.chatInput = "Why?"
+        await model.ask()
+
+        XCTAssertTrue(model.chat.isEmpty)
+        XCTAssertNil(model.chatError)
+        XCTAssertFalse(model.isAsking)
     }
 }
 

@@ -173,18 +173,30 @@ struct PrescriptionPreviewView: View {
                 }
             }
 
-            if let modified = issued.plan.injuryModified, modified.applied == true,
+            if let modified = Self.modification(for: issued.plan), modified.applied == true,
                let slots = modified.omittedSlots, !slots.isEmpty {
-                Section("Injury-modified session") {
+                let injury = Self.isInjuryModified(issued.plan)
+                Section(injury ? "Injury-modified session" : (modified.label ?? "Modified session")) {
                     Label(
                         "Omitted: \(slots.map { Self.label($0.slot) }.joined(separator: ", "))",
-                        systemImage: "bandage.fill"
+                        systemImage: injury ? "bandage.fill" : "exclamationmark.triangle.fill"
                     )
                     .font(.footnote)
                     .foregroundStyle(.orange)
-                    Text("The main lift is unchanged. The omitted work has no eligible exercise under an active constraint.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    Text(
+                        injury
+                            ? "The main lift is unchanged. The omitted work has no eligible exercise under an active injury link."
+                            : "The main lift is unchanged. The omitted work had no eligible exercise under the current constraints and preferences."
+                    )
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    ForEach(slots, id: \.slot) { slot in
+                        if let reason = slot.reason, !reason.isEmpty {
+                            Text("\(Self.label(slot.slot)): \(reason)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
 
@@ -262,6 +274,19 @@ struct PrescriptionPreviewView: View {
                 localError = model.mutationError
             }
         }
+    }
+
+    /// Either omission note: `injury_modified` only for an active injury cause, otherwise the
+    /// server's neutral `modified_session`.
+    private static func modification(for plan: PrescriptionPlan) -> SessionModification? {
+        plan.injuryModified ?? plan.modifiedSession
+    }
+
+    private static func isInjuryModified(_ plan: PrescriptionPlan) -> Bool {
+        if let injury = plan.injuryModified {
+            return injury.cause == nil || injury.isInjuryCaused
+        }
+        return plan.modifiedSession?.isInjuryCaused == true
     }
 
     nonisolated private static func label(_ value: String) -> String {

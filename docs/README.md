@@ -60,8 +60,8 @@ app presents and records that authority.
   on `development`.
   PCC (INT-4c) was withdrawn on 2026-11-24; the app has no Private Cloud
   path.
-- [Siri AI 27.3 implementation plan](SIRI-AI-27.3-PLAN.md) — draft client build, write-intent,
-  skills, Spotlight, evaluation and device-acceptance plan for INT-9.
+- [Siri AI 27.3 implementation plan](SIRI-AI-27.3-PLAN.md) — accepted client build, write-intent,
+  skills, Spotlight, evaluation and device-acceptance plan for INT-9 (closed 2026-12-05).
   The canonical scope and gates are in the portfolio Training Intelligence plan; this file owns the
   client implementation detail.
 - [Siri evaluations](SIRI-EVALUATIONS.md) — the INT-9 case matrix: read-only, write, 9b-2 and 9c

@@ -120,8 +120,8 @@ recorded in the acceptance record. The watchOS 27.3 uplift is applied, so no gat
 - The first-cut 9b source includes start, set logging/correction/removal, form rating and completion.
   Completion confirms the proposed values, uses the app's completion route and timestamp, and reports
   server acknowledgement separately from durable offline queueing. Compilation and unit tests pass
-  in 27.3 simulator CI; the owner reported physical Siri/write acceptance passed, with targeted
-  retesting now needed after the parameter-schema change.
+  in 27.3 simulator CI; the owner reported physical Siri/write acceptance passed and confirmed the
+  Siri-spoken retest after the 2026-12-05 parameter-schema change.
 - The 2026-12-04 source pass adds readiness registry validation, scheduled-deload decisions from an
   existing server confirmation, plan settings, and confirmed workout substitutions/additions. It is
   compiled and covered by the passing simulator CI run; the owner reported Siri write and conflict
@@ -130,7 +130,8 @@ recorded in the acceptance record. The watchOS 27.3 uplift is applied, so no gat
   `IndexedEntityQuery` reindexing from the current exercise catalogue. Digest-card source now uses
   five separate tool intents returning a `TrainingDigestCard`; the existing Shortcut intent types,
   String outputs and phrase registrations remain unchanged. These 27.3 symbols compile in the
-  simulator build; runtime selection and presentation remain unverified.
+  simulator build; Siri selection and snippet presentation were owner-accepted on the physical
+  iPhone on 2026-12-05.
 - `AverageSessionDuration12WeeksIntent` remains a fixed-window Shortcut companion, not a sixth tool;
   the parameterized duration intent is the tool for that capability.
 - Tool results use a separate result entity rather than wrapping the existing Shortcut result, so the
@@ -204,7 +205,8 @@ recorded in the acceptance record. The watchOS 27.3 uplift is applied, so no gat
     refuses, and no skill text changes a spoken number.
 
 **Owner-approved wording (2026-12-01; checked in at `Skills.skillsbundle/` as branch-only prework;
-Xcode packaging is verified by simulator CI; 27.3 runtime Siri behavior remains unverified).**
+Xcode packaging is verified by simulator CI; 27.3 runtime Siri behaviour was owner-accepted on the
+physical iPhone on 2026-12-05).**
 
 `Skills/training-overview/SKILL.md`:
 

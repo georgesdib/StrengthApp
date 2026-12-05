@@ -127,9 +127,12 @@ public struct PrescriptionPlan: Codable, Sendable {
     /// Server verdict that every load is real and no check failed. Optional: payloads issued
     /// before the field have no value, so the client must not read absence as "executable".
     public let executable: Bool?
-    /// Present when the resolver had to omit a slot with no eligible candidate. The plan is
-    /// still startable; the client must show what was omitted.
-    public let injuryModified: InjuryModified?
+    /// Present when an **active injury** caused the resolver to omit a slot with no eligible
+    /// candidate. The plan is still startable; the client must show what was omitted.
+    public let injuryModified: SessionModification?
+    /// Present when some other empty-pool cause (constraint, preference, suitability, pattern or
+    /// missing candidates) omitted a slot. Same shape; a neutral label, never injury-modified.
+    public let modifiedSession: SessionModification?
 
     public init(
         forDate: String?,
@@ -140,7 +143,8 @@ public struct PrescriptionPlan: Codable, Sendable {
         issues: [String]?,
         topSet: TopSetStatus? = nil,
         executable: Bool? = nil,
-        injuryModified: InjuryModified? = nil
+        injuryModified: SessionModification? = nil,
+        modifiedSession: SessionModification? = nil
     ) {
         self.forDate = forDate
         self.sessionType = sessionType
@@ -151,6 +155,7 @@ public struct PrescriptionPlan: Codable, Sendable {
         self.topSet = topSet
         self.executable = executable
         self.injuryModified = injuryModified
+        self.modifiedSession = modifiedSession
     }
 
     /// Exercise ids a stored constraint refuses, read from the `CONSTRAINT_VETO:` issues.
@@ -470,30 +475,46 @@ public struct PlansStateResponse: Decodable {
     }
 }
 
-/// A slot the resolver had to omit because no eligible candidate remained.
-public struct InjuryModified: Codable, Sendable, Equatable {
+/// A slot the resolver had to omit because no eligible candidate remained. The same shape is
+/// used for `injury_modified` (an active injury caused it) and `modified_session` (another cause).
+public struct SessionModification: Codable, Sendable, Equatable {
     public let applied: Bool?
+    /// Canonical cause from the server: injury, constraint, preference, suitability, pattern,
+    /// no_candidates or mixed. Nil on notes written before the cause was recorded.
+    public let cause: String?
+    /// Owner-facing label chosen by the server; the client falls back to `cause`.
+    public let label: String?
     public let omittedSlots: [OmittedSlot]?
     public let omittedRequiredPatterns: [String]?
 
     public init(
         applied: Bool?,
+        cause: String? = nil,
+        label: String? = nil,
         omittedSlots: [OmittedSlot]?,
         omittedRequiredPatterns: [String]?
     ) {
         self.applied = applied
+        self.cause = cause
+        self.label = label
         self.omittedSlots = omittedSlots
         self.omittedRequiredPatterns = omittedRequiredPatterns
     }
+
+    /// True only when the server attributed the omission to an active injury link.
+    public var isInjuryCaused: Bool { cause == "injury" }
 }
 
 public struct OmittedSlot: Codable, Sendable, Equatable {
     public let slot: String
     public let reason: String?
+    /// Canonical exclusion cause for this slot, when the server recorded one.
+    public let cause: String?
 
-    public init(slot: String, reason: String?) {
+    public init(slot: String, reason: String?, cause: String? = nil) {
         self.slot = slot
         self.reason = reason
+        self.cause = cause
     }
 }
 

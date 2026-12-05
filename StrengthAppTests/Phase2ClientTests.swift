@@ -31,6 +31,23 @@ final class Phase2ClientTests: XCTestCase {
         XCTAssertEqual(plan.injuryModified?.omittedRequiredPatterns, ["horizontal_push"])
     }
 
+    func testPlanDecodesNeutralModifiedSession() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let plan = try decoder.decode(
+            PrescriptionPlan.self,
+            from: Data(#"{"items":[],"modified_session":{"applied":true,"cause":"constraint","label":"Modified session","omitted_slots":[{"slot":"bench_support","cause":"constraint","reason":"a recorded hard constraint excludes every candidate"}],"omitted_required_patterns":["horizontal_push"]}}"#.utf8)
+        )
+        XCTAssertNil(plan.injuryModified)
+        XCTAssertEqual(plan.modifiedSession?.cause, "constraint")
+        XCTAssertEqual(plan.modifiedSession?.isInjuryCaused, false)
+        XCTAssertEqual(plan.modifiedSession?.omittedSlots?.first?.cause, "constraint")
+        XCTAssertEqual(
+            plan.modifiedSession?.omittedSlots?.first?.reason,
+            "a recorded hard constraint excludes every candidate"
+        )
+    }
+
     func testPlanItemChoicesListRepeatedOccurrences() throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase

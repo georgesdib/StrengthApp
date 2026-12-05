@@ -2701,9 +2701,19 @@ final class AppModel: ObservableObject {
             )
         case "error":
             stopPlanPolling()
-            prescriptionState = .failed(
-                state.error?.message ?? "The plan could not be generated."
-            )
+            if let error = state.error, error.code == "no_session_available" {
+                prescriptionState = .noSessionAvailable(
+                    NoSessionInfo(
+                        message: error.message,
+                        reasons: error.reasons ?? [:],
+                        suggestions: error.suggestions ?? []
+                    )
+                )
+            } else {
+                prescriptionState = .failed(
+                    state.error?.message ?? "The plan could not be generated."
+                )
+            }
         default:
             // "none": no live request. A successful read is authoritative, so drop the preview
             // and its on-disk cache instead of offering Start on a plan the server no longer has.

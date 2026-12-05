@@ -100,6 +100,45 @@ and the write cases change real data. The phrases that were exercised:
 
 Result: owner-reported pass. No transcript or personal training value is recorded here.
 
+## watchOS 27.3 uplift (2026-12-05)
+
+**Applied.** `WATCHOS_DEPLOYMENT_TARGET` is 27.3 for the watch target and the project defaults, the
+`StrengthCore` package platform is `.watchOS("27.3")`, `scripts/ci.sh` asserts the new minimum and the
+watch-input identity fixture uses it.
+
+**Ported feature.** `ExerciseEntity` is no longer iOS-only: the described
+`@Property(title:description:)` initializer exists on watchOS 27.3, so the watch now exposes the same
+catalogue entity the iPhone does. `WatchProgressionIntent` takes that entity as its parameter again,
+replacing the interim workaround that accepted a free-text exercise name and matched it exactly.
+
+**Verification (Xcode 27.3, `27C5035i`):**
+
+- `StrengthWatch` generic watchOS build with `SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+  GCC_TREAT_WARNINGS_AS_ERRORS=YES`: **BUILD SUCCEEDED**, `SDK_VERSION = 27.3`,
+  `WATCHOS_DEPLOYMENT_TARGET = 27.3`, 0 `warning:`, 0 `: error:`.
+- The watch app's `Metadata.appintents` now carries `ExerciseEntity`, `ExerciseEntityQuery` and the
+  described `Exercise name` property.
+- `StrengthApp` generic iOS `build-for-testing`: **TEST BUILD SUCCEEDED**, 0 warnings.
+- `IntentDigestTests` plus `IntentReturnValueTests`: **25 tests, 0 failures**.
+
+**Environment prerequisites that are not met on this machine:**
+
+- No watchOS 27.3 **simulator runtime** is installed — only watchOS 27.2 — so no watch-simulator run,
+  and therefore no `scripts/ci.sh` watch leg, can pass until that runtime is downloaded.
+- The owner's Apple Watch reports **watchOS 27.2.1** (build `24S132`). A 27.3-target watch app cannot
+  be installed on it until the watch is updated. Nothing was installed on the watch.
+
+**Port assessment — what cannot move to watchOS 27.3, with SDK evidence:**
+
+| iOS 27.3 capability | WatchOS 27.3 status |
+|---|---|
+| Siri tool intents (`@AppIntent(.tool)`, `AppIntentTraits.tool`) | `@available(watchOS, unavailable)` in the watchOS 27.3 AppIntents interface — no watch Siri surface |
+| `SiriEvaluations` evaluation harness | No WatchOS variant of the framework; only `Evaluations.framework` ships for watchOS |
+| `IndexedEntity` / semantic Spotlight entity index | `@available(watchOS, unavailable)`; the Spotlight entity index has no watchOS API |
+| Described entity properties (`@Property(title:description:)`) | **Available and now adopted** — this is the port above |
+| Snippet views (`ShowsSnippetView`) | Available since watchOS 9, but the phone tool results use `CardSnippet` cards built for the iOS surfaces; adding watch snippets would be new UI, not a port |
+| Model estimates (9c) | iPhone-only target and consent; `StrengthIntelligence` is not compiled for watchOS |
+
 ## Still outstanding
 
 - [x] Rerun the restructured `StrengthApp - Siri` suite on the physical iPhone: canonical gate 6/6,
@@ -114,7 +153,9 @@ Result: owner-reported pass. No transcript or personal training value is recorde
   asserts tool selection and parameter resolution and reads no seeded values, so no disposable
   server is involved. The manual matrix ran against the owner's own paired server; that server's
   seed remains unrecorded by design, because it is the owner's live data.
-- [ ] Complete the separately planned watchOS 27.3 target uplift and validation.
+- [x] Apply the watchOS 27.3 target uplift (see above). Validation is complete at build and metadata
+      level; running it needs a watchOS 27.3 simulator runtime and the watch must be updated to 27.3
+      before the app can be installed there.
 - [x] Owner approval to merge the Siri preview to `development`: **approved 2026-12-05** at the
       owner's direction, recorded in the run details above. `development` carries the Siri commits
       (`b87430c`, `34d2d68`, `f92b8f2`, plus the acceptance and doc updates).

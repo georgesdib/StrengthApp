@@ -222,7 +222,7 @@
         "SWIFT_VERSION": "5.0",
         "TARGETED_DEVICE_FAMILY": "4",
         "TEST_TARGET_NAME": "StrengthWatch",
-        "WATCHOS_DEPLOYMENT_TARGET": "27.0",
+        "WATCHOS_DEPLOYMENT_TARGET": "27.3",
       },
     }, {
       "name": "StrengthWatch",
@@ -271,7 +271,7 @@
         "SWIFT_DEFAULT_ACTOR_ISOLATION": "MainActor",
         "SWIFT_VERSION": "5.0",
         "TARGETED_DEVICE_FAMILY": "4",
-        "WATCHOS_DEPLOYMENT_TARGET": "27.0",
+        "WATCHOS_DEPLOYMENT_TARGET": "27.3",
       },
     }, {
       "name": "StrengthWidgets",
@@ -384,7 +384,7 @@
     "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
     "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
     "TVOS_DEPLOYMENT_TARGET": "27.2",
-    "WATCHOS_DEPLOYMENT_TARGET": "27.0",
+    "WATCHOS_DEPLOYMENT_TARGET": "27.3",
     "XROS_DEPLOYMENT_TARGET": "27.2",
   },
   "last-upgrade": "27.2",

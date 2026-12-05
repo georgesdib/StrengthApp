@@ -1,9 +1,9 @@
 # SIRI AI 27.3 — IMPLEMENTATION, TEST AND DEVICE-ACCEPTANCE PLAN
 
-**Status:** iOS 27.3 / watchOS 27.0 configuration is on `development` — the `siri-intelligence` branch
-was merged there on 2026-12-05 and deleted in the portfolio, the iOS client and the backend; a
-watchOS 27.3
-uplift is planned but not yet applied. The owner accepted portfolio `ADR-INT-024`, reported the
+**Status:** iOS 27.3 / watchOS 27.3 configuration is on `development` — the `siri-intelligence` branch
+was merged there on 2026-12-05 and deleted in the portfolio, the iOS client and the backend. The
+watchOS 27.3 uplift was applied on 2026-12-05, which also ports the described `ExerciseEntity` to the
+watch. The owner accepted portfolio `ADR-INT-024`, reported the
 iPhone on iOS 27.3, and confirmed the app was installed on the iPhone on 2026-12-05. On 2026-12-04,
 `scripts/ci.sh` passed with Xcode 27.3 (27C5035i) and the iOS 27.3 simulator: the `StrengthWatch`
 and `StrengthApp` schemes built, and 707 tests passed with 4 skipped and 0 failures. On 2026-12-05,
@@ -13,13 +13,12 @@ between paraphrases, which is Siri's model choosing a neighbouring tool or askin
 rather than a fixed regression: the 8/11 run failed “What did I train last time”, “Review my week”
 and “How long are my workouts”, while the newly explicit four-week average-time phrase passed. The
 tool treats weeks as optional and falls back to four weeks, and the evaluation now gates one canonical
-phrase per tool while reporting paraphrase probes without failing the suite. `ExerciseEntity` is
-iOS-only: watchOS 27.0 cannot use the described property initializer, so the watch resolves a
-catalogue name instead. The owner ran the Siri-spoken retest of the regrouped write and estimate cases
+phrase per tool while reporting paraphrase probes without failing the suite. `ExerciseEntity` is now a
+shared described entity: the watch target is 27.3, so `WatchProgressionIntent` resolves the catalogue
+entity like the iPhone instead of a name string. The owner ran the Siri-spoken retest of the regrouped write and estimate cases
 on 2026-12-05 and reported them done; the exact iOS build, Xcode build and clean-checkout evidence are
-recorded in the acceptance record. The owner approved the merge to `development` on 2026-12-05. The
-watchOS 27.3 target uplift remains open, and `development`
-already carries the Siri commits.
+recorded in the acceptance record. The owner approved the merge to `development` on 2026-12-05, which
+now carries the Siri commits and the watchOS 27.3 uplift.
 Work is on `development` in this repository, with the matching portfolio branch of the same name
 until 2026-12-05. The `siri-intelligence` branch was merged to `development` on 2026-11-30 carrying
 only INT-14 (`MODEL-ESTIMATES.md`) and this draft, again on 2026-12-02 carrying the SDK-independent
@@ -33,8 +32,8 @@ cross-repository scope and gates are in the
 ## 1. Decision summary
 
 - The owner's iPhone is the only Siri target. Raise the iPhone deployment target from 27.0 to 27.3;
-  the currently validated watch target is 27.0. The owner has directed a watchOS 27.3 target uplift,
-  which is pending implementation and validation and does not add a watch Siri surface. Use the
+  the watch target moved to 27.3 on 2026-12-05 on the owner's direction, which enables the described
+  entity metadata but still adds no watch Siri surface. Use the
   preview symbols directly, with no `@available` guards and no dual code path.
 - Annotate the five read-only intents in 9a, and the lifecycle and Siri **write** intents in 9b, for
   the confirmed contracts. The existing finish intent stays an open-finish action; a new finish intent
@@ -90,16 +89,15 @@ asked for a lookback window once, and later routed three other prompts to a neig
 clarification. The tool accepts a missing week count and falls back to four weeks (focused unit test),
 and the gate now covers one canonical phrase per tool so the suite measures product behaviour instead
 of model variance. Exact OS/build/SDK are recorded in the acceptance record; the automated suite is
-seed-free. The owner confirmed the Siri-spoken retest on 2026-12-05, the work is merged to
-`development`, and only the watchOS 27.3 target uplift remains open. The owner approved the merge to
-`development` on 2026-12-05, recorded in the acceptance record.
+seed-free. The owner confirmed the Siri-spoken retest on 2026-12-05 and approved the merge, which is
+recorded in the acceptance record. The watchOS 27.3 uplift is applied, so no gated item remains.
 
 ## 3. What already exists
 
-- `StrengthCore/Sources/StrengthIntents`: provider protocol and registry, `ExerciseCatalogueItem`,
-  `ExerciseEntity` with `IndexedEntity`, digests and formatters. `ExerciseEntity` and its Spotlight
-  and snippet support compile for iOS only, because the described property initializer requires
-  watchOS 27.3; the shared provider returns `ExerciseCatalogueItem`, so the watch stays on 27.0.
+- `StrengthCore/Sources/StrengthIntents`: provider protocol and registry, `ExerciseEntity` with a
+  described `name` property, digests and formatters. `ExerciseEntity` compiles for both platforms now
+  that the watch is on 27.3; only its Spotlight index, `IndexedEntity` conformance and
+  `CardSnippet` support stay iOS-only, because Spotlight's semantic entity index has no watchOS API.
 - App-target intents: `TrainingOverviewIntent`, `LastWorkoutIntent`,
   `AverageSessionDurationIntent`, `ExerciseProgressionIntent`, `WeeklyReviewIntent`,
   `StartWorkoutShortcutIntent`, `FinishWorkoutShortcutIntent`, `LogSetIntent`, `CorrectSetIntent`,
@@ -109,9 +107,9 @@ seed-free. The owner confirmed the Siri-spoken retest on 2026-12-05, the work is
 - Watch intents: `ActionButtonStartWorkoutIntent`, `ActionButtonOpenFinishIntent`,
   `WatchLastWorkoutIntent`, `WatchOverviewIntent`, `WatchWeeklyReviewIntent`,
   `WatchProgressionIntent`.
-- `WatchProgressionIntent` accepts a catalogue exercise name and resolves one exact, case-insensitive
-  match to its server ID. It avoids using `ExerciseEntity` as a watch tool parameter because the
-  descriptive App Intents property initializer requires watchOS 27.3; watch remains targeted at 27.0.
+- `WatchProgressionIntent` takes the catalogue `ExerciseEntity` as its parameter, resolved through the
+  shared entity query. This replaced a workaround that accepted a name string and matched it exactly,
+  which existed only because the described property initializer needed watchOS 27.3.
 - Snippet views, intent unit tests, metadata merging into `StrengthApp.app`, and
   `scripts/check-shortcut-phrases.sh`.
 - The 9a implementation exposes five read-only result intents as tools, includes

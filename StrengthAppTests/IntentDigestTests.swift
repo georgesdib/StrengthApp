@@ -284,10 +284,10 @@ final class IntentDigestTests: XCTestCase {
     func testExerciseQueryFiltersByIdentifierThroughTheRegisteredProvider() async throws {
         let provider = StubIntentProvider()
         provider.catalogue = [
-            ExerciseCatalogueItem(id: "trap_bar_deadlift", name: "Trap Bar Deadlift"),
-            ExerciseCatalogueItem(id: "squat", name: "Squat"),
-            ExerciseCatalogueItem(id: "competition_squat", name: "Competition Squat"),
-            ExerciseCatalogueItem(id: "bench_press", name: "Bench Press"),
+            ExerciseEntity(id: "trap_bar_deadlift", name: "Trap Bar Deadlift"),
+            ExerciseEntity(id: "squat", name: "Squat"),
+            ExerciseEntity(id: "competition_squat", name: "Competition Squat"),
+            ExerciseEntity(id: "bench_press", name: "Bench Press"),
         ]
         IntentServices.register(provider)
 
@@ -311,7 +311,7 @@ final class IntentDigestTests: XCTestCase {
 
 /// Minimal read-only provider used to prove the registry and the entity query without a server.
 final class StubIntentProvider: IntentDataProviding {
-    var catalogue: [ExerciseCatalogueItem] = []
+    var catalogue: [ExerciseEntity] = []
     var catalogueCalls = 0
     var overviewWindows: [Int] = []
     var progressionCalls: [String] = []
@@ -338,7 +338,7 @@ final class StubIntentProvider: IntentDataProviding {
         return progressionEnvelope
     }
 
-    func exerciseCatalogue() async throws -> [ExerciseCatalogueItem] {
+    func exerciseCatalogue() async throws -> [ExerciseEntity] {
         catalogueCalls += 1
         return catalogue
     }

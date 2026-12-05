@@ -17,7 +17,7 @@ printf '// package\n' > "$root/StrengthCore/Package.swift"
 printf '<plist/>\n' > "$root/Support/WatchInfo.plist"
 printf 'entitlements\n' > "$root/Support/StrengthWatch.entitlements"
 cat > "$root/StrengthApp.xcodeproj/project.xcproj" <<'JSON'
-{"targets":[{"name":"StrengthWatch","build-settings":{"WATCHOS_DEPLOYMENT_TARGET":"27.0"}}],"build-settings":{"WATCHOS_DEPLOYMENT_TARGET":"27.2"}}
+{"targets":[{"name":"StrengthWatch","build-settings":{"WATCHOS_DEPLOYMENT_TARGET":"27.3"}}],"build-settings":{"WATCHOS_DEPLOYMENT_TARGET":"27.2"}}
 JSON
 
 a=$("$here/watch-build-identity.sh" "$root" Release)

@@ -227,7 +227,7 @@ visibility, and ensuring a failed read is never overwritten.
 
 ### Building and testing from the command line
 
-Prerequisites: Xcode 27.3, an iOS 27.3 or newer simulator runtime, and a watchOS 27.0 simulator
+Prerequisites: Xcode 27.3, an iOS 27.3 or newer simulator runtime, and a watchOS 27.3 simulator
 runtime. For command-line builds, set `DEVELOPER_DIR` to the `Contents/Developer` directory inside
 the installed Xcode 27.3 app; do not assume `/Applications/Xcode.app` or `xcode-select` points to it.
 
@@ -419,7 +419,7 @@ filled in. Override the destination, test filter or derived-data path with
 
 The workflow runs on pull requests as well as post-merge pushes, so the check is available to
 PRs. The app targets iOS 27.3 (`IPHONEOS_DEPLOYMENT_TARGET`) for the Siri integration. CI requires
-Xcode 27.3 and an iOS 27.3 simulator runtime. The watch app remains on watchOS 27.0.
+Xcode 27.3 with iOS 27.3 and watchOS 27.3 simulator runtimes.
 
 ## Real-device acceptance
 

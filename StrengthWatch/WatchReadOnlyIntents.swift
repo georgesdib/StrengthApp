@@ -49,26 +49,14 @@ struct WatchProgressionIntent: AppIntent {
 
     @Parameter(
         title: "Exercise",
-        description: "The exercise name as it appears in the training catalogue."
+        description: "The catalogue exercise whose strength trend you want."
     )
-    var exerciseName: String?
+    var exercise: ExerciseEntity?
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        guard let exerciseName = exerciseName?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !exerciseName.isEmpty
-        else {
+        guard let entity = exercise else {
             return IntentAnswer.text("Name an exercise, for example your main lift.")
-        }
-        let catalogue = try await IntentServices.provider().exerciseCatalogue()
-        let matches = catalogue.filter {
-            $0.name.localizedCaseInsensitiveCompare(exerciseName) == .orderedSame
-        }
-        guard let entity = matches.first, matches.count == 1 else {
-            let response = matches.isEmpty
-                ? "I couldn't find \(exerciseName) in your exercise catalogue."
-                : "I found more than one exercise named \(exerciseName). Please use its full catalogue name."
-            return IntentAnswer.text(response)
         }
         let envelope = try await ReadOnlyIntentQuery.progression(exerciseID: entity.id)
         let digest = ProgressionDigest(envelope: envelope)

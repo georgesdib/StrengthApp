@@ -13,8 +13,8 @@ workspace-wide rules are in ../../AGENTS.md.
 
 ## 2. Toolchain
 
-The iPhone app and its extensions require iOS 27.3 and Xcode 27.3 for the Siri integration. The
-watch app remains on watchOS 27.0. Use an iOS 27.3 or newer simulator for app tests; do not lower
+The iPhone app, its extensions and the watch app require iOS 27.3 and watchOS 27.3 and Xcode 27.3 for
+the Siri integration. Use an iOS 27.3 or newer simulator for app tests; do not lower
 the iPhone deployment target to support older SDKs.
 
 Use Xcode 27.3 explicitly for build/test commands:

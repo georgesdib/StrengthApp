@@ -440,7 +440,7 @@ struct PlanSettingsIntent: AppIntent {
         switch model.prescriptionState {
         case .readinessRequired, .confirmationRequired, .generating, .noSessionAvailable:
             return IntentAnswer.text("Resolve the current plan request in StrengthApp before changing its settings.")
-        case .idle, .issued, .failed, .noSessionAvailable:
+        case .idle, .issued, .failed:
             break
         }
         guard model.activeWorkout == nil, !model.hasPendingOfflineCapture, !model.mutationFailureAmbiguous else {

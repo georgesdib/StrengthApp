@@ -2,14 +2,14 @@ import Combine
 import SwiftUI
 import WebKit
 
-/// Displays the active paired server's unauthenticated web UI inside the app.
+/// Presents the active paired server's unauthenticated web UI full-screen.
 ///
 /// The Web tab uses the currently selected Home or Away server URL. It does not attach the
-/// Keychain credential used by native API requests. It hides the app tab bar and rest timer to
-/// maximize the browser area. Back to app returns to Today, and Reload shares its toolbar row.
+/// Keychain credential used by native API requests. Its single custom header row contains the
+/// app-return and refresh controls; dismissing it reveals the previously selected native tab.
 struct WebPortalView: View {
     @ObservedObject var model: AppModel
-    @Binding var selectedTab: AppTab
+    @Environment(\.dismiss) private var dismiss
     @StateObject private var browser = WebPortalBrowser()
 
     private var serverURL: URL? {
@@ -24,7 +24,25 @@ struct WebPortalView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            HStack {
+                Button {
+                    dismiss()
+                } label: {
+                    Label("Back to app", systemImage: "chevron.left")
+                }
+
+                Spacer()
+
+                Button(action: { browser.reload() }) {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel("Refresh web UI")
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+            .background(.regularMaterial)
+
             Group {
                 if let serverURL {
                     WebPortalRepresentable(browser: browser)
@@ -59,22 +77,7 @@ struct WebPortalView: View {
                     )
                 }
             }
-            .navigationTitle("Web UI")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarLeading) {
-                    Button {
-                        selectedTab = .today
-                    } label: {
-                        Label("Back to app", systemImage: "chevron.left")
-                    }
-
-                    Button(action: { browser.reload() }) {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .accessibilityLabel("Reload web UI")
-                }
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

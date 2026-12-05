@@ -44,8 +44,13 @@ struct RootView: View {
     }
 }
 
+/// Hosts the native tabs and presents the Web tab without native tab-bar chrome.
 struct MainTabView: View {
     @ObservedObject var model: AppModel
+    /// Native tab restored when the full-screen web portal is dismissed.
+    @State private var webPortalReturnTab: AppTab = .today
+    /// Whether the Web tab's full-screen portal is presented.
+    @State private var isWebPortalPresented = false
 
     var body: some View {
         TabView(selection: $model.selectedTab) {
@@ -61,23 +66,32 @@ struct MainTabView: View {
             ExplainView(model: model)
                 .tabItem { Label("Explain", systemImage: "doc.text.magnifyingglass") }
                 .tag(AppTab.explain)
-            WebPortalView(model: model, selectedTab: $model.selectedTab)
+            Color.clear
                 .tabItem { Label("Web", systemImage: "globe") }
                 .tag(AppTab.web)
             SettingsView(model: model)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(AppTab.settings)
         }
-        .toolbar(model.selectedTab == .web ? .hidden : .visible, for: .tabBar)
+        .onChange(of: model.selectedTab) { oldTab, newTab in
+            guard newTab == .web else { return }
+            webPortalReturnTab = oldTab
+            model.selectedTab = oldTab
+            isWebPortalPresented = true
+        }
+        .fullScreenCover(
+            isPresented: $isWebPortalPresented,
+            onDismiss: { model.selectedTab = webPortalReturnTab }
+        ) {
+            WebPortalView(model: model)
+        }
         .sheet(isPresented: $model.showReadinessSheet) {
             NavigationStack {
                 ReadinessFormView(model: model)
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if model.selectedTab != .web {
-                RestTimerBar(timer: model.restTimer)
-            }
+            RestTimerBar(timer: model.restTimer)
         }
     }
 }

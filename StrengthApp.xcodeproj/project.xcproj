@@ -64,8 +64,6 @@
         {
           "kind": "script",
           "name": "Copy Siri Skills",
-          "shell": "/bin/sh",
-          "script": "set -eu\nsource=\"${SRCROOT}/Skills.skillsbundle/Skills\"\ndestination=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Skills\"\nfor skill in exercise-progression training-overview weekly-review; do\n  /bin/mkdir -p \"$destination/$skill\"\n  /bin/cp \"$source/$skill/SKILL.md\" \"$destination/$skill/SKILL.md\"\ndone",
           "input-paths": [
             "$(SRCROOT)/Skills.skillsbundle/Skills/exercise-progression/SKILL.md",
             "$(SRCROOT)/Skills.skillsbundle/Skills/training-overview/SKILL.md",
@@ -76,8 +74,17 @@
             "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Skills/training-overview/SKILL.md",
             "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Skills/weekly-review/SKILL.md",
           ],
-        },
-        {
+          "shell": "/bin/sh",
+          "script": [
+            "set -eu",
+            "source=\"${SRCROOT}/Skills.skillsbundle/Skills\"",
+            "destination=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/Skills\"",
+            "for skill in exercise-progression training-overview weekly-review; do",
+            "  /bin/mkdir -p \"$destination/$skill\"",
+            "  /bin/cp \"$source/$skill/SKILL.md\" \"$destination/$skill/SKILL.md\"",
+            "done",
+          ],
+        }, {
           "kind": "copy",
           "name": "Embed Watch Content",
           "bundle-base-path": "root",

@@ -127,9 +127,11 @@ simulator: Xcode 27.3 (`27C5035i`), both schemes built with warnings as errors, 
 skipped, 0 failures**, `TEST SUCCEEDED`. The only warning-shaped line is the documented
 `appintentsmetadataprocessor` notice for the UI-test bundle.
 
-**Remaining prerequisite:** the owner's Apple Watch reports **watchOS 27.2.1** (build `24S132`). A
-27.3-target watch app cannot be installed on it until the watch is updated. Nothing was installed on
-the watch.
+**Installed — 2026-12-05.** The owner updated the Apple Watch to **watchOS 27.3** (build `24S5304a`) and
+`./scripts/install-phone-and-watch.sh` installed both apps: iPhone `StrengthApp` build
+`20261205T113707Z-20819b9` (version 1.190) and the watch `StrengthWatch` (version 1.190, watch content
+stamp `w969844a67474`). This closes the last prerequisite of the uplift; the phone also reports iOS
+27.3 (build `24C5058a`).
 
 **Port assessment — what cannot move to watchOS 27.3, with SDK evidence:**
 
@@ -156,9 +158,8 @@ the watch.
   asserts tool selection and parameter resolution and reads no seeded values, so no disposable
   server is involved. The manual matrix ran against the owner's own paired server; that server's
   seed remains unrecorded by design, because it is the owner's live data.
-- [x] Apply the watchOS 27.3 target uplift (see above). Validation is complete at build and metadata
-      level; running it needs a watchOS 27.3 simulator runtime and the watch must be updated to 27.3
-      before the app can be installed there.
+- [x] Apply the watchOS 27.3 target uplift (see above): CI green on the 27.3 watch simulator, and
+      both apps installed once the owner updated the watch to 27.3.
 - [x] Owner approval to merge the Siri preview to `development`: **approved 2026-12-05** at the
       owner's direction, recorded in the run details above. `development` carries the Siri commits
       (`b87430c`, `34d2d68`, `f92b8f2`, plus the acceptance and doc updates).

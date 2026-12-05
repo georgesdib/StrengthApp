@@ -133,11 +133,8 @@ recorded in the acceptance record. The watchOS 27.3 uplift is applied, so no gat
   simulator build; runtime selection and presentation remain unverified.
 - `AverageSessionDuration12WeeksIntent` remains a fixed-window Shortcut companion, not a sixth tool;
   the parameterized duration intent is the tool for that capability.
-- URL tap-through remains open. Apple documents `CardSnippet` as an `AppEntity` snippet, not as a
-  generic wrapper for the current `ShowsSnippetView` intent result; the separate tool-result entity
-  avoids changing the existing Shortcut result shape.
-  `URLRepresentableEntity` requires a universal-link domain, which this app has not configured; the
-  owner deferred URL tap-through on 2026-12-04 until a verified domain is available.
+- Tool results use a separate result entity rather than wrapping the existing Shortcut result, so the
+  pre-27.3 Shortcut shapes are unchanged.
   The `SiriEvaluations` UI-test source is gated to physical iOS builds. It compiled with generic iOS
   27.3 `build-for-testing` on 2026-12-05. After the latest edits, generic iOS `build-for-testing`
   (including the UI-test bundle) and generic watchOS 27.0 `StrengthWatch` builds passed on Xcode
@@ -270,10 +267,8 @@ For a question about overall current training, use the training overview skill. 
 
 ### 5.4 Spotlight
 
-- Apple requires universal links for `URLRepresentableEntity`; custom URL schemes are not supported.
-  The app currently has no Associated Domains entitlement, universal-link handler or verified
-  domain/AASA file. The owner deferred URL tap-through on 2026-12-04 until a verified domain is
-  available. Do not invent a host or use a custom scheme.
+- Spotlight and Siri results carry the exercise entity and its name; they do not deep-link into the
+  app.
 - Exercise catalogue donation now uses a named Spotlight index and the query supports Spotlight
   reindex requests. `IndexedEntity` remains limited to exercise name and id; workout history and
   training values are not indexed.

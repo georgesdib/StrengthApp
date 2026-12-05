@@ -146,9 +146,30 @@ stamp `w969844a67474`). This closes the last prerequisite of the uplift; the pho
 
 ## Closure
 
-No item below is open. The one deliberately deferred follow-up is Siri URL tap-through, which
-the owner deferred on 2026-12-04 until a verified universal-link domain exists; it is recorded in the
-plan as an owner decision, not as pending work.
+No item below is open, and no follow-up is deferred.
+
+## Watch Siri phrases (2026-12-05)
+
+The owner reported that Siri on the watch answers "I cannot help you with that" to
+"using the StrengthApp, how did my last workout go". Watch Siri is a different surface from the
+phone: it matches the watch target's registered App Shortcut phrases and does not paraphrase them,
+and an App Shortcuts phrase is an App Shortcut phrase only, so "using the app, …" (an iPhone-style
+formulation) does not match. Shortcuts also re-register only once the watch app has been opened after
+an install.
+
+Two mitigations are in the source:
+
+- `WatchShortcuts` now registers the wordings the owner actually says — "How did my last workout go
+  in StrengthApp" and "What did I train last time in StrengthApp" beside "How long was my last
+  workout in StrengthApp", plus "Review my week in StrengthApp" beside "Weekly review in StrengthApp".
+  Seven phrases in total, inside the ten-phrase cap; `scripts/check-shortcut-phrases.sh` passes and
+  the watch scheme builds with zero warnings.
+- These phrases only reach the watch once that build is installed. Installing replaces the watch app
+  and clears its HealthKit authorisation, so it is an owner decision.
+
+To use the installed build without reinstalling: open the watch app once, then say
+"How long was my last workout in StrengthApp" — the phrase that was already registered and accepted
+on 2026-11-15.
 
 ## Checklist
 

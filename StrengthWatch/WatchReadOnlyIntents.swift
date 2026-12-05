@@ -65,12 +65,18 @@ struct WatchProgressionIntent: AppIntent {
 }
 
 /// Watch phrases are declared here because App Shortcuts are per app target: the phone's do not
-/// reach the watch. One phrase each keeps well inside the limit.
+/// reach the watch. Watch Siri matches these phrases; it does not paraphrase them the way the phone
+/// does, so each intent carries the wordings the owner actually says. Seven phrases in total keeps
+/// well inside the ten-phrase cap.
 struct WatchShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: WatchLastWorkoutIntent(),
-            phrases: ["How long was my last workout in \(.applicationName)"],
+            phrases: [
+                "How long was my last workout in \(.applicationName)",
+                "How did my last workout go in \(.applicationName)",
+                "What did I train last time in \(.applicationName)",
+            ],
             shortTitle: "Last workout",
             systemImageName: "figure.strengthtraining.traditional"
         )
@@ -82,7 +88,10 @@ struct WatchShortcuts: AppShortcutsProvider {
         )
         AppShortcut(
             intent: WatchWeeklyReviewIntent(),
-            phrases: ["Weekly review in \(.applicationName)"],
+            phrases: [
+                "Weekly review in \(.applicationName)",
+                "Review my week in \(.applicationName)",
+            ],
             shortTitle: "Weekly review",
             systemImageName: "calendar"
         )

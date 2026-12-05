@@ -42,9 +42,9 @@ final class WatchIntentDataProvider: IntentDataProviding {
         try await client.progression(session: session(), exerciseID: exerciseID)
     }
 
-    func exerciseCatalogue() async throws -> [ExerciseEntity] {
+    func exerciseCatalogue() async throws -> [ExerciseCatalogueItem] {
         let response = try await client.exerciseCatalogue(session: session())
-        return response.exercises.map { ExerciseEntity(id: $0.id, name: $0.display) }
+        return response.exercises.map { ExerciseCatalogueItem(id: $0.id, name: $0.display) }
     }
 
     func lastWorkout() async throws -> LastWorkoutSummary? {

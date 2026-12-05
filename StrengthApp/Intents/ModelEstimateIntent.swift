@@ -6,30 +6,40 @@ import StrengthIntents
 import os
 
 enum SiriEstimateField: String, AppEnum {
-    case e1rm = "e1rm_kg"
-    case readinessScore = "readiness.score"
-    case load = "load_kg"
-    case appOnly = "app_only"
+    case estimatedOneRepMax = "estimated_one_rep_max"
+    case readinessScore = "readiness_score"
+    case todayPlannedLoad = "today_planned_load"
+    case otherEstimate = "other_estimate"
 
     static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Estimate field")
     static var caseDisplayRepresentations: [SiriEstimateField: DisplayRepresentation] = [
-        .e1rm: "e1RM",
+        .estimatedOneRepMax: "e1RM",
         .readinessScore: "Readiness score",
-        .load: "Today's planned load",
-        .appOnly: "Another estimate (open StrengthApp)",
+        .todayPlannedLoad: "Today's planned load",
+        .otherEstimate: "Another estimate (open StrengthApp)",
     ]
 
     var fieldLabel: String {
         switch self {
-        case .e1rm: "e1RM"
+        case .estimatedOneRepMax: "e1RM"
         case .readinessScore: "readiness score"
-        case .load: "planned load"
-        case .appOnly: "estimate"
+        case .todayPlannedLoad: "planned load"
+        case .otherEstimate: "estimate"
         }
     }
 
     var requiresExercise: Bool {
-        self == .e1rm || self == .load
+        self == .estimatedOneRepMax || self == .todayPlannedLoad
+    }
+
+    /// Maps the Siri-facing case to the stable field identifier used by the app and server.
+    var modelField: String {
+        switch self {
+        case .estimatedOneRepMax: "e1rm_kg"
+        case .readinessScore: "readiness.score"
+        case .todayPlannedLoad: "load_kg"
+        case .otherEstimate: "app_only"
+        }
     }
 }
 
@@ -152,7 +162,7 @@ struct ModelEstimateIntent: AppIntent {
             )
             return .result(value: result.card, dialog: IntentDialog(stringLiteral: result.dialog))
         }
-        if field == .appOnly {
+        if field == .otherEstimate {
             let result = SiriEstimatePresentation.clarification(
                 "Open StrengthApp to ask for this kind of estimate."
             )
@@ -163,7 +173,7 @@ struct ModelEstimateIntent: AppIntent {
             return .result(value: result.card, dialog: IntentDialog(stringLiteral: result.dialog))
         }
         let targetDate = date.map(SiriEstimateDate.format)
-        if field == .load, let targetDate, targetDate != SiriEstimateDate.today() {
+        if field == .todayPlannedLoad, let targetDate, targetDate != SiriEstimateDate.today() {
             let result = SiriEstimatePresentation.clarification(
                 "Siri can estimate only today's planned load. Open StrengthApp for another date."
             )
@@ -171,7 +181,7 @@ struct ModelEstimateIntent: AppIntent {
         }
 
         let facts = try await ReadOnlyIntentQuery.siriEstimateFacts(
-            field: field.rawValue,
+            field: field.modelField,
             exerciseID: exercise?.id,
             exerciseName: exercise?.name,
             targetDate: targetDate

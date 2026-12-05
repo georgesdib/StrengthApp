@@ -1,17 +1,12 @@
-import AppIntents
+import Foundation
 #if os(iOS)
+import AppIntents
 import CoreSpotlight
 import SwiftUI
 #endif
-import Foundation
 
-/// One exercise in the owner's library, identified by the server's exercise id.
-///
-/// The entity carries an id and a display name only: it is a parameter type, not a metric.
-public struct ExerciseEntity: AppEntity, Identifiable, Hashable {
-    public static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Exercise")
-    public static var defaultQuery = ExerciseEntityQuery()
-
+/// A server-catalogue exercise shared by iPhone and Watch intent providers.
+public struct ExerciseCatalogueItem: Identifiable, Hashable, Sendable {
     public let id: String
     public let name: String
 
@@ -19,13 +14,42 @@ public struct ExerciseEntity: AppEntity, Identifiable, Hashable {
         self.id = id
         self.name = name
     }
+}
+
+#if os(iOS)
+/// One exercise in the owner's library, exposed as a Siri-resolvable entity on iPhone.
+public struct ExerciseEntity: AppEntity, Identifiable, Hashable {
+    public static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Exercise")
+    public static var defaultQuery = ExerciseEntityQuery()
+
+    public let id: String
+    @Property(
+        title: "Exercise name",
+        description: "The exercise's display name from the server catalogue."
+    )
+    public var name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    /// Compares the server identity and display name.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.name == rhs.name
+    }
+
+    /// Hashes the server identity and display name.
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(name)
+    }
 
     public var displayRepresentation: DisplayRepresentation {
         DisplayRepresentation(title: "\(name)")
     }
 }
 
-#if os(iOS)
 public enum ExerciseEntitySpotlightIndex {
     public static let name = "com.georgesdibpersonalteam.StrengthApp.Exercises"
 
@@ -60,18 +84,22 @@ extension ExerciseEntityQuery: IndexedEntityQuery {
     ) async throws {
         let wanted = Set(identifiers)
         let catalogue = try await IntentServices.provider().exerciseCatalogue()
-        let entities = catalogue.filter { wanted.contains($0.id) }
-        try await ExerciseEntitySpotlightIndex.index(entities)
+        try await ExerciseEntitySpotlightIndex.index(
+            catalogue.filter { wanted.contains($0.id) }.map {
+                ExerciseEntity(id: $0.id, name: $0.name)
+            }
+        )
     }
 
     public func reindexAllEntities(
         indexDescription: CSSearchableIndexDescription
     ) async throws {
-        let entities = try await IntentServices.provider().exerciseCatalogue()
-        try await ExerciseEntitySpotlightIndex.index(entities)
+        let catalogue = try await IntentServices.provider().exerciseCatalogue()
+        try await ExerciseEntitySpotlightIndex.index(
+            catalogue.map { ExerciseEntity(id: $0.id, name: $0.name) }
+        )
     }
 }
-#endif
 
 /// Resolves exercises from the server catalogue through the registered provider.
 public struct ExerciseEntityQuery: EntityQuery {
@@ -81,11 +109,16 @@ public struct ExerciseEntityQuery: EntityQuery {
         let provider = try await IntentServices.provider()
         let catalogue = try await provider.exerciseCatalogue()
         let wanted = Set(identifiers)
-        return catalogue.filter { wanted.contains($0.id) }
+        return catalogue.filter { wanted.contains($0.id) }.map {
+            ExerciseEntity(id: $0.id, name: $0.name)
+        }
     }
 
     public func suggestedEntities() async throws -> [ExerciseEntity] {
         let provider = try await IntentServices.provider()
-        return try await provider.exerciseCatalogue()
+        return try await provider.exerciseCatalogue().map {
+            ExerciseEntity(id: $0.id, name: $0.name)
+        }
     }
 }
+#endif

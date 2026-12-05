@@ -240,6 +240,21 @@ final class IntentDigestTests: XCTestCase {
         XCTAssertTrue(progressionCard.details.contains("Sessions: 6"))
     }
 
+    /// Confirms that omitting the optional lookback keeps the Siri tool's four-week default.
+    func testAverageDurationToolDefaultsToFourWeeksWhenWindowIsOmitted() async throws {
+        let provider = StubIntentProvider()
+        provider.overviewEnvelope = try decode(overview)
+        IntentServices.register(provider)
+
+        let intent = AverageSessionDurationToolIntent()
+        intent.weeks = nil
+        let result = try await intent.perform()
+        let card = try XCTUnwrap(result.value)
+
+        XCTAssertEqual(provider.overviewWindows, [4])
+        XCTAssertEqual(card.subtitle, "Last 4 weeks")
+    }
+
     func testProgressionToolCardAsksForAnExerciseWhenNoneIsResolved() async throws {
         let provider = StubIntentProvider()
         IntentServices.register(provider)
@@ -269,10 +284,10 @@ final class IntentDigestTests: XCTestCase {
     func testExerciseQueryFiltersByIdentifierThroughTheRegisteredProvider() async throws {
         let provider = StubIntentProvider()
         provider.catalogue = [
-            ExerciseEntity(id: "trap_bar_deadlift", name: "Trap Bar Deadlift"),
-            ExerciseEntity(id: "squat", name: "Squat"),
-            ExerciseEntity(id: "competition_squat", name: "Competition Squat"),
-            ExerciseEntity(id: "bench_press", name: "Bench Press"),
+            ExerciseCatalogueItem(id: "trap_bar_deadlift", name: "Trap Bar Deadlift"),
+            ExerciseCatalogueItem(id: "squat", name: "Squat"),
+            ExerciseCatalogueItem(id: "competition_squat", name: "Competition Squat"),
+            ExerciseCatalogueItem(id: "bench_press", name: "Bench Press"),
         ]
         IntentServices.register(provider)
 
@@ -296,8 +311,9 @@ final class IntentDigestTests: XCTestCase {
 
 /// Minimal read-only provider used to prove the registry and the entity query without a server.
 final class StubIntentProvider: IntentDataProviding {
-    var catalogue: [ExerciseEntity] = []
+    var catalogue: [ExerciseCatalogueItem] = []
     var catalogueCalls = 0
+    var overviewWindows: [Int] = []
     var progressionCalls: [String] = []
     var overviewEnvelope: IntelligenceEnvelope?
     var weeklyReviewEnvelope: IntelligenceEnvelope?
@@ -306,6 +322,7 @@ final class StubIntentProvider: IntentDataProviding {
     var siriEstimateFactsValue: SiriEstimateFacts?
 
     func overview(windowWeeks: Int) async throws -> IntelligenceEnvelope {
+        overviewWindows.append(windowWeeks)
         guard let overviewEnvelope else { throw IntentServiceError.notPaired }
         return overviewEnvelope
     }
@@ -321,7 +338,7 @@ final class StubIntentProvider: IntentDataProviding {
         return progressionEnvelope
     }
 
-    func exerciseCatalogue() async throws -> [ExerciseEntity] {
+    func exerciseCatalogue() async throws -> [ExerciseCatalogueItem] {
         catalogueCalls += 1
         return catalogue
     }

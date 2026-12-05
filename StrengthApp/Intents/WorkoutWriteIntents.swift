@@ -213,6 +213,31 @@ struct LogSetIntent: AppIntent {
     }
 }
 
+/// The explicitly dictated values to apply when correcting one workout set.
+@AppEntity(.generable)
+struct SetCorrectionValues: TransientAppEntity, Sendable {
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Corrected set values")
+
+    @Property(title: "Load", description: "The exact corrected load in kilograms, if changing the load.")
+    var loadKg: Double?
+
+    @Property(title: "Repetitions", description: "The exact corrected repetitions, if changing repetitions.")
+    var reps: Int?
+
+    @Property(title: "RIR", description: "The exact corrected RIR, if changing RIR.")
+    var rir: Int?
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "Corrected set values")
+    }
+
+    init() {
+        loadKg = nil
+        reps = nil
+        rir = nil
+    }
+}
+
 /// Corrects one uniquely resolved server set and preserves every field not explicitly changed.
 @AppIntent(.tool)
 struct CorrectSetIntent: AppIntent {
@@ -234,14 +259,8 @@ struct CorrectSetIntent: AppIntent {
     @Parameter(title: "Recorded RIR", description: "The set's current recorded RIR, if needed to identify it.")
     var recordedRir: Int?
 
-    @Parameter(title: "Corrected load", description: "The exact corrected load in kilograms, if changing load.")
-    var correctedLoadKg: Double?
-
-    @Parameter(title: "Corrected repetitions", description: "The exact corrected repetitions, if changing repetitions.")
-    var correctedReps: Int?
-
-    @Parameter(title: "Corrected RIR", description: "The exact corrected RIR, if changing RIR.")
-    var correctedRir: Int?
+    @Parameter(title: "Corrected values", description: "The exact values to change on this set.")
+    var correctedValues: SetCorrectionValues?
 
     static var parameterSummary: some ParameterSummary {
         Summary("Correct a set of \(\.$exercise)")
@@ -252,10 +271,11 @@ struct CorrectSetIntent: AppIntent {
         guard let model = PhoneIntentBridge.model else {
             return IntentAnswer.text("Open StrengthApp first.")
         }
-        guard correctedLoadKg != nil || correctedReps != nil || correctedRir != nil else {
+        guard let correctedValues,
+              correctedValues.loadKg != nil || correctedValues.reps != nil || correctedValues.rir != nil else {
             return IntentAnswer.text("State at least one exact corrected value. Nothing was changed.")
         }
-        if let correctedLoadKg, !correctedLoadKg.isFinite {
+        if let correctedLoadKg = correctedValues.loadKg, !correctedLoadKg.isFinite {
             return IntentAnswer.text("The corrected load is not a valid finite number. Nothing was changed.")
         }
 
@@ -300,9 +320,9 @@ struct CorrectSetIntent: AppIntent {
 
         guard let correction = WorkoutWriteIntentSupport.correctionRequest(
             for: target,
-            loadKg: correctedLoadKg,
-            reps: correctedReps,
-            rir: correctedRir
+            loadKg: correctedValues.loadKg,
+            reps: correctedValues.reps,
+            rir: correctedValues.rir
         ) else {
             return IntentAnswer.text("That set does not have a server-issued identity. Nothing was changed.")
         }

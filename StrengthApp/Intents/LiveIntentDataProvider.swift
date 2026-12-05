@@ -41,11 +41,11 @@ final class LiveIntentDataProvider: IntentDataProviding {
         try await client.progression(session: session(), exerciseID: exerciseID)
     }
 
-    func exerciseCatalogue() async throws -> [ExerciseEntity] {
+    func exerciseCatalogue() async throws -> [ExerciseCatalogueItem] {
         let activeSession = try session()
         do {
             let response = try await client.exerciseCatalogue(session: activeSession)
-            return response.exercises.map { ExerciseEntity(id: $0.id, name: $0.display) }
+            return response.exercises.map { ExerciseCatalogueItem(id: $0.id, name: $0.display) }
         } catch let error as APIError where error.isAuthenticationFailure {
             // A cached catalogue must not bypass an authentication failure.
             throw error
@@ -56,7 +56,7 @@ final class LiveIntentDataProvider: IntentDataProviding {
             ) else {
                 throw error
             }
-            return cached.exercises.map { ExerciseEntity(id: $0.id, name: $0.display) }
+            return cached.exercises.map { ExerciseCatalogueItem(id: $0.id, name: $0.display) }
         }
     }
 

@@ -70,7 +70,7 @@ public protocol IntentDataProviding: AnyObject {
     func overview(windowWeeks: Int) async throws -> IntelligenceEnvelope
     func weeklyReview() async throws -> IntelligenceEnvelope
     func progression(exerciseID: String) async throws -> IntelligenceEnvelope
-    func exerciseCatalogue() async throws -> [ExerciseEntity]
+    func exerciseCatalogue() async throws -> [ExerciseCatalogueItem]
     func lastWorkout() async throws -> LastWorkoutSummary?
     #if os(iOS)
     func siriEstimateFacts(

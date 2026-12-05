@@ -188,7 +188,7 @@ final class SiriEstimateIntentTests: XCTestCase {
     @MainActor
     func testOtherEstimateRequestsOpenTheAppWithoutAddingAnEstimateField() {
         XCTAssertTrue(ModelEstimateIntent.openAppWhenRun)
-        XCTAssertFalse(ModelEstimateRules.fields.contains(SiriEstimateField.appOnly.rawValue))
+        XCTAssertFalse(ModelEstimateRules.fields.contains(SiriEstimateField.otherEstimate.modelField))
     }
 
     @MainActor

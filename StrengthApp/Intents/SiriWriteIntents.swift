@@ -170,6 +170,55 @@ extension WorkoutWriteIntentSupport {
     }
 }
 
+/// Optional explicitly dictated readiness metrics grouped for Siri parameter resolution.
+@AppEntity(.generable)
+struct SiriReadinessValues: TransientAppEntity, Sendable {
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Readiness values")
+
+    @Property(title: "Sleep", description: "The explicitly stated sleep rating, if provided.")
+    var sleep: Int?
+
+    @Property(title: "Energy", description: "The explicitly stated energy rating, if provided.")
+    var energy: Int?
+
+    @Property(title: "Mood", description: "The explicitly stated mood rating, if provided.")
+    var mood: Int?
+
+    @Property(title: "Stress", description: "The explicitly stated stress rating, if provided.")
+    var stress: Int?
+
+    @Property(title: "Soreness", description: "The explicitly stated soreness rating, if provided.")
+    var soreness: Int?
+
+    @Property(title: "HRV", description: "The explicitly stated HRV value in milliseconds, if provided.")
+    var hrvMs: Double?
+
+    @Property(title: "Resting heart rate", description: "The explicitly stated resting heart rate in beats per minute, if provided.")
+    var rhrBpm: Double?
+
+    @Property(title: "Bodyweight", description: "The explicitly stated bodyweight in kilograms, if provided.")
+    var bodyweightKg: Double?
+
+    @Property(title: "Wearable score", description: "The explicitly stated wearable score from 0 to 100, if provided.")
+    var wearableScore: Double?
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "Readiness values")
+    }
+
+    init() {
+        sleep = nil
+        energy = nil
+        mood = nil
+        stress = nil
+        soreness = nil
+        hrvMs = nil
+        rhrBpm = nil
+        bodyweightKg = nil
+        wearableScore = nil
+    }
+}
+
 @AppIntent(.tool)
 struct RecordReadinessIntent: AppIntent {
     static var title: LocalizedStringResource = "Record Readiness"
@@ -178,32 +227,8 @@ struct RecordReadinessIntent: AppIntent {
     )
     static var openAppWhenRun = true
 
-    @Parameter(title: "Sleep", description: "Your explicitly stated sleep rating.")
-    var sleep: Int?
-
-    @Parameter(title: "Energy", description: "Your explicitly stated energy rating.")
-    var energy: Int?
-
-    @Parameter(title: "Mood", description: "Your explicitly stated mood rating.")
-    var mood: Int?
-
-    @Parameter(title: "Stress", description: "Your explicitly stated stress rating.")
-    var stress: Int?
-
-    @Parameter(title: "Soreness", description: "Your explicitly stated soreness rating.")
-    var soreness: Int?
-
-    @Parameter(title: "HRV", description: "Your explicitly stated HRV value in milliseconds.")
-    var hrvMs: Double?
-
-    @Parameter(title: "Resting heart rate", description: "Your explicitly stated resting heart rate in beats per minute.")
-    var rhrBpm: Double?
-
-    @Parameter(title: "Bodyweight", description: "Your explicitly stated bodyweight in kilograms.")
-    var bodyweightKg: Double?
-
-    @Parameter(title: "Wearable score", description: "Your explicitly stated wearable score from 0 to 100.")
-    var wearableScore: Double?
+    @Parameter(title: "Readiness values", description: "The readiness metrics you explicitly state.")
+    var readiness: SiriReadinessValues?
 
     @Parameter(title: "Note", description: "Optional exact note, only if you dictated it.")
     var note: String?
@@ -254,18 +279,18 @@ struct RecordReadinessIntent: AppIntent {
     private var suppliedValues: [String: Double] {
         var values: [String: Double] = [:]
         for (key, value) in [
-            ("sleep", sleep),
-            ("energy", energy),
-            ("mood", mood),
-            ("stress", stress),
-            ("soreness", soreness),
+            ("sleep", readiness?.sleep),
+            ("energy", readiness?.energy),
+            ("mood", readiness?.mood),
+            ("stress", readiness?.stress),
+            ("soreness", readiness?.soreness),
         ] {
             if let value { values[key] = Double(value) }
         }
-        if let hrvMs { values["hrv_ms"] = hrvMs }
-        if let rhrBpm { values["rhr_bpm"] = rhrBpm }
-        if let bodyweightKg { values["bodyweight_kg"] = bodyweightKg }
-        if let wearableScore { values["wearable_score"] = wearableScore }
+        if let hrvMs = readiness?.hrvMs { values["hrv_ms"] = hrvMs }
+        if let rhrBpm = readiness?.rhrBpm { values["rhr_bpm"] = rhrBpm }
+        if let bodyweightKg = readiness?.bodyweightKg { values["bodyweight_kg"] = bodyweightKg }
+        if let wearableScore = readiness?.wearableScore { values["wearable_score"] = wearableScore }
         return values
     }
 

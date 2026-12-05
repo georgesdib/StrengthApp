@@ -101,7 +101,7 @@ struct TrainingOverviewToolIntent: AppIntent {
 struct LastWorkoutToolIntent: AppIntent {
     static var title: LocalizedStringResource = "Last Workout"
     static var description = IntentDescription(
-        "Report the most recent completed workout from your own server, including its recorded duration and working sets."
+        "Report your most recent completed workout, what you trained last time, its date, recorded duration, working sets and main lifts."
     )
     static var openAppWhenRun = false
 
@@ -136,26 +136,26 @@ struct LastWorkoutToolIntent: AppIntent {
 
 @AppIntent(.tool)
 struct AverageSessionDurationToolIntent: AppIntent {
-    static var title: LocalizedStringResource = "Average Workout Duration"
+    static var title: LocalizedStringResource = "Average Session Time"
     static var description = IntentDescription(
-        "Report the average session duration over a number of weeks, with the sample size behind it."
+        "Report average session time or workout duration, including how long your workouts are, using the last four weeks by default and giving the sample size."
     )
     static var openAppWhenRun = false
 
     @Parameter(
         title: "Weeks",
-        description: "The number of weeks in the lookback window, from 1 to 52.",
+        description: "An optional lookback window from 1 to 52 weeks; omit it to use the four-week default.",
         default: 4,
         inclusiveRange: (lowerBound: 1, upperBound: 52)
     )
-    var weeks: Int
+    var weeks: Int?
 
     static var parameterSummary: some ParameterSummary {
-        Summary("Average workout duration over the last \(\.$weeks) weeks")
+        Summary("Average session time over the last \(\.$weeks) weeks")
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<TrainingDigestCard> & ProvidesDialog {
-        let window = weeks
+        let window = weeks ?? 4
         let envelope = try await ReadOnlyIntentQuery.overview(windowWeeks: window)
         let digest = AverageDurationDigest(envelope: envelope, weeks: window)
         let text = digest.dialog
@@ -231,7 +231,7 @@ struct ExerciseProgressionToolIntent: AppIntent {
 struct WeeklyReviewToolIntent: AppIntent {
     static var title: LocalizedStringResource = "Weekly Review"
     static var description = IntentDescription(
-        "Summarise the last completed training week: sessions, working sets and the strongest movement."
+        "Review your week by summarising the last completed training week: sessions, working sets and the strongest movement."
     )
     static var openAppWhenRun = false
 

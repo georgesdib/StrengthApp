@@ -73,6 +73,10 @@ Install whichever side is out of date:
     ./scripts/install-phone-and-watch.sh --force    # reinstall both
     ./scripts/install-phone-and-watch.sh --dry-run  # print the decision only
 
+The iPhone must be unlocked during a device-targeted build so Xcode can enable development
+services. If it is locked, unlock it and retry; this is a device-availability issue, not a signing
+failure.
+
 The combined script records the installed iPhone commit in
 `.build/installed-iphone.state` and reuses the watch content stamp written by
 `install-watch.sh`. A dirty working tree always reinstalls the phone; a phone-only change does not

@@ -283,18 +283,28 @@ if [[ "$BUILD" == "1" ]]; then
     echo "        errSecInternalComponent, run again from Terminal.app (see docs/SIGNING.md)." >&2
   fi
   echo "building $CONFIGURATION for the device..."
+  build_log="$(mktemp "${TMPDIR:-/tmp}/strengthapp-iphone-build.XXXXXX")"
+  trap 'rm -f "$build_log"' EXIT
   # -allowProvisioningUpdates lets xcodebuild reissue a development profile from the portal once
   # one lapses or is pruned; without it a plain build fails with "No profiles for ... were found"
   # until Xcode is opened. install-watch.sh already passes the same flag. A clean build is added
   # when the profile is nearly out, because an incremental build can skip signing altogether and
   # ship the old embedded profile unchanged.
-  if ! xcodebuild -project "$BUILD_ROOT/StrengthApp.xcodeproj" -scheme StrengthApp \
+  if xcodebuild -project "$BUILD_ROOT/StrengthApp.xcodeproj" -scheme StrengthApp \
     -configuration "$CONFIGURATION" -destination "id=$IPHONE_UDID" \
     -derivedDataPath "$DERIVED_DATA" -allowProvisioningUpdates \
-    "${BUILD_SETTINGS[@]}" "${BUILD_ACTIONS[@]}"; then
-    echo "error: the build failed; run ./scripts/signing-status.sh to check the Xcode account," >&2
-    echo "       keychain and profiles (see docs/SIGNING.md)." >&2
-    exit 1
+    "${BUILD_SETTINGS[@]}" "${BUILD_ACTIONS[@]}" 2>&1 | tee "$build_log"; then
+    rm -f "$build_log"
+    trap - EXIT
+  else
+    build_status=$?
+    if grep -Fq 'needs to be unlocked to enable development services' "$build_log"; then
+      echo "error: the connected iPhone is locked; unlock it to enable development services, then retry." >&2
+    else
+      echo "error: the device build failed; for an Xcode account, keychain or profile problem, run" >&2
+      echo "       ./scripts/signing-status.sh (see docs/SIGNING.md)." >&2
+    fi
+    exit "$build_status"
   fi
 
   if [[ -z "$CLEAN_WORKTREE" ]]; then

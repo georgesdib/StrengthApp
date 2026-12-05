@@ -13,8 +13,10 @@ and “How long are my workouts”, while the newly explicit four-week average-t
 tool treats weeks as optional and falls back to four weeks, and the evaluation now gates one canonical
 phrase per tool while reporting paraphrase probes without failing the suite. `ExerciseEntity` is
 iOS-only: watchOS 27.0 cannot use the described property initializer, so the watch resolves a
-catalogue name instead. Physical retesting and exact evidence metadata, the watchOS target uplift,
-and adoption/merge remain open.
+catalogue name instead. The owner ran the Siri-spoken retest of the regrouped write and estimate cases
+on 2026-12-05 and reported them done; the exact iOS build, Xcode build and clean-checkout evidence are
+recorded in the acceptance record. The watchOS 27.3 target uplift remains open, and `development`
+already carries the Siri commits.
 Work happens on branch `siri-intelligence` in this
 repository, with the coordinated portfolio branch of the same name. The branch was merged to
 `development` on 2026-11-30 carrying only INT-14 (`MODEL-ESTIMATES.md`) and this draft, and again
@@ -513,9 +515,8 @@ The owner-reported manual results are recorded in
       `Metadata.appintents` carries `SiriReadinessValues`, `SetCorrectionValues`,
       `estimated_one_rep_max` and the watch `exerciseName`, and 42 intent unit tests pass on Xcode
       27.3.
-- [ ] Owner-run Siri-spoken retest of EV-12, EV-15, EV-15a and EV-30–EV-36; the phrase list is in the
-      acceptance record. These need the owner's voice and a paired server, and the write cases change
-      real data.
+- [x] Owner-run Siri-spoken retest of EV-12, EV-15, EV-15a and EV-30–EV-36: owner-confirmed
+      2026-12-05 on the paired iPhone; phrase list in the acceptance record.
 
 ## 12. Out of scope / deferred
 

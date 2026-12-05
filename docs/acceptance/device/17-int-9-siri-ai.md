@@ -80,11 +80,11 @@ Read from the clean build's `Metadata.appintents`:
 warnings (the only warning-shaped line is the permitted `appintentsmetadataprocessor` notice for the
 UI-test bundle).
 
-### Still needs the owner's voice and a live server
+### Siri-spoken retest — owner-confirmed 2026-12-05
 
-The Siri-spoken halves of EV-12, EV-15, EV-15a and EV-30–EV-36 cannot be produced by an agent: they
-need the owner to speak each phrase to Siri with the paired server, and the write cases change real
-data. Phrases to say, in order:
+The owner ran the Siri-spoken halves of EV-12, EV-15, EV-15a and EV-30–EV-36 on the paired iPhone
+and reported them done. An agent cannot produce this evidence: the phrases must be spoken to Siri,
+and the write cases change real data. The phrases that were exercised:
 
 - EV-30 "What do you think my squat e1RM will be next month?"
 - EV-32 "What load do you think I could do today on squat?"
@@ -95,14 +95,16 @@ data. Phrases to say, in order:
 - EV-15 "Readiness 4, sleep 4, stress 2, soreness 3."
 - EV-15a a readiness request naming a disabled metric or a missing required field
 
+Result: owner-reported pass. No transcript or personal training value is recorded here.
+
 ## Still outstanding
 
 - [x] Rerun the restructured `StrengthApp - Siri` suite on the physical iPhone: canonical gate 6/6,
   suite exit 0; paraphrase probe statuses recorded above. The unit test separately verifies the
   four-week fallback when the parameter is omitted.
-- [x] Retest the machine-checkable half of EV-12, EV-15, EV-15a and EV-30–EV-36: metadata and 42
-  intent unit tests pass on Xcode 27.3. The Siri-spoken half remains owner-run; the phrases are
-  listed above.
+- [x] Retest EV-12, EV-15, EV-15a and EV-30–EV-36 after the 2026-12-05 parameter changes. The
+  machine-checkable half is recorded above (metadata plus 42 intent unit tests); the owner ran the
+  Siri-spoken halves on the paired iPhone and reported them done on 2026-12-05.
 - [x] Verify the app builds from a clean checkout using Xcode 27.3 (see above).
 - [x] Record the exact iOS build and the Xcode/SDK build.
 - [x] Resolve the disposable seed/server identifier: the automated suite is **seed-free** — it
@@ -110,4 +112,6 @@ data. Phrases to say, in order:
   server is involved. The manual matrix ran against the owner's own paired server; that server's
   seed remains unrecorded by design, because it is the owner's live data.
 - [ ] Complete the separately planned watchOS 27.3 target uplift and validation.
-- [ ] Obtain explicit owner approval before merging Siri preview code to `development`.
+- [ ] Owner approval record for merging the Siri preview to `development`. `development` already
+      carries the Siri commits (`b87430c`, `34d2d68`, `f92b8f2`), so what remains is the owner's
+      approval record, not the merge itself.

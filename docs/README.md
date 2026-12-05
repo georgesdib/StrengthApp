@@ -56,7 +56,8 @@ app presents and records that authority.
   start/finish pair. INT-9 (the Siri AI Developer Preview adoption pass) has an implementation plan
   drafted 2026-11-29 in `SIRI-AI-27.3-PLAN.md`; Xcode 27.3/iOS 27.3 simulator CI passed on
   2026-12-04 and the owner accepted portfolio ADR-INT-024. Siri is implemented and device-accepted
-  (owner-confirmed 2026-12-05) and is on `development`; the watchOS 27.3 target uplift remains open.
+  (owner-confirmed 2026-12-05), the watchOS 27.3 uplift is applied and installed, and INT-9 is closed
+  on `development`.
   PCC (INT-4c) was withdrawn on 2026-11-24; the app has no Private Cloud
   path.
 - [Siri AI 27.3 implementation plan](SIRI-AI-27.3-PLAN.md) — draft client build, write-intent,

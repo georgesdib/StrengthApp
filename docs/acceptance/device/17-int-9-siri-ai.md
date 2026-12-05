@@ -35,7 +35,7 @@ optional with a four-week fallback, and the gate uses the explicit four-week phr
     time”, “Give me an overview of my training”, “Is my trap bar deadlift going up”; `FAIL`: “Review
     my week”, “How long are my workouts”. Suite total 195.5 s.
 - Xcode 27.3 validation after the restructure: generic iOS `build-for-testing` (app plus UI-test
-  bundle) and generic watchOS 27.0 `StrengthWatch` built with Swift warnings treated as errors, and
+  bundle) and generic watchOS 27.0 (pre-uplift) `StrengthWatch` built with Swift warnings treated as errors, and
   `IntentDigestTests` passed 12/12. No compiler warnings; the only warning-shaped line is the
   documented `appintentsmetadataprocessor` notice for the UI-test bundle.
 - No transcripts or personal training data are included.
@@ -65,7 +65,7 @@ then re-run at the branch tip `f92b8f2`:
 
 - `StrengthApp` generic iOS `build-for-testing`: **TEST BUILD SUCCEEDED**, 0 `warning:`, 0
   `: error:`.
-- `StrengthWatch` generic watchOS 27.0 `build`: **BUILD SUCCEEDED**, 0 `warning:`, 0 `: error:`.
+- `StrengthWatch` generic watchOS 27.0 (pre-uplift) `build`: **BUILD SUCCEEDED**, 0 `warning:`, 0 `: error:`.
 
 Both schemes build with zero compiler warnings from a clean tree with no uncommitted files.
 

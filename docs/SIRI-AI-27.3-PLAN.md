@@ -137,7 +137,7 @@ recorded in the acceptance record. The watchOS 27.3 uplift is applied, so no gat
   pre-27.3 Shortcut shapes are unchanged.
   The `SiriEvaluations` UI-test source is gated to physical iOS builds. It compiled with generic iOS
   27.3 `build-for-testing` on 2026-12-05. After the latest edits, generic iOS `build-for-testing`
-  (including the UI-test bundle) and generic watchOS 27.0 `StrengthWatch` builds passed on Xcode
+  (including the UI-test bundle) and generic watchOS 27.0 (pre-uplift) `StrengthWatch` builds passed on Xcode
   27.3 with Swift warnings treated as errors, and `IntentDigestTests` passed 12/12. The owner-reported
   physical runs scored 10/11, 9/11, 10/11, then 8/11 on `intentsAllPass`, with failures moving
   between paraphrases. The suite now gates canonical phrases only. The `ExerciseEntity.name`
@@ -152,11 +152,12 @@ recorded in the acceptance record. The watchOS 27.3 uplift is applied, so no gat
   `scripts/ci.sh` assert the new minimum. The validated watch target remained at 27.0 for this run.
   No per-declaration availability guards or older-iOS fallback path.
 - **Verified (2026-12-04):** Xcode 27.3 reports build 27C5035i; effective deployment targets are
-  iOS 27.3 and watchOS 27.0. The complete `scripts/ci.sh` simulator gate passes (707 tests, 4
+  iOS 27.3 and watchOS 27.0 (pre-uplift). The complete `scripts/ci.sh` simulator gate passes (707 tests, 4
   skipped, 0 failures).
-- **Planned per owner direction (2026-12-05):** raise `WATCHOS_DEPLOYMENT_TARGET` and the Swift
-  package watchOS platform from 27.0 to 27.3. This is not yet implemented or validated; rerun the
-  watch build and full simulator CI after the target/runtime uplift.
+- **Applied per owner direction (2026-12-05):** `WATCHOS_DEPLOYMENT_TARGET` and the Swift package
+  watchOS platform moved from 27.0 to 27.3, and the watch now shares the described
+  `ExerciseEntity`. Validated: the watch build is clean at SDK/target 27.3, `scripts/ci.sh` passes
+  708 tests with 4 skipped on the 27.3 watch simulator, and both apps are installed.
 - The Xcode 27 project format remains unchanged.
 - Any Siri capability/Info.plist key required by the 27.3 SDK is added only after the SDK check —
   do not guess an entitlement.

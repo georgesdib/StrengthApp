@@ -35,37 +35,43 @@ public struct BootstrapResponse: Codable, Equatable {
 ///
 /// Optional entries must remain optional because older servers may omit them.
 public struct Capabilities: Codable, Equatable {
-    public let readiness: Bool
     public let prescription: Bool
     public let workoutWrite: Bool
     public let healthkit: Bool
-    public let healthkitReadiness: Bool?
+    /// The server's bodyweight-only HealthKit import capability. The wire name is unchanged
+    /// (`healthkit_readiness`) because the server keeps that route for bodyweight.
+    public let healthkitBodyweight: Bool?
     public let healthkitActivity: Bool?
     public let offline: Bool
-    public let readinessWrite: Bool?
     /// Additive INT-3 capability; nil on an older server that predates the route.
     public let intelligenceRead: Bool?
 
     public init(
-        readiness: Bool,
         prescription: Bool,
         workoutWrite: Bool,
         healthkit: Bool,
         offline: Bool,
-        readinessWrite: Bool? = nil,
-        healthkitReadiness: Bool? = nil,
+        healthkitBodyweight: Bool? = nil,
         healthkitActivity: Bool? = nil,
         intelligenceRead: Bool? = nil
     ) {
-        self.readiness = readiness
         self.prescription = prescription
         self.workoutWrite = workoutWrite
         self.healthkit = healthkit
-        self.healthkitReadiness = healthkitReadiness
+        self.healthkitBodyweight = healthkitBodyweight
         self.healthkitActivity = healthkitActivity
         self.offline = offline
-        self.readinessWrite = readinessWrite
         self.intelligenceRead = intelligenceRead
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case prescription
+        case workoutWrite
+        case healthkit
+        case healthkitBodyweight = "healthkitReadiness"
+        case healthkitActivity
+        case offline
+        case intelligenceRead
     }
 }
 
@@ -144,7 +150,7 @@ public struct NudgeResponse: Decodable {
 }
 
 /// The server's one coaching cue for Today and the daily reminder. Read-only: the server chooses
-/// it from readiness, the issued plan and attendance. The client renders it and never re-ranks it.
+/// it from the issued plan and attendance. The client renders it and never re-ranks it.
 public struct CoachingCue: Codable, Equatable, Sendable {
     public let reasonCode: String?
     public let title: String
@@ -167,60 +173,43 @@ public struct CoachingCue: Codable, Equatable, Sendable {
 
 public struct TodayResponse: Decodable {
     public let date: String
-    public let readiness: ReadinessPayload?
-    public let readinessScore: ReadinessScore?
+    /// The server's illness episode state for the day, when it sends one.
+    public let illness: IllnessState?
     public let activeWorkout: WorkoutDetail?
     public let programmeHeader: ProgrammeHeader?
     public let coaching: CoachingCue?
-}
 
-/// The existing server readiness payload is wider than Phase 1 shows; decode the fields this
-/// screen uses and ignore settings/presets (they remain server-owned).
-public struct ReadinessPayload: Decodable {
-    public let onDate: String?
-    public let known: Bool?
-    /// The readiness registry version the server used for this day. The form can show it, but
-    /// the schema endpoint remains the source for labels, scale and required fields.
-    public let registryVersion: Int?
-    public let score: ReadinessScore?
-    /// The day's single manual correction, if any; it replaces the computed score.
-    public let override: ReadinessOverride?
-    public let illness: IllnessState?
-    public let hrvMs: Double?
-    public let rhrBpm: Double?
-    public let bodyweightKg: Double?
-    public let sources: [String: String]?
-    public let healthkit: [String: HealthKitReadinessProvenance]?
+    private struct LegacyIllnessEnvelope: Decodable {
+        let illness: IllnessState?
+    }
 
-    /// The server sends `known: false` only when the day has no row at all and omits the key
-    /// when any merged row exists. Row presence is not the same as a usable answer: a partial
-    /// manual entry merges into a row whose score status is `insufficient`.
-    public var hasEntry: Bool { known ?? true }
+    /// The server now sends `illness` at the top level. Older servers nested it under a
+    /// readiness object; only that episode is read, never a readiness score or entry.
+    private enum CodingKeys: String, CodingKey {
+        case date
+        case illness
+        case activeWorkout
+        case programmeHeader
+        case coaching
+        case legacyReadiness = "readiness"
+    }
 
-    /// A day counts as logged only when the server formed a readiness score. A merged row with
-    /// too few core fields is `hasEntry` but `insufficient`, and the athlete still has readiness
-    /// to finish; treating row presence as logged hid that in the daily reminder.
-    public var isLogged: Bool { hasEntry && score?.status == "ready" }
-}
-
-public struct HealthKitReadinessProvenance: Decodable, Equatable {
-    public let value: Double
-    public let sampleId: String
-    public let sampleAt: String
-    public let sourceName: String
-    public let sourceBundleId: String?
-    public let sourceClass: String
-    public let sourceModel: String?
-    public let sourceManufacturer: String?
-    public let importedAt: String
-}
-
-public struct ReadinessScore: Codable, Equatable, Sendable {
-    public let onDate: String?
-    public let status: String
-    public let score: Double?
-    public let basis: String?
-    public let components: [ReadinessComponent]?
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        date = try container.decode(String.self, forKey: .date)
+        activeWorkout = try container.decodeIfPresent(WorkoutDetail.self, forKey: .activeWorkout)
+        programmeHeader = try container.decodeIfPresent(
+            ProgrammeHeader.self, forKey: .programmeHeader
+        )
+        coaching = try container.decodeIfPresent(CoachingCue.self, forKey: .coaching)
+        if let topLevel = try container.decodeIfPresent(IllnessState.self, forKey: .illness) {
+            illness = topLevel
+        } else {
+            illness = try container.decodeIfPresent(
+                LegacyIllnessEnvelope.self, forKey: .legacyReadiness
+            )?.illness
+        }
+    }
 }
 
 /// The server's illness episode state for a date. A start survives days; only "I'm better" ends it.
@@ -234,18 +223,6 @@ public struct IllnessState: Decodable, Equatable, Sendable {
         self.startedOn = startedOn
         self.dayCount = dayCount
     }
-}
-
-public struct ReadinessComponent: Codable, Equatable, Sendable {
-    public let field: String
-    public let value: Double
-    public let normalised: Double
-    public let weight: Double
-}
-
-public struct ReadinessOverride: Codable, Equatable, Sendable {
-    public let value: Double?
-    public let reason: String?
 }
 
 // MARK: - History

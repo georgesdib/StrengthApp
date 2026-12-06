@@ -6,8 +6,8 @@ import FoundationModels
 
 /// One labelled number a model computed rather than read from the training data.
 ///
-/// Display-only by contract (`ADR-INT-025`): no rule, load, prescription, readiness score,
-/// selection or deload reads an estimate, the authoritative value is shown first, and the athlete
+/// Display-only by contract (`ADR-INT-025`): no rule, load, prescription, selection or deload
+/// reads an estimate, the authoritative value is shown first, and the athlete
 /// can switch the block off. The wire shape mirrors the server's `estimates` entries.
 public struct ModelEstimate: Codable, Equatable, Sendable {
     /// The server-resolved value from the facts, present only when a server paired it.
@@ -124,7 +124,7 @@ public struct ModelEstimate: Codable, Equatable, Sendable {
 /// one place here so the client cannot drift from the server's caps.
 public enum ModelEstimateRules {
     /// The only field names that may pair with an authoritative value.
-    public static let fields: Set<String> = ["e1rm_kg", "readiness.score", "load_kg"]
+    public static let fields: Set<String> = ["e1rm_kg", "load_kg"]
     public static let maxCount = 8
     public static let maxLabel = 120
     public static let maxBasis = 240
@@ -300,7 +300,7 @@ public extension ModelEstimate {
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 @Generable
 public struct GeneratedEstimate {
-    @Guide(description: "The plan field this estimates: e1rm_kg, readiness.score or load_kg. Empty when none applies.")
+    @Guide(description: "The plan field this estimates: e1rm_kg or load_kg. Empty when none applies.")
     public var field: String
 
     @Guide(description: "Three words for the number, such as estimated e1RM.")

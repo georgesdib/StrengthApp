@@ -136,7 +136,7 @@ final class NudgeSchedulerTests: XCTestCase {
     func testASessionInProgressSilencesToday() async {
         let now = date(2026, 11, 16, 8, 0)
         let scheduler = makeScheduler()
-        let inProgress = NudgeFacts(readiness: .logged(score: nil), sessionInProgress: true)
+        let inProgress = NudgeFacts(sessionInProgress: true)
         await scheduler.refresh(enabled: true, hour: 19, minute: 30, facts: inProgress, now: now)
 
         let triggers = center.added.compactMap { $0.trigger as? UNCalendarNotificationTrigger }
@@ -205,28 +205,6 @@ final class NudgeSchedulerTests: XCTestCase {
         XCTAssertEqual(center.added.last?.content.body, NudgeCopy.generic().body)
     }
 
-    // MARK: - Readiness detection
-
-    func testReadinessLoggingUsesTheFormedScoreNotThePresenceOfARow() throws {
-        // The server omits `known` for any merged row and sets `known:false` only when the day
-        // has no row at all. Row presence is not a logged answer: a partial entry merges into a
-        // row whose score status is `insufficient`.
-        let ready = Data(#"{"date":"2026-11-16","readiness":{"on_date":"2026-11-16","sleep":3,"score":{"status":"ready","score":0.72}}}"#.utf8)
-        let logged = try JSONDecoder().decode(TodayResponse.self, from: ready)
-        XCTAssertEqual(logged.readiness?.hasEntry, true)
-        XCTAssertEqual(logged.readiness?.isLogged, true)
-
-        let partial = Data(#"{"date":"2026-11-16","readiness":{"on_date":"2026-11-16","sleep":3,"score":{"status":"insufficient","score":null}}}"#.utf8)
-        let unfinished = try JSONDecoder().decode(TodayResponse.self, from: partial)
-        XCTAssertEqual(unfinished.readiness?.hasEntry, true)
-        XCTAssertEqual(unfinished.readiness?.isLogged, false)
-
-        let missing = Data(#"{"date":"2026-11-16","readiness":{"on_date":"2026-11-16","known":false}}"#.utf8)
-        let empty = try JSONDecoder().decode(TodayResponse.self, from: missing)
-        XCTAssertEqual(empty.readiness?.hasEntry, false)
-        XCTAssertEqual(empty.readiness?.isLogged, false)
-    }
-
     // MARK: - Copy
 
     func testTemplateIsDeterministicAndShort() {
@@ -238,26 +216,12 @@ final class NudgeSchedulerTests: XCTestCase {
         XCTAssertEqual(first.origin, .template)
     }
 
-    func testMissingReadinessAsksForReadiness() {
-        let message = NudgeCopy.message(for: NudgeFacts(readiness: .missing))
-        XCTAssertEqual(message.title, "Log readiness first")
-    }
-
-    func testPartialReadinessAsksForTheRest() {
-        let message = NudgeCopy.message(for: NudgeFacts(readiness: .partial))
-        XCTAssertEqual(message.title, "Finish readiness")
-        XCTAssertTrue(message.body.contains("part of today's readiness"))
-        XCTAssertTrue(NudgeFacts(readiness: .partial).factText.contains("partly logged"))
-    }
-
     func testEveryTemplateFitsANotification() {
         let shapes: [NudgeFacts] = [
-            NudgeFacts(readiness: .missing),
-            NudgeFacts(readiness: .partial),
-            NudgeFacts(readiness: .logged(score: 72)),
+            NudgeFacts(),
             facts(),
-            NudgeFacts(readiness: .logged(score: nil), sessionInProgress: true),
-            NudgeFacts(readiness: .missing, planned: .init(label: "Upper", exerciseCount: 6)),
+            NudgeFacts(sessionInProgress: true),
+            NudgeFacts(planned: .init(label: "Upper", exerciseCount: 6)),
         ]
         for shape in shapes {
             let message = NudgeCopy.message(for: shape)
@@ -282,14 +246,14 @@ final class NudgeSchedulerTests: XCTestCase {
 
     func testNumbersInTheMessageAreAllowed() async {
         // A reminder is encouragement, not an explanation, so it may use numbers the facts do not
-        // contain. Facts about a missing readiness entry carry none at all.
+        // contain. An empty fact set carries none at all.
         let generated = NudgeMessage(
             title: "Give it 20 minutes",
-            body: "Log readiness first, then train. Five minutes of rest between sets is plenty.",
+            body: "Open the app and start when you are ready. Five minutes of rest between sets is plenty.",
             origin: .onDeviceModel
         )
         let composition = await NudgeComposer.compose(
-            facts: NudgeFacts(readiness: .missing),
+            facts: NudgeFacts(),
             generator: FakeGenerator(message: generated)
         )
         XCTAssertEqual(composition.message, generated)
@@ -344,7 +308,7 @@ final class NudgeSchedulerTests: XCTestCase {
             enabled: true,
             hour: 19,
             minute: 30,
-            facts: NudgeFacts(readiness: .logged(score: 72), cue: cue),
+            facts: NudgeFacts(cue: cue),
             now: now
         )
 
@@ -370,17 +334,17 @@ final class NudgeSchedulerTests: XCTestCase {
             enabled: true,
             hour: 19,
             minute: 30,
-            facts: NudgeFacts(readiness: .logged(score: 72), cue: cue),
+            facts: NudgeFacts(cue: cue),
             now: now
         )
 
         XCTAssertEqual(center.added.last?.content.body, cue.body)
     }
 
-    func testAReadinessCueDoesNotLeakToTomorrow() async {
+    func testAOneDayCueDoesNotLeakToTomorrow() async {
         let now = date(2026, 11, 16, 8, 0)
         let cue = CoachingCue(
-            reasonCode: "readiness_sleep_low",
+            reasonCode: "sleep_low",
             title: "Sleep is the limiter",
             body: "Sleep was 2/5. Keep the session as written and get an early night.",
             validUntil: "2026-11-16"
@@ -396,7 +360,7 @@ final class NudgeSchedulerTests: XCTestCase {
             enabled: true,
             hour: 19,
             minute: 30,
-            facts: NudgeFacts(readiness: .logged(score: 72), cue: cue),
+            facts: NudgeFacts(cue: cue),
             now: now
         )
 
@@ -457,11 +421,11 @@ final class NudgeSchedulerTests: XCTestCase {
 
     func testCueIsPartOfTheFactsHandedToTheModel() {
         let cue = CoachingCue(
-            reasonCode: "readiness_sleep_low",
+            reasonCode: "sleep_low",
             title: "Sleep is the limiter",
             body: "Sleep was 2/5. Keep the session as written and get an early night."
         )
-        let facts = NudgeFacts(readiness: .logged(score: 72), cue: cue)
+        let facts = NudgeFacts(cue: cue)
         XCTAssertTrue(facts.factText.contains(cue.body))
     }
 
@@ -490,7 +454,6 @@ final class NudgeSchedulerTests: XCTestCase {
 
     private func facts() -> NudgeFacts {
         NudgeFacts(
-            readiness: .logged(score: 72),
             planned: .init(
                 label: "Lower",
                 exerciseCount: 5,

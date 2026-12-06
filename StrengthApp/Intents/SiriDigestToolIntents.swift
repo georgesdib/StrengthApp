@@ -77,7 +77,7 @@ struct TrainingDigestCardView: View {
 struct TrainingOverviewToolIntent: AppIntent {
     static var title: LocalizedStringResource = "Training Overview"
     static var description = IntentDescription(
-        "Summarise recent training from your own server: sessions, adherence and readiness coverage."
+        "Summarise recent training from your own server: sessions, adherence and training volume."
     )
     static var openAppWhenRun = false
 

@@ -183,7 +183,7 @@ struct ProgressDashboardView: View {
                         ContentUnavailableView(
                             "No progress data yet",
                             systemImage: "chart.line.uptrend.xyaxis",
-                            description: Text("Completed sessions and readiness days will appear here.")
+                            description: Text("Completed sessions will appear here.")
                         )
                     }
                 }

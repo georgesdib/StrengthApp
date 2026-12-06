@@ -35,7 +35,6 @@ final class OfflineExecutionContractTests: XCTestCase {
         }
         let ack = try await client.issuePrescription(
             IssuePrescriptionRequest(
-                readinessAck: true,
                 confirmations: nil,
                 settings: PlanSettings(techniqueThrottle: true)
             ),

@@ -75,8 +75,6 @@ public struct OverviewDigest: Equatable {
     public let targetSessions: Int?
     public let attendancePct: Double?
     public let meanSessionMinutes: Double?
-    public let readinessDaysObserved: Int?
-    public let readinessWindowDays: Int?
     public let strengthGate: String?
     public let strengthPoints: Int?
     public let limitations: [String]
@@ -84,7 +82,6 @@ public struct OverviewDigest: Equatable {
     public init(envelope: IntelligenceEnvelope) {
         let attendance = envelope.facts["attendance"]?.value.objectValue
         let duration = attendance?["duration"]?.objectValue
-        let readiness = envelope.facts["readiness_coverage"]?.value.objectValue
         let trend = envelope.facts["strength_trend"]?.value.objectValue
 
         windowWeeks = envelope.period.weeks
@@ -92,8 +89,6 @@ public struct OverviewDigest: Equatable {
         targetSessions = attendance?["target"]?.intValue
         attendancePct = attendance?["pct"]?.doubleValue
         meanSessionMinutes = duration?["mean_min"]?.doubleValue
-        readinessDaysObserved = readiness?["observed_days"]?.intValue
-        readinessWindowDays = readiness?["window_days"]?.intValue
         strengthGate = envelope.facts["strength_trend"]?.gate
         strengthPoints = trend?["points"]?.arrayValue?.count
         limitations = envelope.limitations
@@ -110,9 +105,6 @@ public struct OverviewDigest: Equatable {
         if let meanSessionMinutes {
             parts.append("average session " + LastWorkoutSummary.minutesText(meanSessionMinutes))
         }
-        if let readinessDaysObserved, let readinessWindowDays {
-            parts.append("readiness logged on " + String(readinessDaysObserved) + " of " + String(readinessWindowDays) + " days")
-        }
         if parts.isEmpty { return "There is not enough training data in this window yet." }
         return "Training overview: " + parts.joined(separator: ", ") + "."
     }
@@ -127,9 +119,6 @@ public struct OverviewDigest: Equatable {
         }
         if let meanSessionMinutes {
             lines.append(.init(label: "Mean session", value: LastWorkoutSummary.minutesText(meanSessionMinutes)))
-        }
-        if let readinessDaysObserved, let readinessWindowDays {
-            lines.append(.init(label: "Readiness days", value: String(readinessDaysObserved) + " of " + String(readinessWindowDays)))
         }
         if let strengthPoints {
             lines.append(.init(label: "Strength points", value: String(strengthPoints)))

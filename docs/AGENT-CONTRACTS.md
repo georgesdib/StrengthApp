@@ -4,7 +4,7 @@ Rules for client/server contract work. Read the iOS `AGENTS.md`, `AGENT-WORKFLOW
 
 ## 1. Authority
 
-The server owns training policy, readiness, prescriptions, loads, sets, progression, e1RM,
+The server owns training policy, prescriptions, loads, sets, progression, e1RM,
 volume and scoring. The client may display, capture and replay performed-work data, but it
 must not compute or invent plan content or training decisions.
 
@@ -48,7 +48,7 @@ For API, schema, authentication or client/server behaviour changes:
 - Preserve original occurrence timestamps across offline replay.
 - Resolve ambiguous failures explicitly; never silently attach data to another workout.
 - Never create duplicate canonical sets from telemetry events.
-- No client-side readiness/prescription/load calculation.
+- No client-side prescription/load calculation.
 - No public exposure of the local server; iOS uses the authenticated /api/ios/v1/ facade.
 
 ## 5. Offline and execution data

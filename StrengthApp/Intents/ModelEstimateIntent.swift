@@ -7,14 +7,12 @@ import os
 
 enum SiriEstimateField: String, AppEnum {
     case estimatedOneRepMax = "estimated_one_rep_max"
-    case readinessScore = "readiness_score"
     case todayPlannedLoad = "today_planned_load"
     case otherEstimate = "other_estimate"
 
     static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Estimate field")
     static var caseDisplayRepresentations: [SiriEstimateField: DisplayRepresentation] = [
         .estimatedOneRepMax: "e1RM",
-        .readinessScore: "Readiness score",
         .todayPlannedLoad: "Today's planned load",
         .otherEstimate: "Another estimate (open StrengthApp)",
     ]
@@ -22,7 +20,6 @@ enum SiriEstimateField: String, AppEnum {
     var fieldLabel: String {
         switch self {
         case .estimatedOneRepMax: "e1RM"
-        case .readinessScore: "readiness score"
         case .todayPlannedLoad: "planned load"
         case .otherEstimate: "estimate"
         }
@@ -36,7 +33,6 @@ enum SiriEstimateField: String, AppEnum {
     var modelField: String {
         switch self {
         case .estimatedOneRepMax: "e1rm_kg"
-        case .readinessScore: "readiness.score"
         case .todayPlannedLoad: "load_kg"
         case .otherEstimate: "app_only"
         }
@@ -137,7 +133,7 @@ struct SiriEstimatePresentation {
 struct ModelEstimateIntent: AppIntent {
     static var title: LocalizedStringResource = "Model Estimate"
     static var description = IntentDescription(
-        "Give a fresh, labelled estimate for e1RM, readiness score, or today's planned load. The server value is shown first; estimates are never used for your plan. Other estimates open StrengthApp."
+        "Give a fresh, labelled estimate for e1RM or today's planned load. The server value is shown first; estimates are never used for your plan. Other estimates open StrengthApp."
     )
     static var openAppWhenRun = true
 
@@ -147,7 +143,7 @@ struct ModelEstimateIntent: AppIntent {
     @Parameter(title: "Exercise", description: "Required for e1RM and planned-load estimates.")
     var exercise: ExerciseEntity?
 
-    @Parameter(title: "Date", description: "Optional target date for e1RM or readiness estimates.")
+    @Parameter(title: "Date", description: "Optional target date for an e1RM estimate.")
     var date: Date?
 
     static var parameterSummary: some ParameterSummary {
@@ -158,7 +154,7 @@ struct ModelEstimateIntent: AppIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<TrainingDigestCard> & ProvidesDialog {
         guard let field else {
             let result = SiriEstimatePresentation.clarification(
-                "What would you like to estimate: e1RM, readiness score, or today's planned load?"
+                "What would you like to estimate: e1RM or today's planned load?"
             )
             return .result(value: result.card, dialog: IntentDialog(stringLiteral: result.dialog))
         }

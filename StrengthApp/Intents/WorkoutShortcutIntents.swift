@@ -44,7 +44,7 @@ struct StartWorkoutShortcutIntent: AppIntent {
             return IntentAnswer.text(message)
         case .noSessionAvailable(let info):
             return IntentAnswer.text(info.message)
-        case .readinessRequired, .illnessDecisionRequired, .confirmationRequired:
+        case .illnessDecisionRequired, .confirmationRequired:
             return IntentAnswer.text("The workout is not ready to start. Resolve the request in StrengthApp first.")
         case .idle:
             if active != nil {

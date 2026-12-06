@@ -271,8 +271,8 @@ final class HealthKitActivityService: HealthKitActivityProviding {
             read.insert(activeEnergy)
         }
         if let vo2max = HKObjectType.quantityType(forIdentifier: .vo2Max) { read.insert(vo2max) }
-        // Steps and standing time feed the periodic measurement log, not readiness. They ride the
-        // activity sync so the same consent switch and the same per-item tolerance cover them.
+        // Steps and standing time feed the periodic measurement log. They ride the activity
+        // sync so the same consent switch and the same per-item tolerance cover them.
         if let steps = HKObjectType.quantityType(forIdentifier: .stepCount) { read.insert(steps) }
         if let stand = HKObjectType.quantityType(forIdentifier: .appleStandTime) { read.insert(stand) }
         if let effort = HKObjectType.quantityType(forIdentifier: .workoutEffortScore) {

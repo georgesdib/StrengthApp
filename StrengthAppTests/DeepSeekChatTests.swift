@@ -102,7 +102,6 @@ private final class StubFacts: ChatFactsProviding, PlanFactsProviding, @unchecke
     func exerciseProgression(exerciseID: String, windowDays: Int) async throws -> String { record() }
     func weeklyReview(weekEnd: String?) async throws -> String { record() }
     func sessionDetails(workoutID: String) async throws -> String { record() }
-    func readinessStatus(from: String, to: String) async throws -> String { record() }
 }
 
 @MainActor

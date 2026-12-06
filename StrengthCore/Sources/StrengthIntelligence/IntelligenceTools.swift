@@ -10,7 +10,6 @@ public protocol IntelligenceCapabilityProviding: Sendable {
     func exerciseProgression(exerciseID: String, windowDays: Int) async throws -> String
     func weeklyReview(weekEnd: String?) async throws -> String
     func sessionDetails(workoutID: String) async throws -> String
-    func readinessStatus(from: String, to: String) async throws -> String
     /// Aerobic adequacy, VO2max status and volume headroom, as compact facts.
     func longevityAssessment(includeTimeInZone: Bool) async throws -> String
 }
@@ -189,7 +188,6 @@ public enum IntelligenceTools {
             ExerciseProgressionTool(provider: provider, failureLog: failureLog),
             WeeklyReviewTool(provider: provider, failureLog: failureLog),
             SessionDetailsTool(provider: provider, failureLog: failureLog),
-            ReadinessStatusTool(provider: provider, failureLog: failureLog),
             LongevityTool(provider: provider, failureLog: failureLog),
         ] : []
         if includePlan {
@@ -215,7 +213,7 @@ public struct TrainingOverviewTool: Tool {
         self.failureLog = failureLog
     }
     public let name = "training_overview"
-    public let description = "Read-only four-week training overview: compliance, performance, volume and readiness coverage. Use it for a broader context."
+    public let description = "Read-only four-week training overview: compliance, performance and volume. Use it for a broader context."
     public func call(arguments: NarrativeToolQuery) async throws -> String {
         do {
             return try await provider.trainingOverview(asOf: nil, windowWeeks: 4)
@@ -313,7 +311,7 @@ public struct WeeklyReviewTool: Tool {
         self.failureLog = failureLog
     }
     public let name = "weekly_review"
-    public let description = "Read-only deterministic Monday-Sunday review: activity, adherence, sessions, progression, volume, readiness coverage and programme state."
+    public let description = "Read-only deterministic Monday-Sunday review: activity, adherence, sessions, progression, volume and programme state."
     public func call(arguments: NarrativeToolQuery) async throws -> String {
         do {
             return try await provider.weeklyReview(weekEnd: nil)
@@ -458,34 +456,4 @@ public struct AdherenceTool: Tool {
     }
 }
 
-@available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
-public struct ReadinessStatusTool: Tool {
-    public typealias Arguments = NarrativeToolQuery
-    private let provider: any IntelligenceCapabilityProviding
-    private let failureLog: ToolFailureLog?
-    public init(provider: any IntelligenceCapabilityProviding, failureLog: ToolFailureLog? = nil) {
-        self.provider = provider
-        self.failureLog = failureLog
-    }
-    public let name = "readiness_status"
-    public let description = "Read-only readiness score and coverage for the last seven days. Raw health fields are not returned by this tool."
-    public func call(arguments: NarrativeToolQuery) async throws -> String {
-        do {
-            return try await provider.readinessStatus(from: "", to: "")
-        } catch {
-            let failure = CapabilityFailure(error)
-            failureLog?.record(failure)
-            switch failure {
-            case .unauthorized:
-                return "Readiness could not be accessed. The pairing may need attention."
-            case .unavailable, .server:
-                return "Readiness data is temporarily unavailable. Try again."
-            case .notFound:
-                return "No readiness data was found."
-            case .invalidIdentifier, .unknown:
-                return "Readiness could not be loaded right now."
-            }
-        }
-    }
-}
 #endif

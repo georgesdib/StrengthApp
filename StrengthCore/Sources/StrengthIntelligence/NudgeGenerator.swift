@@ -9,7 +9,7 @@ import FoundationModels
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 @Generable
 public struct GeneratedNudge {
-    @Guide(description: "Three to six words. A headline, not a sentence. Readiness or training related.")
+    @Guide(description: "Three to six words. A headline, not a sentence. Training related.")
     public var title: String
 
     @Guide(description: "Two encouraging sentences under 300 characters telling the athlete what they need to do better: include medical advice, program recommendations, and a direct push to do more unless it's unsafe to do so.")
@@ -65,7 +65,7 @@ public struct FoundationNudgeGenerator: NudgeGenerating {
     }
 
     private var instructions: String {
-        "You write one short reminder that nudges an athlete to train, recover, or log readiness, "
+        "You write one short reminder that nudges an athlete to train or recover, "
         + "as the facts and cue say. Speak to them directly, warmly and briefly, like a coach who "
         + "knows their record. Use the coaching cue as the action and make it stronger. "
         + "Never mention being an AI or a model."

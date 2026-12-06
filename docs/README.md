@@ -1,7 +1,7 @@
 # StrengthApp documentation index
 
 Entry point for the native iPhone client repository. The server remains authoritative for
-training policy, readiness, prescriptions, loads, sets and scoring; client docs describe how the
+training policy, prescriptions, loads, sets and scoring; client docs describe how the
 app presents and records that authority.
 
 ## Start here
@@ -30,11 +30,6 @@ app presents and records that authority.
   it is the source of truth. Physical-device user testing was done and owner-confirmed 2026-11-25; the server is deployed at `34e7f29`.
 - [Offline execution client implementation](OFFLINE-EXECUTION.md) — what C1/C2 changed in the app,
   the plan-only watch cache, the ledger, merge rules and the follow-up findings.
-
-## Readiness
-
-- [Readiness registry on the iPhone](READINESS-REGISTRY.md) — schema-driven form, server field
-  errors, cached-schema/fixed-field offline fallback and the registry-added-metric limitation.
 
 ## Client plan and contracts
 

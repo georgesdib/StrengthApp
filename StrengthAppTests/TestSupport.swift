@@ -135,12 +135,12 @@ final class TestCounter: @unchecked Sendable {
     }
 }
 
-final class FakeHealthKitReadinessProvider: HealthKitReadinessProviding {
+final class FakeHealthKitBodyweightProvider: HealthKitBodyweightProviding {
     var isAvailable = true
     var needsWorkoutWriteAuthorization = false
     var authorizationRequests = 0
     var selectionCalls = 0
-    var selection = HealthKitReadinessSelection(hrv: nil, rhr: nil, staleFields: [])
+    var selection = HealthKitBodyweightSelection(bodyweight: nil)
     var error: Error?
 
     func requestAuthorization() async throws {
@@ -148,7 +148,7 @@ final class FakeHealthKitReadinessProvider: HealthKitReadinessProviding {
         if let error { throw error }
     }
 
-    func selectSamples(serverDate: String, now: Date) async throws -> HealthKitReadinessSelection {
+    func selectBodyweight(now: Date) async throws -> HealthKitBodyweightSelection {
         selectionCalls += 1
         if let error { throw error }
         return selection
@@ -164,7 +164,6 @@ enum Fixtures {
       "utc_offset_minutes": 0,
       "server_timezone": "GMT",
       "capabilities": {
-        "readiness": true,
         "prescription": false,
         "workout_write": false,
         "healthkit": false,
@@ -176,34 +175,7 @@ enum Fixtures {
     static let today = #"""
     {
       "date": "2026-11-07",
-      "readiness": {
-        "on_date": "2026-11-07",
-        "known": true,
-        "registry_version": 3,
-        "score": {
-          "on_date": "2026-11-07",
-          "status": "ready",
-          "score": 0.82,
-          "basis": "5 core fields",
-          "components": [
-            {"field": "sleep", "value": 4, "normalised": 0.75, "weight": 1}
-          ],
-          "context_flags": ["travel"],
-          "device_suppressed": false
-        },
-        "override": {"value": 0.9, "reason": "felt good"},
-        "context_flags": ["travel"],
-        "illness": {"active": true, "started_on": "2026-11-05", "day_count": 3}
-      },
-      "readiness_score": {
-        "on_date": "2026-11-07",
-        "status": "ready",
-        "score": 0.82,
-        "basis": "5 core fields",
-        "components": [],
-        "context_flags": ["travel"],
-        "device_suppressed": false
-      },
+      "illness": {"active": true, "started_on": "2026-11-05", "day_count": 3},
       "active_workout": null
     }
     """#
@@ -260,29 +232,12 @@ enum Fixtures {
       "utc_offset_minutes": 0,
       "server_timezone": "GMT",
       "capabilities": {
-        "readiness": true,
-        "readiness_write": true,
         "prescription": true,
         "workout_write": true,
         "healthkit": false,
         "healthkit_readiness": true,
         "offline": false
       }
-    }
-    """#
-
-    static let readinessWrite = #"""
-    {
-      "on_date": "2026-11-07",
-      "known": true,
-      "score": {
-        "on_date": "2026-11-07",
-        "status": "ready",
-        "score": 0.82,
-        "basis": "weighted subjective core",
-        "context_flags": []
-      },
-      "override": null
     }
     """#
 
@@ -317,7 +272,6 @@ enum Fixtures {
             "settings": ["session_type": "auto", "minimum_session": false],
             "session_type": "squat",
             "plan": plan,
-            "readiness": NSNull(),
             "warnings": [],
             "error": NSNull(),
         ]
@@ -355,13 +309,6 @@ enum Fixtures {
         ],
         "warnings": [],
         "issues": []
-      },
-      "readiness": {
-        "status": "ready",
-        "score": 0.82,
-        "basis": "weighted subjective core",
-        "override": null,
-        "context_flags": []
       },
       "warnings": []
     }
@@ -466,19 +413,6 @@ enum Fixtures {
                      "completed": 2, "target": null, "pct": null,
                      "note": "descriptive attendance"},
       "note": "Descriptive monitoring only; no prescription change."
-    }
-    """#
-
-    static let serverError = #"""
-    {
-      "error": "readiness is not score-ready; acknowledge starting without a score",
-      "code": "readiness_required",
-      "details": {
-        "status": "unknown",
-        "score": null,
-        "basis": "no readiness entry",
-        "can_acknowledge": true
-      }
     }
     """#
 

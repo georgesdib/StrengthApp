@@ -295,7 +295,6 @@ public struct CachedIssuedPlan: Codable, Sendable {
     public let sessionType: String
     public let expiresAt: String
     public let plan: PrescriptionPlan
-    public let readiness: ReadinessScore?
     public let warnings: [String]
     public let loadCatalogue: LoadCatalogue?
     public let cachedAt: String
@@ -307,7 +306,6 @@ public struct CachedIssuedPlan: Codable, Sendable {
         sessionType: String,
         expiresAt: String,
         plan: PrescriptionPlan,
-        readiness: ReadinessScore? = nil,
         warnings: [String] = [],
         loadCatalogue: LoadCatalogue? = nil,
         cachedAt: String = ExecutionEvent.nowISO()
@@ -318,7 +316,6 @@ public struct CachedIssuedPlan: Codable, Sendable {
         self.sessionType = sessionType
         self.expiresAt = expiresAt
         self.plan = plan
-        self.readiness = readiness
         self.warnings = warnings
         self.loadCatalogue = loadCatalogue
         self.cachedAt = cachedAt
@@ -331,7 +328,7 @@ public struct CachedIssuedPlan: Codable, Sendable {
             sessionType: sessionType,
             expiresAt: expiresAt,
             plan: plan,
-            readiness: readiness,
+            illness: nil,
             warnings: warnings,
             executionID: executionId,
             loadCatalogue: loadCatalogue

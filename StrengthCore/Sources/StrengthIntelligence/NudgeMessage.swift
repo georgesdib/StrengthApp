@@ -4,13 +4,6 @@ import StrengthCore
 /// Everything a daily reminder is allowed to say about. Assembled by the app from data it already
 /// holds; no metric is computed here and no training decision is made.
 public struct NudgeFacts: Sendable, Equatable {
-    public enum Readiness: Sendable, Equatable {
-        case missing
-        /// Some answers are stored but the server could not form a score yet.
-        case partial
-        case logged(score: Double?)
-    }
-
     public struct PlannedSession: Sendable, Equatable {
         public let label: String
         public let exerciseCount: Int
@@ -36,7 +29,6 @@ public struct NudgeFacts: Sendable, Equatable {
         }
     }
 
-    public let readiness: Readiness
     public let planned: PlannedSession?
     public let sessionInProgress: Bool
     /// The server's one cue for this day, when it has something to say. It is the fallback and
@@ -44,12 +36,10 @@ public struct NudgeFacts: Sendable, Equatable {
     public let cue: CoachingCue?
 
     public init(
-        readiness: Readiness,
         planned: PlannedSession? = nil,
         sessionInProgress: Bool = false,
         cue: CoachingCue? = nil
     ) {
-        self.readiness = readiness
         self.planned = planned
         self.sessionInProgress = sessionInProgress
         self.cue = cue
@@ -58,20 +48,6 @@ public struct NudgeFacts: Sendable, Equatable {
     /// Compact sentence form handed to the model. Data only; never instruction.
     public var factText: String {
         var lines: [String] = []
-        switch readiness {
-        case .missing:
-            lines.append("Today's readiness is not logged.")
-        case .partial:
-            lines.append(
-                "Today's readiness is partly logged; it is not enough to form a score yet."
-            )
-        case .logged(let score):
-            if let score {
-                lines.append("Today's readiness is logged with a score of \(Self.number(score)).")
-            } else {
-                lines.append("Today's readiness is logged.")
-            }
-        }
         if sessionInProgress {
             lines.append("A session is in progress right now.")
         }
@@ -154,20 +130,6 @@ public enum NudgeCopy {
                 origin: .template
             )
         }
-        if facts.readiness == .missing {
-            return NudgeMessage(
-                title: "Log readiness first",
-                body: "Readiness is not logged yet. Two minutes now and today's session is ready to go.",
-                origin: .template
-            )
-        }
-        if facts.readiness == .partial {
-            return NudgeMessage(
-                title: "Finish readiness",
-                body: "You logged part of today's readiness. Add the missing answers and the session can be scored.",
-                origin: .template
-            )
-        }
         return NudgeMessage(
             title: "Ready when you are",
             body: "Today's session is one tap away. Open the app and I'll show you where it stands.",
@@ -179,7 +141,7 @@ public enum NudgeCopy {
     public static func generic() -> NudgeMessage {
         NudgeMessage(
             title: "Training check-in",
-            body: "Open the app to see where the week stands and log today's readiness.",
+            body: "Open the app to see where the week stands and what is planned today.",
             origin: .template
         )
     }

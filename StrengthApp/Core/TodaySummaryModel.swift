@@ -35,8 +35,8 @@ final class TodaySummaryModel: ObservableObject {
 
     var availability: NarrativeAvailability { generator.availability() }
 
-    /// Loads once per state. The state that matters is the day, the readiness answer, the issued
-    /// plan and the selected model, which the caller folds into the fingerprint.
+    /// Loads once per state. The state that matters is the day, the issued plan and the selected
+    /// model, which the caller folds into the fingerprint.
     func loadIfNeeded(fingerprint: String) async {
         guard generatedFor != fingerprint else { return }
         await load(fingerprint: fingerprint)

@@ -9,7 +9,6 @@ private final class ProbeProvider: IntelligenceCapabilityProviding, @unchecked S
     func exerciseProgression(exerciseID: String, windowDays: Int) async throws -> String { "ok" }
     func weeklyReview(weekEnd: String?) async throws -> String { "ok" }
     func sessionDetails(workoutID: String) async throws -> String { "ok" }
-    func readinessStatus(from: String, to: String) async throws -> String { "ok" }
     func longevityAssessment(includeTimeInZone: Bool) async throws -> String { "ok" }
 }
 

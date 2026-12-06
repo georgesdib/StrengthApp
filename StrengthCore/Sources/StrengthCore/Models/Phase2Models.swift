@@ -447,15 +447,100 @@ public struct PlansStateResponse: Decodable {
     public let plan: PrescriptionPlan?
     /// The server-built catalogue shipped with the plan; nil for a plan built before it existed.
     public let loadCatalogue: LoadCatalogue?
-    public let readiness: ReadinessScore?
+    /// MOD-ILL-001: the episode state for the plan date, when the server sends it.
+    public let illness: IllnessState?
     public let warnings: [String]?
     public let error: PlanErrorBody?
+
+    public init(
+        status: String,
+        issuedPlanId: String?,
+        executionId: String?,
+        forDate: String?,
+        elapsedSeconds: Int?,
+        requestExpiresAt: String?,
+        planExpiresAt: String?,
+        retryAfterMs: Int?,
+        settings: PlanSettings?,
+        sessionType: String?,
+        plan: PrescriptionPlan?,
+        loadCatalogue: LoadCatalogue?,
+        illness: IllnessState?,
+        warnings: [String]?,
+        error: PlanErrorBody?
+    ) {
+        self.status = status
+        self.issuedPlanId = issuedPlanId
+        self.executionId = executionId
+        self.forDate = forDate
+        self.elapsedSeconds = elapsedSeconds
+        self.requestExpiresAt = requestExpiresAt
+        self.planExpiresAt = planExpiresAt
+        self.retryAfterMs = retryAfterMs
+        self.settings = settings
+        self.sessionType = sessionType
+        self.plan = plan
+        self.loadCatalogue = loadCatalogue
+        self.illness = illness
+        self.warnings = warnings
+        self.error = error
+    }
+
+    private struct LegacyReadiness: Decodable {
+        let illness: IllnessState?
+    }
+
+    /// The server now sends `illness` at the top level. Older servers nested it under the plan
+    /// readiness object; only that episode is read, never a readiness score.
+    private enum CodingKeys: String, CodingKey {
+        case status
+        case issuedPlanId
+        case executionId
+        case forDate
+        case elapsedSeconds
+        case requestExpiresAt
+        case planExpiresAt
+        case retryAfterMs
+        case settings
+        case sessionType
+        case plan
+        case loadCatalogue
+        case illness
+        case warnings
+        case error
+        case legacyReadiness = "readiness"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        status = try container.decode(String.self, forKey: .status)
+        issuedPlanId = try container.decodeIfPresent(String.self, forKey: .issuedPlanId)
+        executionId = try container.decodeIfPresent(String.self, forKey: .executionId)
+        forDate = try container.decodeIfPresent(String.self, forKey: .forDate)
+        elapsedSeconds = try container.decodeIfPresent(Int.self, forKey: .elapsedSeconds)
+        requestExpiresAt = try container.decodeIfPresent(String.self, forKey: .requestExpiresAt)
+        planExpiresAt = try container.decodeIfPresent(String.self, forKey: .planExpiresAt)
+        retryAfterMs = try container.decodeIfPresent(Int.self, forKey: .retryAfterMs)
+        settings = try container.decodeIfPresent(PlanSettings.self, forKey: .settings)
+        sessionType = try container.decodeIfPresent(String.self, forKey: .sessionType)
+        plan = try container.decodeIfPresent(PrescriptionPlan.self, forKey: .plan)
+        loadCatalogue = try container.decodeIfPresent(LoadCatalogue.self, forKey: .loadCatalogue)
+        if let topLevel = try container.decodeIfPresent(IllnessState.self, forKey: .illness) {
+            illness = topLevel
+        } else {
+            illness = try container.decodeIfPresent(
+                LegacyReadiness.self, forKey: .legacyReadiness
+            )?.illness
+        }
+        warnings = try container.decodeIfPresent([String].self, forKey: .warnings)
+        error = try container.decodeIfPresent(PlanErrorBody.self, forKey: .error)
+    }
 
     public static let none = PlansStateResponse(
         status: "none", issuedPlanId: nil, executionId: nil, forDate: nil,
         elapsedSeconds: nil, requestExpiresAt: nil, planExpiresAt: nil, retryAfterMs: nil,
         settings: nil, sessionType: nil, plan: nil,
-        loadCatalogue: nil, readiness: nil, warnings: nil, error: nil
+        loadCatalogue: nil, illness: nil, warnings: nil, error: nil
     )
 
     /// A ready state is the only one that can be previewed and started.
@@ -467,7 +552,7 @@ public struct PlansStateResponse: Decodable {
             sessionType: sessionType ?? plan.sessionType ?? "",
             expiresAt: planExpiresAt ?? "",
             plan: plan,
-            readiness: readiness,
+            illness: illness,
             warnings: warnings ?? [],
             executionID: executionId,
             loadCatalogue: loadCatalogue
@@ -525,7 +610,8 @@ public struct IssuedPlanResponse: Identifiable {
     public let sessionType: String
     public let expiresAt: String
     public let plan: PrescriptionPlan
-    public let readiness: ReadinessScore?
+    /// MOD-ILL-001: the episode state for the plan date, when the server sends it.
+    public let illness: IllnessState?
     public let warnings: [String]
     /// The plan's execution identity. It becomes the workout id when the plan is started.
     public let executionID: String?
@@ -872,18 +958,7 @@ public enum RepVelocityParser {
 
 // MARK: - Requests
 
-public struct ReadinessWriteRequest: Encodable, Equatable {
-    public let values: [String: Double]
-    public let note: String?
-
-    public init(values: [String: Double], note: String?) {
-        self.values = values
-        self.note = note
-    }
-}
-
 public struct IssuePrescriptionRequest: Encodable {
-    public let readinessAck: Bool
     public let confirmations: [String: Bool]?
     public let scheduledDeloadDecision: ScheduledDeloadDecisionRequest?
     public let settings: PlanSettings?
@@ -893,14 +968,12 @@ public struct IssuePrescriptionRequest: Encodable {
     public let illnessAck: Bool?
 
     public init(
-        readinessAck: Bool,
         confirmations: [String: Bool]?,
         settings: PlanSettings?,
         scheduledDeloadDecision: ScheduledDeloadDecisionRequest? = nil,
         illnessRecovery: Bool? = nil,
         illnessAck: Bool? = nil
     ) {
-        self.readinessAck = readinessAck
         self.confirmations = confirmations
         self.settings = settings
         self.scheduledDeloadDecision = scheduledDeloadDecision
@@ -1149,6 +1222,11 @@ public struct WorkoutReconciliationResponse: Decodable, Equatable {
 }
 
 public struct EmptyRequest: Encodable {
+    public init() {}
+}
+
+/// A response whose body the client does not need. Unknown JSON keys are ignored.
+public struct EmptyResponse: Decodable {
     public init() {}
 }
 

@@ -47,14 +47,6 @@ struct PrescriptionPreviewView: View {
                 LabeledContent("Type", value: issued.plan.sessionLabel ?? Self.label(issued.sessionType))
                 LabeledContent("Date", value: issued.forDate)
                 LabeledContent("Expires", value: issued.expiresAt)
-                if let readiness = issued.readiness {
-                    LabeledContent("Readiness", value: Self.readinessLabel(readiness))
-                    if let basis = readiness.basis, !basis.isEmpty {
-                        Text(basis)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
             }
 
             if issued.techniqueThrottleInForce {
@@ -297,12 +289,5 @@ struct PrescriptionPreviewView: View {
         value == value.rounded()
             ? "\(Int(value))kg"
             : String(format: "%.1fkg", value)
-    }
-
-    nonisolated static func readinessLabel(_ readiness: ReadinessScore) -> String {
-        if let score = readiness.score {
-            return "\(Int((score * 100).rounded()))% · " + readiness.status.capitalized
-        }
-        return readiness.status.capitalized
     }
 }

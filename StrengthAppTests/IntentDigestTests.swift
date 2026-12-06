@@ -54,10 +54,7 @@ final class IntentDigestTests: XCTestCase {
         "strength_trend": {"value": {"points": [{}, {}, {}], "latest": 1.02,
                                      "median_ratio": 1.0},
                            "basis": "derived", "method": "m",
-                           "unit": "ratio", "n": 3, "gate": "signal", "note": null},
-        "readiness_coverage": {"value": {"observed_days": 21, "window_days": 28},
-                               "basis": "derived", "method": "m",
-                               "unit": null, "n": 21, "gate": null, "note": null}
+                           "unit": "ratio", "n": 3, "gate": "signal", "note": null}
       },
       "observations": [],
       "coverage": {}, "missing": [], "limitations": []
@@ -127,14 +124,10 @@ final class IntentDigestTests: XCTestCase {
 
         XCTAssertEqual(digest.completedSessions, 9)
         XCTAssertEqual(digest.targetSessions, 12)
-        XCTAssertEqual(digest.readinessDaysObserved, 21)
-        XCTAssertEqual(digest.readinessWindowDays, 28)
         XCTAssertEqual(digest.meanSessionMinutes, 54.4)
         XCTAssertTrue(digest.dialog.contains("9 of 12 sessions completed"))
         XCTAssertTrue(digest.dialog.contains("54.4 minutes"))
-        XCTAssertTrue(digest.dialog.contains("21 of 28 days"))
         XCTAssertTrue(digest.lines.contains { $0.label == "Attendance vs target" && $0.value == "75%" })
-        XCTAssertTrue(digest.lines.contains { $0.label == "Readiness days" && $0.value == "21 of 28" })
     }
 
     func testOverviewDigestSaysWhenThereIsNoData() throws {

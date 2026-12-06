@@ -165,29 +165,6 @@ final class Phase2ClientTests: XCTestCase {
         )
     }
 
-    func testReadinessWriteUsesSnakeCaseAndIdempotency() async throws {
-        let transport = StubTransport { _ in
-            (200, Data(Fixtures.readinessWrite.utf8))
-        }
-        let client = IOSAPIClient(transport: transport)
-        let result = try await client.writeReadiness(
-            ReadinessWriteRequest(values: ["sleep": 4], note: "felt good"),
-            session: session,
-            idempotencyKey: "key-readiness"
-        )
-        XCTAssertEqual(result.score?.status, "ready")
-        XCTAssertEqual(result.score?.score, 0.82)
-
-        let request = try XCTUnwrap(transport.requests.first)
-        XCTAssertEqual(request.httpMethod, "POST")
-        XCTAssertEqual(request.url?.path, "/api/ios/v1/readiness")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Idempotency-Key"), "key-readiness")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer token-abc")
-        let json = body(request)
-        XCTAssertEqual(json["values"] as? [String: Double], ["sleep": 4])
-        XCTAssertEqual(json["note"] as? String, "felt good")
-    }
-
     func testIssuePrescriptionDoesNotSendAnExecutionTarget() async throws {
         let transport = StubTransport { _ in
             (202, Data(Fixtures.planAck.utf8))
@@ -195,7 +172,6 @@ final class Phase2ClientTests: XCTestCase {
         let client = IOSAPIClient(transport: transport)
         _ = try await client.issuePrescription(
             IssuePrescriptionRequest(
-                readinessAck: false,
                 confirmations: nil,
                 settings: nil
             ),
@@ -207,7 +183,7 @@ final class Phase2ClientTests: XCTestCase {
         XCTAssertNil(json["execution_target"])
     }
 
-    func testIssuePrescriptionSendsAcknowledgementAndSettings() async throws {
+    func testIssuePrescriptionSendsConfirmationsAndSettings() async throws {
         let transport = StubTransport { request in
             if request.url?.path == "/api/ios/v1/plans/current" {
                 return (200, Data(Fixtures.plansReady.utf8))
@@ -217,7 +193,6 @@ final class Phase2ClientTests: XCTestCase {
         let client = IOSAPIClient(transport: transport)
         let ack = try await client.issuePrescription(
             IssuePrescriptionRequest(
-                readinessAck: true,
                 confirmations: ["drop": false],
                 settings: PlanSettings(
                     sessionType: "squat",
@@ -236,7 +211,7 @@ final class Phase2ClientTests: XCTestCase {
         )
         XCTAssertEqual(issueRequest.value(forHTTPHeaderField: "Idempotency-Key"), "key-issue")
         let json = body(issueRequest)
-        XCTAssertEqual(json["readiness_ack"] as? Bool, true)
+        XCTAssertNil(json["readiness_ack"])
         let confirmations = json["confirmations"] as? [String: Bool]
         XCTAssertEqual(confirmations?["drop"], false)
         let settings = json["settings"] as? [String: Any]
@@ -377,27 +352,6 @@ final class Phase2ClientTests: XCTestCase {
         ) == true)
     }
 
-    func testReadinessConflictCarriesCodeAndDetails() async throws {
-        let transport = StubTransport { _ in
-            (409, Data(Fixtures.serverError.utf8))
-        }
-        let client = IOSAPIClient(transport: transport)
-        do {
-            _ = try await client.issuePrescription(
-                IssuePrescriptionRequest(
-                    readinessAck: false, confirmations: nil, settings: nil
-                ),
-                session: session,
-                idempotencyKey: "key-conflict"
-            )
-            XCTFail("expected a conflict")
-        } catch let error as APIError {
-            XCTAssertEqual(error.code, "readiness_required")
-            XCTAssertEqual(error.details?["status"]?.stringValue, "unknown")
-            XCTAssertEqual(error.details?["can_acknowledge"]?.boolValue, true)
-        }
-    }
-
     func testMutationsDoNotRetryTransportFailures() async throws {
         let transport = StubTransport { _ in
             throw URLError(.timedOut)
@@ -432,32 +386,9 @@ final class Phase2AppModelTests: XCTestCase {
         return (defaults, suite)
     }
 
-    func testHealthKitImportUsesAJournaledRequestAndRefreshesToday() async {
-        let now = Date()
-        let hrv = HealthKitReadinessObservation(
-            field: .hrvMs,
-            value: 55,
-            sampleID: "sample-hrv",
-            sampleAt: now,
-            sourceName: "Apple Watch",
-            sourceBundleID: "com.apple.health",
-            sourceClass: .appleWatch,
-            sourceModel: "Watch6,18",
-            sourceManufacturer: "Apple Inc."
-        )
-        let rhr = HealthKitReadinessObservation(
-            field: .rhrBpm,
-            value: 52,
-            sampleID: "sample-rhr",
-            sampleAt: now,
-            sourceName: "Apple Watch",
-            sourceBundleID: "com.apple.health",
-            sourceClass: .appleWatch,
-            sourceModel: "Watch6,18",
-            sourceManufacturer: "Apple Inc."
-        )
-        let fake = FakeHealthKitReadinessProvider()
-        fake.selection = HealthKitReadinessSelection(hrv: hrv, rhr: rhr, staleFields: [])
+    func testHealthKitImportUsesAJournaledBodyweightRequestAndRefreshesToday() async {
+        let fake = FakeHealthKitBodyweightProvider()
+        fake.selection = healthKitSelection()
         var healthKitBodies: [[String: Any]] = []
         let transport = StubTransport { request in
             switch request.url?.path {
@@ -471,7 +402,7 @@ final class Phase2AppModelTests: XCTestCase {
                    let body = object as? [String: Any] {
                     healthKitBodies.append(body)
                 }
-                return (200, Data(Fixtures.readinessWrite.utf8))
+                return (200, Data("{}".utf8))
             default:
                 return (404, Data())
             }
@@ -487,17 +418,19 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(model.healthKitState, .eligibleSample)
         XCTAssertEqual(healthKitBodies.count, 1)
         let samples = healthKitBodies[0]["samples"] as? [[String: Any]] ?? []
-        XCTAssertEqual(samples.count, 2)
-        XCTAssertEqual(samples[0]["field"] as? String, "hrv_ms")
-        XCTAssertEqual(samples[0]["source_class"] as? String, "apple_watch")
+        XCTAssertEqual(samples.count, 1)
+        XCTAssertEqual(samples[0]["field"] as? String, "bodyweight_kg")
+        XCTAssertEqual((samples[0]["value"] as? NSNumber)?.doubleValue, 82.4)
+        XCTAssertNil(samples[0]["hrv_ms"])
+        XCTAssertNil(samples[0]["rhr_bpm"])
         XCTAssertEqual(healthKitBodies[0]["date"] as? String, "2026-11-07")
         XCTAssertTrue(model.pendingMutations.isEmpty)
     }
 
     func testLaunchAsksAgainWhenWorkoutWriteAccessIsUndetermined() async {
-        // A reinstall clears the HealthKit record while the readiness opt-in survives, so the
+        // A reinstall clears the HealthKit record while the bodyweight opt-in survives, so the
         // app must re-ask on its own; otherwise the phone silently stops saving workouts.
-        let fake = FakeHealthKitReadinessProvider()
+        let fake = FakeHealthKitBodyweightProvider()
         fake.needsWorkoutWriteAuthorization = true
         let transport = StubTransport { _ in (404, Data()) }
         let (model, defaults, suite, _) = pairedModel(
@@ -512,7 +445,7 @@ final class Phase2AppModelTests: XCTestCase {
     }
 
     func testWriteAccessIsNotAskedForWhenTheOptInIsOff() async {
-        let fake = FakeHealthKitReadinessProvider()
+        let fake = FakeHealthKitBodyweightProvider()
         fake.needsWorkoutWriteAuthorization = true
         let transport = StubTransport { _ in (404, Data()) }
         let (model, defaults, suite, _) = pairedModel(transport: transport, healthKit: fake)
@@ -524,10 +457,8 @@ final class Phase2AppModelTests: XCTestCase {
     }
 
     func testHealthKitNoSampleIsIndeterminateAndDoesNotPost() async {
-        let fake = FakeHealthKitReadinessProvider()
-        fake.selection = HealthKitReadinessSelection(
-            hrv: nil, rhr: nil, staleFields: []
-        )
+        let fake = FakeHealthKitBodyweightProvider()
+        fake.selection = HealthKitBodyweightSelection(bodyweight: nil)
         var posted = false
         let transport = StubTransport { request in
             switch request.url?.path {
@@ -537,7 +468,7 @@ final class Phase2AppModelTests: XCTestCase {
                 return (200, Data(Fixtures.today.utf8))
             case "/api/ios/v1/healthkit/readiness":
                 posted = true
-                return (200, Data(Fixtures.readinessWrite.utf8))
+                return (200, Data("{}".utf8))
             default:
                 return (404, Data())
             }
@@ -553,23 +484,18 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertTrue(model.pendingMutations.isEmpty)
     }
 
-    private func healthKitSelection() -> HealthKitReadinessSelection {
-        let now = Date()
-        let hrv = HealthKitReadinessObservation(
-            field: .hrvMs, value: 55, sampleID: "sample-hrv", sampleAt: now,
-            sourceName: "Apple Watch", sourceBundleID: "com.apple.health",
-            sourceClass: .appleWatch, sourceModel: "Watch6,18",
-            sourceManufacturer: "Apple Inc."
+    private func healthKitSelection() -> HealthKitBodyweightSelection {
+        let bodyweight = HealthKitBodyweightObservation(
+            value: 82.4,
+            sampleID: "sample-weight",
+            sampleAt: Date(),
+            sourceName: "Scale",
+            sourceBundleID: "com.example.scale",
+            sourceClass: .unknown,
+            sourceModel: nil,
+            sourceManufacturer: nil
         )
-        let rhr = HealthKitReadinessObservation(
-            field: .rhrBpm, value: 52, sampleID: "sample-rhr", sampleAt: now,
-            sourceName: "Apple Watch", sourceBundleID: "com.apple.health",
-            sourceClass: .appleWatch, sourceModel: "Watch6,18",
-            sourceManufacturer: "Apple Inc."
-        )
-        return HealthKitReadinessSelection(
-            hrv: hrv, rhr: rhr, staleFields: []
-        )
+        return HealthKitBodyweightSelection(bodyweight: bodyweight)
     }
 
     private func waitForCounter(_ counter: TestCounter, atLeast target: Int) async {
@@ -614,7 +540,7 @@ final class Phase2AppModelTests: XCTestCase {
     func testHealthKitPostSurvivesRefreshFailureWithoutRetryingMutation() async {
         let todayCount = TestCounter()
         let healthKitCount = TestCounter()
-        let fake = FakeHealthKitReadinessProvider()
+        let fake = FakeHealthKitBodyweightProvider()
         fake.selection = healthKitSelection()
         let transport = AsyncStubTransport { request in
             switch request.url?.path {
@@ -628,7 +554,7 @@ final class Phase2AppModelTests: XCTestCase {
                 return (200, Data(Fixtures.today.utf8))
             case "/api/ios/v1/healthkit/readiness":
                 _ = healthKitCount.increment()
-                return (200, Data(Fixtures.readinessWrite.utf8))
+                return (200, Data("{}".utf8))
             default:
                 return (404, Data())
             }
@@ -648,7 +574,7 @@ final class Phase2AppModelTests: XCTestCase {
         let gate = TestGate()
         let todayCount = TestCounter()
         let healthKitCount = TestCounter()
-        let fake = FakeHealthKitReadinessProvider()
+        let fake = FakeHealthKitBodyweightProvider()
         fake.selection = healthKitSelection()
         let transport = AsyncStubTransport { request in
             switch request.url?.path {
@@ -660,7 +586,7 @@ final class Phase2AppModelTests: XCTestCase {
                 return (200, Data(Fixtures.today.utf8))
             case "/api/ios/v1/healthkit/readiness":
                 _ = healthKitCount.increment()
-                return (200, Data(Fixtures.readinessWrite.utf8))
+                return (200, Data("{}".utf8))
             default:
                 return (404, Data())
             }
@@ -695,7 +621,7 @@ final class Phase2AppModelTests: XCTestCase {
 
     func testRefreshWithHealthKitDoesNotImportAfterFailedRefresh() async {
         var failToday = false
-        let fake = FakeHealthKitReadinessProvider()
+        let fake = FakeHealthKitBodyweightProvider()
         fake.selection = healthKitSelection()
         let transport = AsyncStubTransport { request in
             switch request.url?.path {
@@ -707,7 +633,7 @@ final class Phase2AppModelTests: XCTestCase {
                 }
                 return (200, Data(Fixtures.today.utf8))
             case "/api/ios/v1/healthkit/readiness":
-                return (200, Data(Fixtures.readinessWrite.utf8))
+                return (200, Data("{}".utf8))
             default:
                 return (404, Data())
             }
@@ -867,7 +793,7 @@ final class Phase2AppModelTests: XCTestCase {
         )
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
-        await model.issuePrescription(readinessAck: false, idempotencyKey: "issue-offline")
+        await model.issuePrescription(idempotencyKey: "issue-offline")
         let started = await model.startWorkout(idempotencyKey: "start-offline")
         XCTAssertTrue(started)
         let workoutId = try XCTUnwrap(model.activeWorkout?.workoutId)
@@ -959,7 +885,7 @@ final class Phase2AppModelTests: XCTestCase {
 
     func testOfflineCaptureSyncReplaysWhenServerWorkoutMatches() async throws {
         var online = true
-        let activeToday = #"{"date":"2026-11-07","readiness":null,"readiness_score":null,"active_workout":"# + Fixtures.workoutInProgress + "}"
+        let activeToday = #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutInProgress + "}"
         let transport = StubTransport { request in
             guard online else { return (500, Data()) }
             switch request.url?.path {
@@ -988,7 +914,7 @@ final class Phase2AppModelTests: XCTestCase {
         )
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
-        await model.issuePrescription(readinessAck: false, idempotencyKey: "issue-sync")
+        await model.issuePrescription(idempotencyKey: "issue-sync")
         let started = await model.startWorkout(idempotencyKey: "start-sync")
         XCTAssertTrue(started)
 
@@ -1038,7 +964,7 @@ final class Phase2AppModelTests: XCTestCase {
         )
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
-        await model.issuePrescription(readinessAck: false, idempotencyKey: "issue-conflict")
+        await model.issuePrescription(idempotencyKey: "issue-conflict")
         let started = await model.startWorkout(idempotencyKey: "start-conflict")
         XCTAssertTrue(started)
 
@@ -1058,7 +984,7 @@ final class Phase2AppModelTests: XCTestCase {
     func testFailedFormRatingDoesNotBlockFinishOrVanish() async throws {
         var online = true
         var serverFinished = false
-        let activeToday = #"{"date":"2026-11-07","readiness":null,"readiness_score":null,"active_workout":"# + Fixtures.workoutInProgress + "}"
+        let activeToday = #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutInProgress + "}"
         let transport = StubTransport { request in
             guard online else { return (500, Data()) }
             switch request.url?.path {
@@ -1092,7 +1018,7 @@ final class Phase2AppModelTests: XCTestCase {
         )
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
-        await model.issuePrescription(readinessAck: false, idempotencyKey: "issue-form")
+        await model.issuePrescription(idempotencyKey: "issue-form")
         let started = await model.startWorkout(idempotencyKey: "start-form")
         XCTAssertTrue(started)
 
@@ -1165,7 +1091,7 @@ final class Phase2AppModelTests: XCTestCase {
         )
         _ = try captureStore.record(old)
 
-        let activeToday = #"{"date":"2026-11-07","readiness":null,"readiness_score":null,"active_workout":"# + Fixtures.workoutInProgress + "}"
+        let activeToday = #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutInProgress + "}"
         let transport = StubTransport { request in
             switch request.url?.path {
             case "/api/ios/v1/bootstrap":
@@ -1430,7 +1356,7 @@ final class Phase2AppModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
 
-        await model.issuePrescription(readinessAck: false, idempotencyKey: "issue-pairing")
+        await model.issuePrescription(idempotencyKey: "issue-pairing")
 
         guard let issue = transport.requests.first(where: {
             $0.url?.path == "/api/ios/v1/prescriptions"
@@ -1445,7 +1371,7 @@ final class Phase2AppModelTests: XCTestCase {
 
     func testThePhoneCanAbandonAWatchOwnedSession() async {
         var abandoned = false
-        let todayJSON = #"{"date":"2026-11-07","readiness":null,"readiness_score":null,"active_workout":"#
+        let todayJSON = #"{"date":"2026-11-07","active_workout":"#
             + Fixtures.watchOwnedWorkout + "}"
         let transport = StubTransport { request in
             switch request.url?.path {
@@ -1478,7 +1404,7 @@ final class Phase2AppModelTests: XCTestCase {
     private func pairedModel(
         transport: HTTPTransport,
         journal: MutationJournal? = nil,
-        healthKit: (any HealthKitReadinessProviding)? = nil,
+        healthKit: (any HealthKitBodyweightProviding)? = nil,
         healthKitEnabled: Bool = false,
         offlineStore: OfflineCaptureStore? = nil,
         phoneHealthKitWriter: (any PhoneHealthKitWorkoutWriting)? = nil
@@ -1548,7 +1474,7 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertTrue(model.canWrite)
 
         await model.issuePrescription(
-            readinessAck: false, idempotencyKey: "issue-1"
+            idempotencyKey: "issue-1"
         )
         guard case .issued(let issued) = model.prescriptionState else {
             return XCTFail("expected an issued plan")
@@ -1620,7 +1546,7 @@ final class Phase2AppModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
         await model.issuePrescription(
-            readinessAck: false, idempotencyKey: "issue-duplicate"
+            idempotencyKey: "issue-duplicate"
         )
         let started = await model.startWorkout(idempotencyKey: "start-duplicate")
         XCTAssertTrue(started)
@@ -1664,7 +1590,7 @@ final class Phase2AppModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
         await model.issuePrescription(
-            readinessAck: false, idempotencyKey: "issue-ambiguous"
+            idempotencyKey: "issue-ambiguous"
         )
         let started = await model.startWorkout(idempotencyKey: "start-ambiguous")
         XCTAssertTrue(started)
@@ -1789,7 +1715,7 @@ final class Phase2AppModelTests: XCTestCase {
     }
 
     func testLaunchSurfacesServerActiveWorkoutForRecovery() async {
-        let activeToday = #"{"date":"2026-11-07","readiness":null,"readiness_score":null,"active_workout":"# + Fixtures.workoutInProgress + "}"
+        let activeToday = #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutInProgress + "}"
         let transport = StubTransport { request in
             switch request.url?.path {
             case "/api/ios/v1/bootstrap":
@@ -1834,7 +1760,7 @@ final class Phase2AppModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
         await model.issuePrescription(
-            readinessAck: false, idempotencyKey: "issue-ended"
+            idempotencyKey: "issue-ended"
         )
         let started = await model.startWorkout(idempotencyKey: "start-ended")
         XCTAssertTrue(started)
@@ -1876,7 +1802,7 @@ final class Phase2AppModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
         await model.issuePrescription(
-            readinessAck: false, idempotencyKey: "issue-consumed"
+            idempotencyKey: "issue-consumed"
         )
         let started = await model.startWorkout(idempotencyKey: "start-consumed")
         XCTAssertFalse(started)
@@ -1909,7 +1835,7 @@ final class Phase2AppModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
         await model.issuePrescription(
-            readinessAck: false, idempotencyKey: "issue-unbindable"
+            idempotencyKey: "issue-unbindable"
         )
         let started = await model.startWorkout(idempotencyKey: "start-unbindable")
         XCTAssertFalse(started)
@@ -1919,32 +1845,6 @@ final class Phase2AppModelTests: XCTestCase {
         guard case .idle = model.prescriptionState else {
             return XCTFail("the unusable prescription should be cleared")
         }
-    }
-
-    func testReadinessGateBecomesState() async {
-        let transport = StubTransport { request in
-            switch request.url?.path {
-            case "/api/ios/v1/bootstrap":
-                return (200, Data(Fixtures.bootstrapPhase2.utf8))
-            case "/api/ios/v1/today":
-                return (200, Data(Fixtures.today.utf8))
-            case "/api/ios/v1/prescriptions":
-                return (409, Data(Fixtures.serverError.utf8))
-            default:
-                return (404, Data())
-            }
-        }
-        let (model, defaults, suite, _) = pairedModel(transport: transport)
-        defer { defaults.removePersistentDomain(forName: suite) }
-        await model.onLaunch()
-        await model.issuePrescription(
-            readinessAck: false, idempotencyKey: "gate-1"
-        )
-        guard case .readinessRequired(let details) = model.prescriptionState else {
-            return XCTFail("expected readinessRequired")
-        }
-        XCTAssertEqual(details["status"]?.stringValue, "unknown")
-        XCTAssertNil(model.mutationError)
     }
 
     /// The server's refusal while an episode is active is a decision the athlete must make, not
@@ -1966,7 +1866,7 @@ final class Phase2AppModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
         await model.issuePrescription(
-            readinessAck: true, idempotencyKey: "illness-decision"
+            idempotencyKey: "illness-decision"
         )
         guard case .illnessDecisionRequired(let details) = model.prescriptionState else {
             return XCTFail("expected illnessDecisionRequired")
@@ -2003,7 +1903,6 @@ final class Phase2AppModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
         await model.issuePrescription(
-            readinessAck: true,
             illnessRecovery: true,
             idempotencyKey: "illness-recover"
         )
@@ -2012,7 +1911,6 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertNil(body?["illness_ack"])
 
         await model.issuePrescription(
-            readinessAck: true,
             illnessAck: true,
             idempotencyKey: "illness-train"
         )

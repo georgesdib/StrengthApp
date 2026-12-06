@@ -188,7 +188,7 @@ struct SettingsView: View {
 
                 Section("HealthKit") {
                     Toggle(
-                        "Readiness from HealthKit",
+                        "Bodyweight from HealthKit",
                         isOn: Binding(
                             get: { model.healthKitEnabled },
                             set: { value in
@@ -204,7 +204,7 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
-                    Text("Reads HRV, resting heart rate and bodyweight for readiness, and saves one workout to Health when you finish a session. No sleep or clinical records.")
+                    Text("Reads bodyweight only, and saves one workout to Health when you finish a session. No sleep, HRV, resting heart rate or clinical records.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -364,9 +364,8 @@ struct SettingsView: View {
                     if model.todaySummaryEnabled {
                         Text(model.chatModelChoice == .deepSeek
                              ? "Uses DeepSeek, the model selected for Chat. When the card loads, "
-                                + "your readiness and four-week facts are sent to DeepSeek; plan "
-                                + "details are included only while \"Include plan and prescription "
-                                + "data\" is on."
+                                + "your four-week facts are sent to DeepSeek; plan details are "
+                                + "included only while \"Include plan and prescription data\" is on."
                              : "Uses Apple Intelligence on this iPhone. The facts stay on the device.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)

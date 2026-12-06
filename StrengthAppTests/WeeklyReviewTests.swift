@@ -113,7 +113,7 @@ extension WeeklyReviewTests {
         let old = """
         {"api_version":"1","server_date":"2026-11-15","server_time":"2026-11-15T09:00:00Z",
          "utc_offset_minutes":0,"server_timezone":"GMT",
-         "capabilities":{"readiness":true,"prescription":true,"workout_write":true,
+         "capabilities":{"prescription":true,"workout_write":true,
                          "healthkit":false,"offline":false}}
         """
         let decoded = try decoder.decode(BootstrapResponse.self, from: Data(old.utf8))

@@ -1,9 +1,9 @@
 import SwiftUI
 import StrengthCore
 
-/// Today on the wrist: how the athlete is, what there is to start, and — when there is nothing —
-/// why not and what fixes it. Readiness, reason and the scene/connection diagnostics come from the
-/// same plan read the watch already makes.
+/// Today on the wrist: what there is to start, and — when there is nothing — why not and what
+/// fixes it. The plan, reason and the scene/connection diagnostics come from the same plan read
+/// the watch already makes.
 struct WatchTodayView: View {
     @ObservedObject var today: WatchTodayController
     @ObservedObject var execution: WatchExecutionController
@@ -21,7 +21,9 @@ struct WatchTodayView: View {
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("watch-connection-status")
                 }
-                readinessLine
+                Text(dateLabel)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 content
             }
         }
@@ -56,44 +58,6 @@ struct WatchTodayView: View {
                 Image(systemName: "gearshape")
             }
             .accessibilityIdentifier("watch-open-settings")
-        }
-    }
-
-    // MARK: - How am I today
-
-    /// One block, two lines at most. The number is the server's score; nothing here is computed
-    /// on the watch.
-    @ViewBuilder
-    private var readinessLine: some View {
-        if let readiness = today.readiness {
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(dateLabel)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text("·")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(readiness.statusWord)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    if let scoreText = readiness.scoreText {
-                        Text(scoreText)
-                            .font(.caption2.bold())
-                    }
-                }
-                if !readiness.drivers.isEmpty {
-                    Text(readiness.drivers.joined(separator: " · "))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityIdentifier("watch-readiness")
-        } else {
-            Text("\(dateLabel) · Not scored yet")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("watch-readiness")
         }
     }
 

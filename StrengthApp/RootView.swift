@@ -70,11 +70,6 @@ struct MainTabView: View {
                 .tag(AppTab.settings)
         }
         .toolbar(model.selectedTab == .web ? .hidden : .visible, for: .tabBar)
-        .sheet(isPresented: $model.showReadinessSheet) {
-            NavigationStack {
-                ReadinessFormView(model: model)
-            }
-        }
         .safeAreaInset(edge: .bottom) {
             if model.selectedTab != .web {
                 RestTimerBar(timer: model.restTimer)

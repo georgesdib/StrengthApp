@@ -170,141 +170,6 @@ extension WorkoutWriteIntentSupport {
     }
 }
 
-/// Optional explicitly dictated readiness metrics grouped for Siri parameter resolution.
-@AppEntity(.generable)
-struct SiriReadinessValues: TransientAppEntity, Sendable {
-    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Readiness values")
-
-    @Property(title: "Sleep", description: "The explicitly stated sleep rating, if provided.")
-    var sleep: Int?
-
-    @Property(title: "Energy", description: "The explicitly stated energy rating, if provided.")
-    var energy: Int?
-
-    @Property(title: "Mood", description: "The explicitly stated mood rating, if provided.")
-    var mood: Int?
-
-    @Property(title: "Stress", description: "The explicitly stated stress rating, if provided.")
-    var stress: Int?
-
-    @Property(title: "Soreness", description: "The explicitly stated soreness rating, if provided.")
-    var soreness: Int?
-
-    @Property(title: "HRV", description: "The explicitly stated HRV value in milliseconds, if provided.")
-    var hrvMs: Double?
-
-    @Property(title: "Resting heart rate", description: "The explicitly stated resting heart rate in beats per minute, if provided.")
-    var rhrBpm: Double?
-
-    @Property(title: "Bodyweight", description: "The explicitly stated bodyweight in kilograms, if provided.")
-    var bodyweightKg: Double?
-
-    @Property(title: "Wearable score", description: "The explicitly stated wearable score from 0 to 100, if provided.")
-    var wearableScore: Double?
-
-    var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(title: "Readiness values")
-    }
-
-    init() {
-        sleep = nil
-        energy = nil
-        mood = nil
-        stress = nil
-        soreness = nil
-        hrvMs = nil
-        rhrBpm = nil
-        bodyweightKg = nil
-        wearableScore = nil
-    }
-}
-
-@AppIntent(.tool)
-struct RecordReadinessIntent: AppIntent {
-    static var title: LocalizedStringResource = "Record Readiness"
-    static var description = IntentDescription(
-        "Record the readiness values you explicitly state, using the current server registry."
-    )
-    static var openAppWhenRun = true
-
-    @Parameter(title: "Readiness values", description: "The readiness metrics you explicitly state.")
-    var readiness: SiriReadinessValues?
-
-    @Parameter(title: "Note", description: "Optional exact note, only if you dictated it.")
-    var note: String?
-
-    static var parameterSummary: some ParameterSummary {
-        Summary("Record the readiness values I stated")
-    }
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        guard let model = PhoneIntentBridge.model else {
-            return IntentAnswer.text("Open StrengthApp first.")
-        }
-        guard model.phase == .paired, model.canWriteReadiness else {
-            return IntentAnswer.text("Readiness writing is unavailable. Open StrengthApp to check the server connection.")
-        }
-
-        let values = suppliedValues
-        guard !values.isEmpty else {
-            return openReadinessForm(model, message: "State the readiness values you want to record. Nothing was written.")
-        }
-
-        await model.loadReadinessSchema()
-        guard model.readinessSchemaSource == .server, model.readinessSchemaError == nil else {
-            return openReadinessForm(model, message: "The current readiness registry could not be refreshed. Nothing was written.")
-        }
-        let schema = model.readinessSchema
-        let validation = schema.validate(values: values)
-        guard validation.isValid else {
-            return openReadinessForm(model, message: "Those values do not satisfy the current readiness registry. Nothing was written.")
-        }
-
-        let trimmedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let exactNote = trimmedNote?.isEmpty == false ? trimmedNote : nil
-        model.clearMutationError()
-        switch await model.saveReadiness(
-            values: schema.submissionValues(values),
-            note: exactNote,
-            idempotencyKey: UUID().uuidString.lowercased()
-        ) {
-        case .saved:
-            return IntentAnswer.text("The server recorded the readiness values you stated.")
-        case .failed(let message, _):
-            return IntentAnswer.text(message)
-        }
-    }
-
-    private var suppliedValues: [String: Double] {
-        var values: [String: Double] = [:]
-        for (key, value) in [
-            ("sleep", readiness?.sleep),
-            ("energy", readiness?.energy),
-            ("mood", readiness?.mood),
-            ("stress", readiness?.stress),
-            ("soreness", readiness?.soreness),
-        ] {
-            if let value { values[key] = Double(value) }
-        }
-        if let hrvMs = readiness?.hrvMs { values["hrv_ms"] = hrvMs }
-        if let rhrBpm = readiness?.rhrBpm { values["rhr_bpm"] = rhrBpm }
-        if let bodyweightKg = readiness?.bodyweightKg { values["bodyweight_kg"] = bodyweightKg }
-        if let wearableScore = readiness?.wearableScore { values["wearable_score"] = wearableScore }
-        return values
-    }
-
-    @MainActor
-    private func openReadinessForm(
-        _ model: AppModel,
-        message: String
-    ) -> IntentResultContainer<String, Never, Never, IntentDialog> {
-        model.selectedTab = .today
-        model.showReadinessSheet = true
-        return IntentAnswer.text(message)
-    }
-}
-
 @AppIntent(.tool)
 struct ScheduledDeloadIntent: AppIntent {
     static var title: LocalizedStringResource = "Decide Scheduled Deload"
@@ -368,7 +233,6 @@ struct ScheduledDeloadIntent: AppIntent {
 
         model.clearMutationError()
         await model.issuePrescription(
-            readinessAck: false,
             scheduledDeloadDecision: ScheduledDeloadDecisionRequest(
                 eventId: eventID,
                 decision: decision.rawValue,
@@ -382,8 +246,6 @@ struct ScheduledDeloadIntent: AppIntent {
             return IntentAnswer.text(message)
         case .noSessionAvailable(let info):
             return IntentAnswer.text(info.message)
-        case .readinessRequired:
-            return IntentAnswer.text("The server requires a readiness decision before issuing this plan. Open StrengthApp.")
         case .illnessDecisionRequired:
             return IntentAnswer.text("The server requires an illness decision before issuing this plan. Open StrengthApp.")
         case .confirmationRequired:
@@ -440,7 +302,7 @@ struct PlanSettingsIntent: AppIntent {
             return IntentAnswer.text("Prescription requests are unavailable. Open StrengthApp to check the server connection.")
         }
         switch model.prescriptionState {
-        case .readinessRequired, .illnessDecisionRequired, .confirmationRequired,
+        case .illnessDecisionRequired, .confirmationRequired,
              .generating, .noSessionAvailable:
             return IntentAnswer.text("Resolve the current plan request in StrengthApp before changing its settings.")
         case .idle, .issued, .failed:
@@ -492,7 +354,6 @@ struct PlanSettingsIntent: AppIntent {
             }
             model.clearMutationError()
             await model.issuePrescription(
-                readinessAck: false,
                 settings: updated,
                 idempotencyKey: UUID().uuidString.lowercased()
             )
@@ -501,8 +362,6 @@ struct PlanSettingsIntent: AppIntent {
                 return IntentAnswer.text(message)
             case .noSessionAvailable(let info):
                 return IntentAnswer.text(info.message)
-            case .readinessRequired:
-                return IntentAnswer.text("The server requires a readiness review before issuing this plan. Open StrengthApp.")
             case .illnessDecisionRequired:
                 return IntentAnswer.text("The server requires an illness decision before issuing this plan. Open StrengthApp.")
             case .confirmationRequired:

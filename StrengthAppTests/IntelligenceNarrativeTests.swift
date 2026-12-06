@@ -18,11 +18,7 @@ final class IntelligenceNarrativeTests: XCTestCase {
         "activity": {"value": {"completed_sessions": 2, "target_sessions": 3},
                      "basis": "derived",
                      "method": "strength_coach.features.attendance.summary",
-                     "unit": null, "n": 2, "gate": "signal", "note": null},
-        "readiness": {"value": {"observed_days": 4, "direction": "flat"},
-                      "basis": "derived",
-                      "method": "strength_coach.features.readiness_score.compute",
-                      "unit": null, "n": 4, "gate": "signal", "note": null}
+                     "unit": null, "n": 2, "gate": "signal", "note": null}
       },
       "evidence": [{"id": "ev:1", "source": "test"}],
       "observations": [{"family": "rir", "text": "RIR was below band.", "gate": "signal",
@@ -210,7 +206,6 @@ private final class FailingProvider: IntelligenceCapabilityProviding, @unchecked
     func exerciseProgression(exerciseID: String, windowDays: Int) async throws -> String { throw error }
     func weeklyReview(weekEnd: String?) async throws -> String { throw error }
     func sessionDetails(workoutID: String) async throws -> String { throw error }
-    func readinessStatus(from: String, to: String) async throws -> String { throw error }
     func longevityAssessment(includeTimeInZone: Bool) async throws -> String { throw error }
 }
 
@@ -221,7 +216,6 @@ private final class StubProvider: IntelligenceCapabilityProviding, @unchecked Se
     }
     func weeklyReview(weekEnd: String?) async throws -> String { "weekly facts" }
     func sessionDetails(workoutID: String) async throws -> String { "session facts" }
-    func readinessStatus(from: String, to: String) async throws -> String { "readiness facts" }
     func longevityAssessment(includeTimeInZone: Bool) async throws -> String { "longevity facts" }
 }
 
@@ -246,13 +240,13 @@ private final class StubGenerator: NarrativeGenerating, @unchecked Sendable {
 }
 
 extension IntelligenceNarrativeTests {
-    func testToolSurfaceHasSixAdapters() throws {
+    func testToolSurfaceHasFiveAdapters() throws {
         let tools = IntelligenceTools.make(provider: StubProvider())
-        XCTAssertEqual(tools.count, 6)
+        XCTAssertEqual(tools.count, 5)
         XCTAssertEqual(
             Set(tools.map(\.name)),
             ["training_overview", "exercise_progression", "weekly_review",
-             "session_details", "readiness_status", "longevity"]
+             "session_details", "longevity"]
         )
     }
 

@@ -4,9 +4,7 @@ import StrengthCore
 
 struct TodayView: View {
     @ObservedObject var model: AppModel
-    @State private var pendingReadinessAck = false
     @State private var lastIssueKey: String?
-    @State private var lastIssueAck = false
     @State private var lastIssueIllnessRecovery: Bool?
     @State private var lastIssueIllnessAck: Bool?
     @State private var lastIssueConfirmations: [String: Bool]?
@@ -337,13 +335,10 @@ struct TodayView: View {
                 Section("Illness") {
                     illnessContent
                 }
-                Section("Readiness") {
-                    readinessContent
-                }
 
-                if model.bootstrap?.capabilities.healthkitReadiness == true {
+                if model.bootstrap?.capabilities.healthkitBodyweight == true {
                     Section("HealthKit") {
-                        healthKitContent
+                        healthKitBodyweightContent
                     }
                 }
 
@@ -420,18 +415,12 @@ struct TodayView: View {
             } message: {
                 Text("The cached workout and every queued local operation will be removed. Nothing unsent will reach the server.")
             }
-            .alert("Readiness is not score-ready", isPresented: showingReadinessPrompt) {
-                Button("Start anyway") { issuePrescription(acknowledge: true) }
-                Button("Cancel", role: .cancel) { model.clearPrescription() }
-            } message: {
-                Text(readinessPromptText)
-            }
             .alert("Illness episode is active", isPresented: showingIllnessPrompt) {
                 Button("Recovery session") {
-                    issuePrescription(acknowledge: true, illnessRecovery: true)
+                    issuePrescription(illnessRecovery: true)
                 }
                 Button("Train normally") {
-                    issuePrescription(acknowledge: true, illnessAck: true)
+                    issuePrescription(illnessAck: true)
                 }
                 Button("Cancel", role: .cancel) { model.clearPrescription() }
             } message: {
@@ -537,14 +526,6 @@ struct TodayView: View {
                 }
                 .accessibilityIdentifier("resume-workout")
             } else {
-                if model.canWriteReadiness {
-                    NavigationLink {
-                        ReadinessFormView(model: model)
-                    } label: {
-                        Label("Log readiness", systemImage: "heart.text.square")
-                    }
-                    .accessibilityIdentifier("log-readiness")
-                }
                 if model.canPrescribe {
                     if case .generating(let progress) = model.prescriptionState {
                         generatingCard(progress)
@@ -638,18 +619,6 @@ struct TodayView: View {
         }
     }
 
-    private var showingReadinessPrompt: Binding<Bool> {
-        Binding(
-            get: {
-                if case .readinessRequired = model.prescriptionState { return true }
-                return false
-            },
-            set: { presented in
-                if !presented { model.clearPrescription() }
-            }
-        )
-    }
-
     private var showingConfirmation: Binding<Bool> {
         Binding(
             get: {
@@ -687,15 +656,6 @@ struct TodayView: View {
         let since = illness.startedOn ?? "—"
         let day = illness.dayCount.map { " · day \($0)" } ?? ""
         return "since \(since)\(day)"
-    }
-
-    private var readinessPromptText: String {
-        guard case .readinessRequired(let details) = model.prescriptionState else {
-            return ""
-        }
-        let status = details["status"]?.stringValue ?? "unknown"
-        let basis = details["basis"]?.stringValue ?? ""
-        return "The server reports \(status) readiness. \(basis) Start without a score?"
     }
 
     nonisolated private static func label(_ value: String) -> String {
@@ -759,8 +719,6 @@ struct TodayView: View {
     }
 
     private func beginPrescription(with settings: PlanSettings) {
-        pendingReadinessAck = false
-        lastIssueAck = false
         lastIssueIllnessRecovery = nil
         lastIssueIllnessAck = nil
         lastIssueConfirmations = nil
@@ -772,7 +730,6 @@ struct TodayView: View {
         guard let key = lastIssueKey else { return }
         Task {
             await model.issuePrescription(
-                readinessAck: false,
                 settings: settings,
                 idempotencyKey: key
             )
@@ -780,12 +737,9 @@ struct TodayView: View {
     }
 
     private func issuePrescription(
-        acknowledge: Bool,
         illnessRecovery: Bool? = nil,
         illnessAck: Bool? = nil
     ) {
-        pendingReadinessAck = acknowledge
-        lastIssueAck = acknowledge
         lastIssueIllnessRecovery = illnessRecovery
         lastIssueIllnessAck = illnessAck
         lastIssueConfirmations = nil
@@ -796,7 +750,6 @@ struct TodayView: View {
         guard let key = lastIssueKey else { return }
         Task {
             await model.issuePrescription(
-                readinessAck: acknowledge,
                 settings: lastIssueSettings,
                 illnessRecovery: illnessRecovery,
                 illnessAck: illnessAck,
@@ -873,14 +826,12 @@ struct TodayView: View {
             : nil
         lastIssueConfirmations = confirmations
         lastIssueScheduledDeloadDecision = scheduledRequest
-        lastIssueAck = pendingReadinessAck
         lastIssueKey = UUID().uuidString.lowercased()
         guard let key = lastIssueKey else { return }
         confirmationSubmitted = true
         model.clearPrescription()
         Task {
             await model.issuePrescription(
-                readinessAck: pendingReadinessAck,
                 confirmations: confirmations,
                 scheduledDeloadDecision: scheduledRequest,
                 settings: lastIssueSettings,
@@ -893,7 +844,6 @@ struct TodayView: View {
         guard let key = lastIssueKey else { return }
         Task {
             await model.issuePrescription(
-                readinessAck: lastIssueAck,
                 confirmations: lastIssueConfirmations,
                 scheduledDeloadDecision: lastIssueScheduledDeloadDecision,
                 settings: lastIssueSettings,
@@ -905,9 +855,9 @@ struct TodayView: View {
     }
 
     @ViewBuilder
-    private var healthKitContent: some View {
+    private var healthKitBodyweightContent: some View {
         if !model.healthKitEnabled {
-            Text("HealthKit readiness is off. Enable it in Settings to import HRV, resting HR and bodyweight.")
+            Text("HealthKit bodyweight sync is off. Enable it in Settings to import your weight.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } else {
@@ -918,24 +868,23 @@ struct TodayView: View {
                     .textSelection(.enabled)
             }
             if let refreshError = model.healthKitRefreshError {
-                Text("Readiness was saved, but the authoritative refresh failed: \(refreshError) Retry refresh; do not import again.")
+                Text("Bodyweight was saved, but the authoritative refresh failed: \(refreshError) Retry refresh; do not import again.")
                     .font(.footnote)
                     .foregroundStyle(.orange)
                     .textSelection(.enabled)
             }
-            if let payload = model.today?.readiness {
-                healthKitValueRow(
-                    "HRV", field: "hrv_ms", value: payload.hrvMs,
-                    unit: "ms", payload: payload
+            if let bodyweight = model.healthKitSelection?.bodyweight {
+                LabeledContent(
+                    "Bodyweight",
+                    value: "\(bodyweight.value.formatted(.number.precision(.fractionLength(0...1)))) kg"
                 )
-                healthKitValueRow(
-                    "Resting HR", field: "rhr_bpm", value: payload.rhrBpm,
-                    unit: "bpm", payload: payload
-                )
-                healthKitValueRow(
-                    "Bodyweight", field: "bodyweight_kg", value: payload.bodyweightKg,
-                    unit: "kg", payload: payload
-                )
+                Text("\(bodyweight.sourceName) \(sampleAgeLabel(bodyweight.sampleAt))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Bodyweight: no eligible sample")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Button {
                 Task { await model.importHealthKit() }
@@ -945,7 +894,7 @@ struct TodayView: View {
                     if model.isImportingHealthKit {
                         ProgressView()
                     } else {
-                        Text("Import from HealthKit")
+                        Text("Import bodyweight from HealthKit")
                     }
                     Spacer()
                 }
@@ -955,78 +904,23 @@ struct TodayView: View {
         }
     }
 
-    @ViewBuilder
-    private func healthKitValueRow(
-        _ label: String,
-        field: String,
-        value: Double?,
-        unit: String,
-        payload: ReadinessPayload
-    ) -> some View {
-        let provenance = payload.healthkit?[field]
-        let source = payload.sources?[field]
-        if let value {
-            LabeledContent(label, value: "\(value.formatted(.number.precision(.fractionLength(0...1)))) \(unit)")
-            if source == "manual", let provenance {
-                Text("Manual selected; HealthKit \(provenance.value.formatted(.number.precision(.fractionLength(0...1)))) \(unit) from \(provenance.sourceName) \(sampleAgeLabel(provenance.sampleAt))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if let provenance {
-                Text("\(provenance.sourceName) \(sampleAgeLabel(provenance.sampleAt))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        } else {
-            let status = model.healthKitSelection.flatMap {
-                HealthKitReadinessField(rawValue: field).map($0.status(for:))
-            }
-            switch status {
-            case .stale:
-                Text("\(label): stale HealthKit sample")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            default:
-                Text(
-                    field == "hrv_ms"
-                        ? "\(label): no recovery reading"
-                        : "\(label): no sample"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-        }
-    }
-
     /// What a queued write actually contains, so a stuck retry names the date and fields instead
     /// of only an operation kind.
     private static func pendingDetail(_ entry: PendingMutation) -> String? {
         guard let body = try? JSONSerialization.jsonObject(with: entry.bodyData)
                 as? [String: Any] else { return nil }
         switch entry.kind {
-        case .healthkitReadiness:
+        case .healthkitBodyweight:
             let date = body["date"] as? String ?? "date unknown"
             let fields = (body["samples"] as? [[String: Any]])?
                 .compactMap { $0["field"] as? String } ?? []
             return fields.isEmpty ? date : "\(date) · \(fields.joined(separator: ", "))"
-        case .readiness:
-            let values = body["values"] as? [String: Any] ?? [:]
-            let date = body["date"] as? String
-            let names = values.keys.sorted().joined(separator: ", ")
-            return [date, names].compactMap { $0 }.joined(separator: " · ")
         default:
             return nil
         }
     }
 
-    private func sampleAgeLabel(_ iso: String) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        var date = formatter.date(from: iso)
-        if date == nil {
-            formatter.formatOptions = [.withInternetDateTime]
-            date = formatter.date(from: iso)
-        }
-        guard let date else { return "sample time unknown" }
+    private func sampleAgeLabel(_ date: Date) -> String {
         let relative = RelativeDateTimeFormatter()
         relative.unitsStyle = .short
         return relative.localizedString(for: date, relativeTo: Date())
@@ -1034,7 +928,7 @@ struct TodayView: View {
 
     @ViewBuilder
     private var illnessContent: some View {
-        if let illness = model.today?.readiness?.illness {
+        if let illness = model.todayIllness {
             if illness.active {
                 LabeledContent("Active since", value: Self.illnessLabel(illness))
                 Button("I'm better") {
@@ -1060,55 +954,11 @@ struct TodayView: View {
         }
     }
 
-    @ViewBuilder
-    private var readinessContent: some View {
-        if let score = model.today?.readinessScore ?? model.today?.readiness?.score {
-            LabeledContent("Status", value: Self.statusLabel(score.status))
-            LabeledContent("Score", value: Self.scoreLabel(score.score))
-            if let basis = score.basis, !basis.isEmpty {
-                Text(basis)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            if let override = model.today?.readiness?.override,
-               override.value != nil || !(override.reason ?? "").isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    if let value = override.value {
-                        Text("Override: \(value, specifier: "%.2f")")
-                            .font(.subheadline)
-                    }
-                    if let reason = override.reason, !reason.isEmpty {
-                        Text(reason)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        } else {
-            Text("No readiness payload yet.")
-                .foregroundStyle(.secondary)
-        }
-    }
-
     private static func clockLabel(_ serverTime: String) -> String {
         // ISO-8601 local wall clock, e.g. 2026-11-07T17:05:34+00:00 -> 17:05.
         let parts = serverTime.split(separator: "T")
         guard parts.count == 2 else { return serverTime }
         return String(parts[1].prefix(5))
-    }
-
-    private static func statusLabel(_ status: String) -> String {
-        switch status {
-        case "ready": return "Ready"
-        case "insufficient": return "Insufficient data"
-        case "unknown": return "Unknown"
-        default: return status.capitalized
-        }
-    }
-
-    private static func scoreLabel(_ score: Double?) -> String {
-        guard let score else { return "No score" }
-        return "\(Int((score * 100).rounded()))%"
     }
 
 }

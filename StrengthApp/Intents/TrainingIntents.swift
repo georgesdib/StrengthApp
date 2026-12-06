@@ -8,7 +8,7 @@ import SwiftUI
 struct TrainingOverviewIntent: AppIntent {
     static var title: LocalizedStringResource = "Training Overview"
     static var description = IntentDescription(
-        "Summarise recent training from your own server: sessions, adherence and readiness coverage."
+        "Summarise recent training from your own server: sessions, adherence and training volume."
     )
     static var openAppWhenRun: Bool = false
 

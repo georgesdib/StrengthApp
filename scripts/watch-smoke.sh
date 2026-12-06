@@ -81,7 +81,7 @@ watch_id=$(printf '%s' "$watch_json" | python3 -c 'import json,sys; print(json.l
 issue_status=$(curl -s -o "$DIR/issue.json" -w '%{http_code}' -X POST "$BASE/api/ios/v1/prescriptions" \
   -H "Authorization: Bearer $watch_token" -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $(uuidgen | tr 'A-Z' 'a-z')" \
-  -d '{"readiness_ack": true, "execution_target": "watch"}')
+  -d '{"execution_target": "watch"}')
 if [[ "$issue_status" != "202" ]]; then
   echo "error: plan issue returned $issue_status" >&2
   cat "$DIR/issue.json" >&2

@@ -85,24 +85,6 @@ final class SiriEstimateIntentTests: XCTestCase {
         }
     }
 
-    func testDimensionlessReadinessEstimateKeepsNoUnit() throws {
-        let facts = facts(
-            field: "readiness.score",
-            label: "readiness score",
-            authoritative: ModelEstimate.Authoritative(value: 0.72)
-        )
-        let estimate = try XCTUnwrap(
-            SiriEstimateModelSupport.pairedEstimate(
-                ModelEstimateDraft(field: "readiness.score", value: 0.74),
-                facts: facts,
-                model: ModelEstimate.onDeviceName
-            )
-        )
-
-        XCTAssertEqual(estimate.value, 0.74)
-        XCTAssertNil(estimate.unit)
-    }
-
     func testRejectsMismatchedFieldsAndInvalidValues() {
         let e1rmFacts = facts(
             field: "e1rm_kg",
@@ -127,19 +109,6 @@ final class SiriEstimateIntentTests: XCTestCase {
             SiriEstimateModelSupport.pairedEstimate(
                 ModelEstimateDraft(field: "e1rm_kg", value: -1),
                 facts: e1rmFacts,
-                model: ModelEstimate.onDeviceName
-            )
-        )
-
-        let readinessFacts = facts(
-            field: "readiness.score",
-            label: "readiness score",
-            authoritative: ModelEstimate.Authoritative(value: 0.72)
-        )
-        XCTAssertNil(
-            SiriEstimateModelSupport.pairedEstimate(
-                ModelEstimateDraft(field: "readiness.score", value: 1.1),
-                facts: readinessFacts,
                 model: ModelEstimate.onDeviceName
             )
         )
@@ -211,7 +180,7 @@ final class SiriEstimateIntentTests: XCTestCase {
     }
 
     @MainActor
-    func testDeepSeekFactoryHonorsExistingPlanAndHealthConsent() throws {
+    func testDeepSeekFactoryHonorsExistingPlanConsent() throws {
         let suite = "SiriEstimateIntentTests.consent"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
@@ -241,28 +210,6 @@ final class SiriEstimateIntentTests: XCTestCase {
         )
         XCTAssertTrue(withPlanConsent is DeepSeekSiriEstimateGenerator)
         XCTAssertEqual(keyStore.loadCalls, 1)
-
-        let readinessFacts = facts(
-            field: "readiness.score",
-            label: "readiness score",
-            authoritative: ModelEstimate.Authoritative(value: 0.72)
-        )
-        let withoutHealthConsent = try SiriEstimateModelFactory.configuredGenerator(
-            for: readinessFacts,
-            defaults: defaults,
-            keyStore: keyStore
-        )
-        XCTAssertNil(withoutHealthConsent)
-        XCTAssertEqual(keyStore.loadCalls, 1)
-
-        defaults.set(true, forKey: "intelligence.chat.health")
-        let withHealthConsent = try SiriEstimateModelFactory.configuredGenerator(
-            for: readinessFacts,
-            defaults: defaults,
-            keyStore: keyStore
-        )
-        XCTAssertTrue(withHealthConsent is DeepSeekSiriEstimateGenerator)
-        XCTAssertEqual(keyStore.loadCalls, 2)
 
         let missingKeyStore = StubEstimateKeyStore(key: nil)
         let withoutKey = try SiriEstimateModelFactory.configuredGenerator(

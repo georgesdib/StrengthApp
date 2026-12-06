@@ -15,8 +15,8 @@ them, only separate acceptance.
 
 The model may compute its own numbers. Those numbers are allowed only inside a structured
 `estimates` channel, are labelled, are shown beside the Python value where one exists, and are
-never applied to a load, prescription, readiness score, selection or deload. The authoritative
-value is always shown first and is never replaced.
+never applied to a load, prescription, selection or deload. The authoritative value is always
+shown first and is never replaced.
 
 ## 2. Contract
 
@@ -28,8 +28,8 @@ estimates: [
 ]
 ```
 
-- `field` is a **fixed allowlist** of authoritative paths; INT-14 v1 uses `e1rm_kg`,
-  `readiness.score` and `load_kg`. A free-text label is used only when no authoritative path exists.
+- `field` is a **fixed allowlist** of authoritative paths; the client allowlist uses
+  `e1rm_kg` and `load_kg`. A free-text label is used only when no authoritative path exists.
 - `authoritative` is optional and server-resolved for an allowlisted field: `{value, unit}`. The UI
   shows it first and the estimate beside it. If the field has no authoritative match, the entry has
   no `authoritative` value.
@@ -68,8 +68,8 @@ uses the same `ModelEstimate` type, but generates **fresh** on every request: it
 prior chat, narration or Today estimate and keeps no cache. It is the one read-only-facing intent
 allowed a model call; timeout, no key, offline, model unavailable or an invalid estimate returns the
 authoritative answer only. The Siri dialog/snippet shows the label; the spoken sentence remains
-best-effort. The settled v1 fields are `e1rm_kg` (exercise, optional date), `readiness.score`
-(optional date) and `load_kg` (exercise, today only); every other request opens the app. See
+best-effort. The settled v1 fields are `e1rm_kg` (exercise, optional date) and `load_kg`
+(exercise, today only); every other request opens the app. See
 [SIRI-AI-27.3-PLAN.md](SIRI-AI-27.3-PLAN.md) §7.1.
 
 ### 3.2 WP-B implementation (2026-11-30)
@@ -109,8 +109,8 @@ best-effort. The settled v1 fields are `e1rm_kg` (exercise, optional date), `rea
 
 ## 5. Safety and privacy
 
-- Estimates are display-only. No estimate is written into a prescription, a set, a readiness
-  record, a symptom, a selection or a deload.
+- Estimates are display-only. No estimate is written into a prescription, a set, a symptom, a
+  selection or a deload.
 - The DeepSeek path keeps the existing chat consent and the plan/health data toggles for their
   respective facts. The estimate adds no new data class; it is model output over the same facts.
 - The on-device path leaves nothing on the device beyond the existing chat/narrative behaviour.
@@ -131,7 +131,7 @@ best-effort. The settled v1 fields are `e1rm_kg` (exercise, optional date), `rea
 ## 7. Out of scope
 
 - Applying, accepting or auto-adjusting an estimate.
-- Estimate-driven prescriptions, readiness or deloads.
+- Estimate-driven prescriptions or deloads.
 - A separate model or provider for estimates.
 - A guaranteed spoken-label from Siri: Apple's model composes speech; the intent's dialog and
   result card enforce the authoritative-first label. The 9c source implementation is in

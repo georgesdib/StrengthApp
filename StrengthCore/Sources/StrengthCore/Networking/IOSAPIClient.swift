@@ -16,7 +16,7 @@ public struct IOSSession: Equatable {
 /// A typed iOS client or server failure.
 ///
 /// Server validation fields and messages are preserved so the caller can attach
-/// useful errors to readiness controls without inventing or rewriting policy.
+/// useful errors to form controls without inventing or rewriting policy.
 public enum APIError: LocalizedError, Equatable {
     case invalidBaseURL(String)
     case invalidPairingCode
@@ -84,8 +84,8 @@ public enum APIError: LocalizedError, Equatable {
         return nil
     }
 
-    /// Field-specific validation messages. The readiness form attaches these to the matching
-    /// input instead of showing one opaque banner.
+    /// Field-specific validation messages, attached to the matching form input instead of
+    /// showing one opaque banner.
     public var fields: [String: String] {
         switch self {
         case .http(_, _, let fields), .server(_, _, _, let fields, _):
@@ -605,31 +605,6 @@ public final class IOSAPIClient {
         )
     }
 
-    /// The effective readiness registry schema. The phone form renders from this; the server
-    /// remains authoritative for validation and scoring.
-    public func readinessSchema(session: IOSSession) async throws -> ReadinessSchema {
-        try await get(
-            path: "api/ios/v1/readiness/schema",
-            query: [],
-            session: session
-        )
-    }
-
-    public func writeReadiness(
-        _ body: ReadinessWriteRequest,
-        session: IOSSession,
-        idempotencyKey: String
-    ) async throws -> ReadinessPayload {
-        try await post(
-            path: "api/ios/v1/readiness",
-            body: body,
-            kind: .readiness,
-            targetId: nil,
-            session: session,
-            idempotencyKey: idempotencyKey
-        )
-    }
-
     public func writeIllness(
         _ body: IllnessWriteRequest,
         session: IOSSession,
@@ -645,36 +620,20 @@ public final class IOSAPIClient {
         )
     }
 
-    public func importHealthKitReadiness(
-        _ body: HealthKitReadinessRequest,
+    /// Uploads bodyweight-only HealthKit samples. The server keeps the route name for
+    /// compatibility, but the body contains no HRV or resting-heart-rate samples.
+    public func importHealthKitBodyweight(
+        _ body: HealthKitBodyweightRequest,
         session: IOSSession,
         idempotencyKey: String
-    ) async throws -> ReadinessPayload {
+    ) async throws -> HealthKitBodyweightUploadResult {
         try await post(
             path: "api/ios/v1/healthkit/readiness",
             body: body,
-            kind: .healthkitReadiness,
+            kind: .healthkitBodyweight,
             targetId: nil,
             session: session,
             idempotencyKey: idempotencyKey
-        )
-    }
-
-    /// Uploads dated recovery-HRV nights. Not journaled: the server deduplicates by sample id,
-    /// so a failed page is simply sent again on the next pass.
-    public func importRecoveryHRV(
-        _ body: RecoveryHRVRequest,
-        session: IOSSession,
-        idempotencyKey: String
-    ) async throws -> RecoveryHRVUploadResult {
-        try await post(
-            path: "api/ios/v1/healthkit/hrv-recovery",
-            body: body,
-            kind: .healthkitReadiness,
-            targetId: nil,
-            session: session,
-            idempotencyKey: idempotencyKey,
-            journaling: false
         )
     }
 
@@ -1144,7 +1103,7 @@ public final class IOSAPIClient {
         return try await post(
             path: "api/intelligence/explain",
             body: Body(question: question),
-            kind: .readiness,
+            kind: .explain,
             targetId: nil,
             session: session,
             idempotencyKey: UUID().uuidString,
@@ -1192,24 +1151,6 @@ public final class IOSAPIClient {
             path: "api/ios/v1/intelligence/exercises/\(exerciseID)/progression",
             query: query,
             session: session
-        )
-    }
-
-    public func readinessHistory(
-        session: IOSSession,
-        from: String,
-        to: String,
-        fields: [String]? = nil
-    ) async throws -> IntelligenceEnvelope {
-        var query = [
-            URLQueryItem(name: "from", value: from),
-            URLQueryItem(name: "to", value: to),
-        ]
-        if let fields, !fields.isEmpty {
-            query.append(URLQueryItem(name: "fields", value: fields.joined(separator: ",")))
-        }
-        return try await get(
-            path: "api/ios/v1/intelligence/readiness", query: query, session: session
         )
     }
 

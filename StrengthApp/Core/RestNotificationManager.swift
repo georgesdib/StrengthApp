@@ -47,14 +47,9 @@ final class RestNotificationManager {
             intentIdentifiers: [],
             options: []
         )
-        let logReadiness = UNNotificationAction(
-            identifier: NudgeScheduler.readinessActionIdentifier,
-            title: "Log readiness",
-            options: [.foreground]
-        )
         let nudge = UNNotificationCategory(
             identifier: NudgeScheduler.categoryIdentifier,
-            actions: [logReadiness],
+            actions: [],
             intentIdentifiers: [],
             options: []
         )
@@ -181,7 +176,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if response.notification.request.content.categoryIdentifier
             == NudgeScheduler.categoryIdentifier {
             Task { @MainActor in
-                NudgeRouter.shared.requestReadiness()
+                NudgeRouter.shared.requestToday()
             }
             completionHandler()
             return

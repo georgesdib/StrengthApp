@@ -20,7 +20,7 @@ struct WatchLastWorkoutIntent: AppIntent {
 
 struct WatchOverviewIntent: AppIntent {
     static var title: LocalizedStringResource = "Training Overview"
-    static var description = IntentDescription("Summarise recent training: sessions, adherence and readiness coverage.")
+    static var description = IntentDescription("Summarise recent training: sessions, adherence and training volume.")
     static var openAppWhenRun: Bool = false
 
     @MainActor

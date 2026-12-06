@@ -15,7 +15,7 @@ portfolio repository; this file records only what the app does.
   `GET /plans/current`. It is stored with the cached plan and sent as `execution_id` on
   `POST /workouts`. A start from the cached plan also sends the athlete's `started_at`; a live
   start does not.
-- **Cached plan.** The issued plan (plan body, execution id, warnings, readiness and the
+- **Cached plan.** The issued plan (plan body, execution id, warnings and the
   `load-catalogue/v1` catalogue) is stored in `OfflineCapture.cachedPlan`. It is cleared when the
   start is accepted or the plan is reported consumed/expired/superseded.
 - **Catalogue prefill.** A substitution for an essential slot uses

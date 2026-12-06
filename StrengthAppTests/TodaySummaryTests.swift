@@ -43,8 +43,6 @@ private final class CountingGenerator: TodaySummaryGenerating, @unchecked Sendab
 final class TodaySummaryModelTests: XCTestCase {
     private let facts = TodaySummaryFacts(
         date: "2026-11-16",
-        readinessLogged: true,
-        readinessScore: 72,
         sessionLabel: "Lower",
         exerciseCount: 5,
         leadLift: "Back Squat",
@@ -110,12 +108,12 @@ final class TodaySummaryModelTests: XCTestCase {
             model: .onDevice
         )
         let cue = CoachingCue(
-            reasonCode: "readiness_sleep_low",
+            reasonCode: "sleep_low",
             title: "Sleep is the limiter",
             body: "Sleep was 2/5. Keep the session as written and get an early night."
         )
         let facts = TodaySummaryFacts(
-            date: "2026-11-16", readinessLogged: true, readinessScore: 72, cue: cue
+            date: "2026-11-16", cue: cue
         )
         let model = TodaySummaryModel(
             generator: CountingGenerator(summary: long),
@@ -132,7 +130,7 @@ final class TodaySummaryModelTests: XCTestCase {
 
     private func summary() -> TodaySummary {
         TodaySummary(
-            overview: "Readiness 72 and a lower session is ready.",
+            overview: "A lower session is ready.",
             encouragement: "Take the first set seriously and the rest follows.",
             model: .onDevice
         )
@@ -171,8 +169,6 @@ final class TodaySummaryConsentTests: XCTestCase {
 final class TodaySummaryFactsTests: XCTestCase {
     private let facts = TodaySummaryFacts(
         date: "2026-11-16",
-        readinessLogged: true,
-        readinessScore: 72,
         sessionLabel: "Lower",
         exerciseCount: 5,
         leadLift: "Back Squat",
@@ -180,34 +176,22 @@ final class TodaySummaryFactsTests: XCTestCase {
         overviewFacts: "Volume up 6 percent."
     )
 
-    func testFactTextCarriesTheDayTheReadinessAndThePlan() {
+    func testFactTextCarriesTheDayAndThePlan() {
         let text = facts.factText
         XCTAssertTrue(text.contains("2026-11-16"))
-        XCTAssertTrue(text.contains("72"))
         XCTAssertTrue(text.contains("Lower"))
         XCTAssertTrue(text.contains("100 kg"))
         XCTAssertTrue(text.contains("Volume up 6 percent."))
     }
 
     func testAnEmptyDayStillProducesFacts() {
-        let empty = TodaySummaryFacts(date: "2026-11-16", readinessLogged: false)
-        XCTAssertTrue(empty.factText.contains("Readiness is not logged yet."))
+        let empty = TodaySummaryFacts(date: "2026-11-16")
         XCTAssertTrue(empty.factText.contains("No session has been issued yet."))
-    }
-
-    func testPartialReadinessIsNotReportedAsLoggedOrMissing() {
-        let partial = TodaySummaryFacts(
-            date: "2026-11-16", readinessLogged: false, readinessPartial: true
-        )
-        XCTAssertTrue(partial.factText.contains("partly logged"))
-        XCTAssertFalse(partial.factText.contains("Readiness is logged."))
-        XCTAssertFalse(partial.factText.contains("not logged yet"))
     }
 
     func testFactTextCarriesTheWorkoutCompletedToday() {
         let completed = TodaySummaryFacts(
             date: "2026-11-16",
-            readinessLogged: true,
             sessionLabel: nil,
             completedWorkout: "Lower, 18 working sets, 5,420 kg tonnage, 52 min. "
                 + "Main lifts: Competition Squat, Bench Press."
@@ -277,8 +261,8 @@ final class TodaySummaryFactsTests: XCTestCase {
     func testDeepSeekParsesTheJSONEnvelopeWithEstimates() async throws {
         let content = """
         {"overview":"Three weeks into the block.","encouragement":"Go again today.",
-         "estimates":[{"field":"readiness.score","label":"Estimated readiness","value":72,
-                       "unit":"","basis":"Trend."}]}
+         "estimates":[{"field":"e1rm_kg","label":"Estimated e1RM","value":142.5,
+                       "unit":"kg","basis":"Trend."}]}
         """
         let generator = DeepSeekTodaySummaryGenerator(
             api: FakeDeepSeek(content: content), keyPresent: true
@@ -286,9 +270,9 @@ final class TodaySummaryFactsTests: XCTestCase {
         let summary = try await generator.generate(facts: facts)
         XCTAssertEqual(summary.overview, "Three weeks into the block.")
         XCTAssertEqual(summary.estimates.count, 1)
-        XCTAssertEqual(summary.estimates.first?.field, "readiness.score")
-        XCTAssertNil(summary.estimates.first?.unit)
-        XCTAssertEqual(summary.estimates.first?.valueText, "72")
+        XCTAssertEqual(summary.estimates.first?.field, "e1rm_kg")
+        XCTAssertEqual(summary.estimates.first?.unit, "kg")
+        XCTAssertEqual(summary.estimates.first?.valueText, "142.5 kg")
     }
 
     func testDeepSeekWithoutAKeyIsUnavailable() {

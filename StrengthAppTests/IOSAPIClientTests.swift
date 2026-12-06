@@ -142,7 +142,6 @@ final class IOSAPIClientTests: XCTestCase {
 
         _ = try await client.issuePrescription(
             IssuePrescriptionRequest(
-                readinessAck: false,
                 confirmations: nil,
                 settings: nil,
                 scheduledDeloadDecision: ScheduledDeloadDecisionRequest(
@@ -232,30 +231,6 @@ final class IOSAPIClientTests: XCTestCase {
         XCTAssertEqual(transport.requests.count, 1)
     }
 
-    func testWriteReadinessPostsTheDictatedValues() async throws {
-        let (client, _) = makeClient { request in
-            XCTAssertEqual(request.httpMethod, "POST")
-            XCTAssertEqual(request.url?.path, "/api/ios/v1/readiness")
-            let object = request.httpBody.flatMap {
-                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
-            }
-            let values = object?["values"] as? [String: Any]
-            XCTAssertEqual((values?["sleep"] as? NSNumber)?.doubleValue, 4)
-            XCTAssertEqual((values?["stress"] as? NSNumber)?.doubleValue, 2)
-            XCTAssertEqual(object?["note"] as? String, "late night")
-            return (200, Data(Fixtures.readinessWrite.utf8))
-        }
-
-        let payload = try await client.writeReadiness(
-            ReadinessWriteRequest(values: ["sleep": 4, "stress": 2], note: "late night"),
-            session: session,
-            idempotencyKey: "readiness-1"
-        )
-
-        XCTAssertEqual(payload.onDate, "2026-11-07")
-        XCTAssertEqual(payload.score?.status, "ready")
-    }
-
     func testFormRatingPostsTheLiftAndRating() async throws {
         let (client, _) = makeClient { request in
             XCTAssertEqual(request.httpMethod, "POST")
@@ -333,14 +308,13 @@ final class IOSAPIClientTests: XCTestCase {
             XCTAssertEqual(settings?["minimum_target_minutes"] as? Int, 45)
             XCTAssertEqual(settings?["top_set_intent"] as? String, "preferred")
             XCTAssertEqual(settings?["technique_throttle"] as? Bool, true)
-            XCTAssertEqual(object?["readiness_ack"] as? Bool, false)
+            XCTAssertNil(object?["readiness_ack"])
             XCTAssertNil(object?["scheduled_deload_decision"])
             return (202, Data(Fixtures.planAck.utf8))
         }
 
         let ack = try await client.issuePrescription(
             IssuePrescriptionRequest(
-                readinessAck: false,
                 confirmations: nil,
                 settings: PlanSettings(
                     sessionType: "lower",
@@ -372,7 +346,6 @@ final class IOSAPIClientTests: XCTestCase {
         XCTAssertEqual(
             bootstrap.capabilities,
             Capabilities(
-                readiness: true,
                 prescription: false,
                 workoutWrite: false,
                 healthkit: false,
@@ -390,21 +363,13 @@ final class IOSAPIClientTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json")
     }
 
-    func testTodayDecodesTheReadinessScoreAndNullWorkout() async throws {
+    func testTodayDecodesIllnessAndNullWorkout() async throws {
         let (client, _) = makeClient { _ in (200, Data(Fixtures.today.utf8)) }
         let today = try await client.today(session: session)
 
         XCTAssertEqual(today.date, "2026-11-07")
         XCTAssertNil(today.activeWorkout)
-        let score = try XCTUnwrap(today.readinessScore)
-        XCTAssertEqual(score.status, "ready")
-        XCTAssertEqual(score.score ?? 0, 0.82, accuracy: 0.0001)
-        XCTAssertEqual(score.basis, "5 core fields")
-        XCTAssertEqual(today.readiness?.override?.value ?? 0, 0.9, accuracy: 0.0001)
-        XCTAssertEqual(today.readiness?.override?.reason, "felt good")
-        XCTAssertEqual(today.readiness?.score?.status, "ready")
-        XCTAssertEqual(today.readiness?.registryVersion, 3)
-        let illness = try XCTUnwrap(today.readiness?.illness)
+        let illness = try XCTUnwrap(today.illness)
         XCTAssertTrue(illness.active)
         XCTAssertEqual(illness.startedOn, "2026-11-05")
         XCTAssertEqual(illness.dayCount, 3)
@@ -416,21 +381,54 @@ final class IOSAPIClientTests: XCTestCase {
         let body = #"""
         {
           "date": "2026-12-06",
-          "readiness": {
-            "on_date": "2026-12-06",
-            "known": true,
-            "illness": {"active": false, "started_on": null, "day_count": 0}
-          },
+          "illness": {"active": false, "started_on": null, "day_count": 0},
           "active_workout": null
         }
         """#
         let (client, _) = makeClient { _ in (200, Data(body.utf8)) }
         let today = try await client.today(session: session)
 
-        let illness = try XCTUnwrap(today.readiness?.illness)
+        let illness = try XCTUnwrap(today.illness)
         XCTAssertFalse(illness.active)
         XCTAssertNil(illness.startedOn)
         XCTAssertEqual(illness.dayCount, 0)
+    }
+
+    func testBodyweightImportSendsOnlyBodyweightSamples() async throws {
+        let (client, _) = makeClient { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/healthkit/readiness")
+            let object = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            let samples = object?["samples"] as? [[String: Any]] ?? []
+            XCTAssertEqual(samples.count, 1)
+            XCTAssertEqual(samples.first?["field"] as? String, "bodyweight_kg")
+            XCTAssertEqual((samples.first?["value"] as? NSNumber)?.doubleValue, 82.4)
+            XCTAssertNil(samples.first?["hrv_ms"])
+            XCTAssertNil(samples.first?["rhr_bpm"])
+            return (200, Data("{}".utf8))
+        }
+
+        _ = try await client.importHealthKitBodyweight(
+            HealthKitBodyweightRequest(
+                date: "2026-11-07",
+                samples: [
+                    HealthKitBodyweightSample(
+                        value: 82.4,
+                        sampleId: "sample-weight",
+                        sampleAt: "2026-11-07T07:00:00.000Z",
+                        sourceName: "Scale",
+                        sourceBundleId: "com.example.scale",
+                        sourceClass: "unknown",
+                        sourceModel: nil,
+                        sourceManufacturer: nil
+                    )
+                ]
+            ),
+            session: session,
+            idempotencyKey: "bodyweight-1"
+        )
     }
 
     /// The episode is a server decision: the phone posts only the action and the idempotency key.
@@ -463,41 +461,6 @@ final class IOSAPIClientTests: XCTestCase {
         XCTAssertTrue(response.illness.active)
         XCTAssertEqual(response.illness.startedOn, "2026-12-04")
         XCTAssertEqual(response.illness.dayCount, 3)
-        XCTAssertEqual(transport.requests.count, 1)
-    }
-
-    func testReadinessSchemaFetchesTheRegistryWithBearerAuth() async throws {
-        let body = #"""
-        {
-          "registry_id": 7,
-          "effective_from": "2026-11-20",
-          "schema_version": 1,
-          "min_core_fields": 3,
-          "require_any_of": ["sleep", "energy"],
-          "wearable_weight": 0.1,
-          "metrics": [
-            {"key": "sleep", "label": "Sleep", "role": "core", "enabled": true,
-             "weight": 1.0, "baseline_days": 0, "counts_as_core": true, "order": 1,
-             "min_readings": null, "slope": null, "scale_min": 1, "scale_max": 5,
-             "higher_is_better": true, "unit": null}
-          ]
-        }
-        """#
-        let (client, transport) = makeClient { request in
-            XCTAssertEqual(request.httpMethod, "GET")
-            XCTAssertEqual(request.url?.path, "/api/ios/v1/readiness/schema")
-            XCTAssertEqual(
-                request.value(forHTTPHeaderField: "Authorization"),
-                "Bearer token-abc"
-            )
-            return (200, Data(body.utf8))
-        }
-
-        let schema = try await client.readinessSchema(session: session)
-
-        XCTAssertEqual(schema.registryId, 7)
-        XCTAssertEqual(schema.requireAnyOf, ["sleep", "energy"])
-        XCTAssertEqual(schema.enabledMetrics.map(\.key), ["sleep"])
         XCTAssertEqual(transport.requests.count, 1)
     }
 

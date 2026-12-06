@@ -38,7 +38,7 @@ final class StrengthAppUITests: XCTestCase {
         pairButton.tap()
 
         XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Readiness"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Illness"].waitForExistence(timeout: 10))
         attachScreenshot(app, name: "01-today")
 
         app.tabBars.buttons["History"].tap()
@@ -75,7 +75,7 @@ final class StrengthAppUITests: XCTestCase {
         attachScreenshot(app, name: "05-pairing-after-forget")
     }
 
-    func testPhase2ReadinessPrescriptionWorkoutAndProgressAgainstTheLiveServer() throws {
+    func testPhase2PrescriptionWorkoutAndProgressAgainstTheLiveServer() throws {
         guard LiveConfig.enabled else {
             throw XCTSkip("Live server config was not generated for this run.")
         }
@@ -110,40 +110,6 @@ final class StrengthAppUITests: XCTestCase {
         XCTAssertTrue(todayTab.waitForExistence(timeout: 20))
         todayTab.tap()
         XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 10))
-
-        let readiness = app.buttons["log-readiness"]
-        XCTAssertTrue(readiness.waitForExistence(timeout: 10))
-        readiness.tap()
-        XCTAssertTrue(app.navigationBars["Log readiness"].waitForExistence(timeout: 10))
-        attachScreenshot(app, name: "03-readiness-schema-form")
-        for (identifier, value) in [
-            ("readiness-sleep", "4"),
-            ("readiness-energy", "4"),
-            ("readiness-mood", "4"),
-            ("readiness-soreness", "4"),
-            ("readiness-stress", "4"),
-        ] {
-            let field = app.textFields[identifier]
-            XCTAssertTrue(field.waitForExistence(timeout: 5), identifier)
-            scrollTo(field, in: app)
-            field.tap()
-            field.typeText(value)
-            // The schema form's per-row hints make it taller than the old fixed list, so the
-            // keyboard can cover the next row. Dismiss it between fields instead of tapping a
-            // field that is behind the keyboard.
-            if app.toolbars.buttons["Done"].exists {
-                app.toolbars.buttons["Done"].tap()
-            }
-        }
-        if app.buttons["Done"].waitForExistence(timeout: 2) {
-            app.buttons["Done"].tap()
-        }
-        attachScreenshot(app, name: "03b-readiness-filled")
-        let saveReadiness = app.buttons["save-readiness"]
-        scrollTo(saveReadiness, in: app)
-        saveReadiness.tap()
-        XCTAssertTrue(app.navigationBars["Today"].waitForExistence(timeout: 20))
-        attachScreenshot(app, name: "04-readiness-saved")
 
         let start = app.buttons["start-workout"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))

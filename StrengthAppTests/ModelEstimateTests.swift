@@ -9,7 +9,7 @@ final class ModelEstimateTests: XCTestCase {
        "basis":"Trend from three sessions.","model":"deepseek-chat",
        "generated_at":"2026-11-30T12:00:00Z","limitations":["One lift only."],
        "authoritative":{"value":140.0,"unit":"kg"}},
-      {"field":null,"label":"Estimated readiness","value":72,"unit":null,"basis":null,
+      {"field":null,"label":"Estimated volume","value":72,"unit":null,"basis":null,
        "model":"deepseek-chat","generated_at":"2026-11-30T12:00:00Z","limitations":[]}
     ]
     """
@@ -34,7 +34,7 @@ final class ModelEstimateTests: XCTestCase {
             ModelEstimateDraft(field: "e1rm_kg", label: "Estimated e1RM", value: 142.5,
                                unit: "", basis: "Trend."),
             ModelEstimateDraft(field: "bodyweight", value: 81),
-            ModelEstimateDraft(field: "readiness.score", value: 72),
+            ModelEstimateDraft(label: "Estimated volume", value: 72),
             ModelEstimateDraft(field: "load_kg", value: nil),
         ]
         let estimates = ModelEstimate.normalize(
@@ -48,7 +48,7 @@ final class ModelEstimateTests: XCTestCase {
         XCTAssertTrue(estimates[0].generatedAt.hasSuffix("Z"))
         XCTAssertNil(estimates[1].field)
         XCTAssertEqual(estimates[1].label, "Model estimate")
-        XCTAssertEqual(estimates[2].field, "readiness.score")
+        XCTAssertNil(estimates[2].field)
         XCTAssertNil(estimates[2].unit)
     }
 

@@ -35,7 +35,6 @@ public struct WeeklyReviewView: View {
                 sessions(envelope)
                 progression(envelope)
                 volume(envelope)
-                readiness(envelope)
                 programme(envelope)
                 observations(envelope)
                 footer(envelope)
@@ -258,26 +257,6 @@ public struct WeeklyReviewView: View {
                         }
                     }
                 }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func readiness(_ envelope: IntelligenceEnvelope) -> some View {
-        if let fact = envelope.facts["readiness"], let value = fact.value.objectValue {
-            let direction = value["direction"]?.displayText ?? "unknown"
-            Section("Readiness") {
-                LabeledContent("Days observed", value: value["observed_days"]?.displayText ?? "—")
-                HStack {
-                    Text("Direction")
-                    Spacer()
-                    ReviewBadge(text: directionLabel(direction),
-                                systemImage: directionIcon(direction),
-                                tint: directionTint(direction))
-                }
-                Text("Values are never returned; this section is coverage and direction only.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
     }

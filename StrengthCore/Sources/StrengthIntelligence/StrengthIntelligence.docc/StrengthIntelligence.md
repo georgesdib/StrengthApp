@@ -7,7 +7,7 @@ not a dependency of StrengthWatch.
 The module turns server-provided facts into bounded, labelled presentation.
 It does not replace server policy or calculate training decisions, prescriptions,
 loads, evidence identifiers, or metrics from fact blocks. Model estimates remain
-separate from authoritative readiness and plan values.
+separate from authoritative plan values.
 
 ## Areas
 

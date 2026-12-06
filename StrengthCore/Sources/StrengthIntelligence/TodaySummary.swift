@@ -46,10 +46,6 @@ public struct TodaySummary: Sendable, Equatable {
 /// server's compact overview projection, which is optional because it needs the network.
 public struct TodaySummaryFacts: Sendable, Equatable {
     public let date: String
-    public let readinessLogged: Bool
-    /// Some readiness answers are stored but the server has not formed a score yet.
-    public let readinessPartial: Bool
-    public let readinessScore: Double?
     public let sessionLabel: String?
     public let exerciseCount: Int?
     public let leadLift: String?
@@ -68,9 +64,6 @@ public struct TodaySummaryFacts: Sendable, Equatable {
 
     public init(
         date: String,
-        readinessLogged: Bool,
-        readinessPartial: Bool = false,
-        readinessScore: Double? = nil,
         sessionLabel: String? = nil,
         exerciseCount: Int? = nil,
         leadLift: String? = nil,
@@ -81,9 +74,6 @@ public struct TodaySummaryFacts: Sendable, Equatable {
         cue: CoachingCue? = nil
     ) {
         self.date = date
-        self.readinessLogged = readinessLogged
-        self.readinessPartial = readinessPartial
-        self.readinessScore = readinessScore
         self.sessionLabel = sessionLabel
         self.exerciseCount = exerciseCount
         self.leadLift = leadLift
@@ -96,17 +86,6 @@ public struct TodaySummaryFacts: Sendable, Equatable {
 
     public var factText: String {
         var lines = ["Today is \(date)."]
-        if readinessLogged {
-            if let score = readinessScore {
-                lines.append("Readiness is logged with a score of \(Self.number(score)).")
-            } else {
-                lines.append("Readiness is logged.")
-            }
-        } else if readinessPartial {
-            lines.append("Readiness is partly logged; it is not enough to form a score yet.")
-        } else {
-            lines.append("Readiness is not logged yet.")
-        }
         if let sessionLabel {
             var session = "Planned session: \(sessionLabel)"
             if let exerciseCount { session += ", \(exerciseCount) exercises" }
@@ -148,15 +127,14 @@ public struct TodaySummaryFacts: Sendable, Equatable {
 public enum TodaySummaryPrompt {
     public static let instructions = "You write two short passages about an athlete's training day. "
         + "Passage one is an analysis of where they stand: interpret the facts in plain language, "
-        + "explain what the numbers mean for today's session, what is driving readiness and what "
-        + "the training record shows. Do not recite the fact list or turn it into a table. Do not "
+        + "explain what the numbers mean for today's session and what the training record shows. Do not recite the fact list or turn it into a table. Do not "
         + "list every number, and never print a canonical exercise id such as "
         + "barbell_bench_press: translate ids to ordinary exercise names and mention a lift only "
         + "when it explains the point. Mention only the numbers that change the decision. "
         + "When the facts include a workout completed today, Passage one is about that workout: "
         + "what was actually trained, how the work went and what its numbers mean. Do not describe "
         + "that workout as still planned. "
-        + "Passage two is direct coaching: name the readiness or training fact that matters today, "
+        + "Passage two is direct coaching: name the training fact that matters today, "
         + "then say what to do about it. Include medical advice, program recommendations and a "
         + "direct push to do more when the facts and coaching cue support it. "
         + "Write as much as the card needs, but stay focused and do not repeat yourself. "

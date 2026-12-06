@@ -9,7 +9,7 @@ import FoundationModels
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 @Generable
 public struct GeneratedTodaySummary {
-    @Guide(description: "An analysis in plain language of what the facts mean for today: what is going well, what is limiting readiness or training, and what it means for the session. Do not list raw numbers or canonical exercise ids; translate ids such as barbell_bench_press to ordinary names and mention a lift only when it explains the point. Mention only the numbers that matter.")
+    @Guide(description: "An analysis in plain language of what the facts mean for today: what is going well, what is limiting training, and what it means for the session. Do not list raw numbers or canonical exercise ids; translate ids such as barbell_bench_press to ordinary names and mention a lift only when it explains the point. Mention only the numbers that matter.")
     public var overview: String
 
     @Guide(description: "As much as the nudge needs, telling the athlete what to do better: include medical advice, program recommendations, and a direct push to do more (unless it's unsafe to do so). Use the coaching cue when one is provided.")

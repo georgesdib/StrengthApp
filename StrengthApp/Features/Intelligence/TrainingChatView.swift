@@ -26,7 +26,7 @@ struct TrainingChatView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             if chat.messages.isEmpty {
-                                Text("Ask about this week, a lift, a session or readiness.")
+                                Text("Ask about this week, a lift or a session.")
                                     .foregroundStyle(.secondary)
                                 ForEach(TrainingChatModel.suggested, id: \.self) { prompt in
                                     Button(prompt) { Task { await chat.send(prompt) } }

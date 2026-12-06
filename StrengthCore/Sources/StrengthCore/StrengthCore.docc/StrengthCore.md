@@ -4,8 +4,7 @@ StrengthCore contains the shared client-side contracts, decoding models, offline
 execution primitives, and Apple-platform services used by the iPhone, watch,
 widgets, and Siri integrations.
 
-The server remains authoritative for readiness, prescriptions, loads, sets,
-progression, and scoring. StrengthCore decodes those decisions and records the
+The server remains authoritative for prescriptions, loads, sets, progression, and scoring. StrengthCore decodes those decisions and records the
 owner's performed work; it does not replace server policy with client-side
 training calculations.
 
@@ -68,7 +67,6 @@ identifiers, or percentages from fact blocks.
 - ``PrescriptionPlan``
 - ``WorkoutDetail``
 - ``WorkoutSummaryEnvelope``
-- ``ReadinessSchema``
 
 ### Intelligence
 

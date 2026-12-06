@@ -51,8 +51,7 @@ public struct PendingMutation: Codable, Equatable, Identifiable {
 }
 
 public enum MutationKind: String, Codable, CaseIterable {
-    case readiness
-    case healthkitReadiness
+    case healthkitBodyweight
     case healthkitActivity
     case prescription
     case startWorkout
@@ -66,11 +65,11 @@ public enum MutationKind: String, Codable, CaseIterable {
     case reconciliation
     case abandonWorkout
     case illness
+    case explain
 
     public var label: String {
         switch self {
-        case .readiness: return "Readiness"
-        case .healthkitReadiness: return "HealthKit readiness"
+        case .healthkitBodyweight: return "HealthKit bodyweight"
         case .healthkitActivity: return "HealthKit activity"
         case .prescription: return "Prescription"
         case .startWorkout: return "Start workout"
@@ -84,6 +83,7 @@ public enum MutationKind: String, Codable, CaseIterable {
         case .reconciliation: return "Reconciliation"
         case .abandonWorkout: return "Abandon workout"
         case .illness: return "Illness"
+        case .explain: return "Explanation"
         }
     }
 }
@@ -229,7 +229,11 @@ public final class MutationJournal {
             let data = try readData()
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
-            let entries = try decoder.decode([PendingMutation].self, from: data)
+            // Decode entry by entry so an operation queued by a removed feature (for example the
+            // old readiness writes) is dropped instead of making the whole journal unreadable and
+            // blocking every later mutation. No migration is written.
+            let entries = try decoder.decode([LossyEntry].self, from: data)
+                .compactMap(\.value)
             // Heal a journal written with the old complete protection class before a background
             // replay needs it.
             DurableFileProtection.adopt(at: fileURL)
@@ -277,6 +281,14 @@ public final class MutationJournal {
                 throw MutationJournalError.deviceLocked
             }
             throw MutationJournalError.io(error.localizedDescription)
+        }
+    }
+
+    private struct LossyEntry: Decodable {
+        let value: PendingMutation?
+
+        init(from decoder: Decoder) throws {
+            value = try? PendingMutation(from: decoder)
         }
     }
 

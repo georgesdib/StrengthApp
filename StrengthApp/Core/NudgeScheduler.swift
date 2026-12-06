@@ -43,7 +43,6 @@ final class NudgeScheduler {
     static let shared = NudgeScheduler()
 
     static let categoryIdentifier = "nudge"
-    static let readinessActionIdentifier = "nudge.readiness"
     static let identifierPrefix = "nudge."
     static let horizon = 7
 
@@ -102,7 +101,7 @@ final class NudgeScheduler {
                 message = composition.message
                 record(composition)
             } else if let facts, let cue = facts.cue, cueApplies(cue, to: date, now: now) {
-                // A weekly training cue stays true across the days it covers; a readiness cue
+                // A weekly training cue stays true across the days it covers; a one-day cue
                 // expires today. This is what keeps later reminders from falling back to the
                 // generic "Training check-in" while the week's fact still stands.
                 message = NudgeMessage(title: cue.title, body: cue.body, origin: .server)
@@ -253,7 +252,7 @@ final class NudgeRouter {
 
     private var pending = false
 
-    func requestReadiness() {
+    func requestToday() {
         pending = true
         NotificationCenter.default.post(name: Self.tapped, object: nil)
     }

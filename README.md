@@ -16,12 +16,11 @@ controls. Physical Apple Watch acceptance was owner-confirmed 2026-11-14. The AF
 report is implemented.
 
 A small native SwiftUI client for the owner's local `strength-coach` server. Phase 2 adds the
-online strength workflow: manual readiness, a server-issued prescription, start-by-id, active
-workout set logging (including optional manual mean velocity), form ratings, completion/abandon
-and the Progress screen. Phase 3A adds opt-in, read-only HealthKit HRV, resting heart rate and
-bodyweight;
-manual readiness wins, Python remains the sole authority for readiness scores, prescriptions,
-loads, sets and training decisions, and the phone never supplies plan content.
+online strength workflow: a server-issued prescription, start-by-id, active workout set logging
+(including optional manual mean velocity), form ratings, completion/abandon and the Progress
+screen. Phase 3A adds opt-in, read-only HealthKit bodyweight import; Python remains the sole
+authority for prescriptions, loads, sets and training decisions, and the phone never supplies
+plan content.
 
 The shared iOS phase contracts and client plan are canonical in the portfolio repository; the
 [client docs index](docs/README.md) lists the client-specific documentation. The Phase 6 watchOS
@@ -91,18 +90,11 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
 ## Screens
 
 - **Pairing** — server URL, one-use code, optional device label, inline error, progress.
-- **Today** — server date/time/time zone, readiness status/score/basis/override/context, active
-  workout or "no active workout"; Log readiness, Request workout and Resume workout; a Recovery
-  section when the server has a workout not represented locally, a local workout ended elsewhere,
-  or a prescription is no longer usable; an opt-in HealthKit section showing HRV/RHR/bodyweight
-  effective values, source, sample age and Import from HealthKit; pull to refresh.
-- **Readiness** — schema-driven manual entry from the server's effective registry: enabled
-  metrics in registry order with the server's labels, scales, units and direction, and the
-  required-one-of marker; optional device measurements, then bodyweight and the wearable score in
-  a separate non-registry section; optional note. HealthKit HRV (a nightly recovery value), RHR and
-  bodyweight values/source/age are shown on the same form with manual override; missing fields stay
-  missing. Client minimum/required checks are a convenience, server field errors appear on the
-  matching input, and offline entry uses the last cached schema or the fixed seeded fields.
+- **Today** — server date/time/time zone, the illness episode and active workout or "no active
+  workout"; Request workout and Resume workout; a Recovery section when the server has a workout
+  not represented locally, a local workout ended elsewhere, or a prescription is no longer usable;
+  an opt-in HealthKit section showing the selected bodyweight sample, its source and age, and
+  Import bodyweight from HealthKit; pull to refresh.
 - **Workout ready** — once the server finishes building, Today shows a ready card with the
   session type, date, exercise count and warnings. **Review workout** opens the full plan, and
   **Start workout** on that screen starts by issued-plan id and opens the active workout directly;
@@ -137,7 +129,7 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
 - **Progress** — the server dashboard: sRPE coverage, performance points, weekly volume, attendance
   and back-symptom summary over a 4/8/12/26/52-week window.
 - **Settings** — Home Server, Away Server, Prefer Home Server, active route, Exercise Library,
-  Apple Watch Pair/Status/Revoke, device id/label, app version, opt-in HealthKit readiness, Forget
+  Apple Watch Pair/Status/Revoke, device id/label, app version, opt-in HealthKit bodyweight, Forget
   this device (local token only), re-pair instructions. An `http://` address only loads on the
   local network (a private-network address, a `.local` name or a single-word host); anything
   else, including a tailnet or VPN address, needs `https://`. Saving an address that cannot
@@ -156,8 +148,8 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
   work offline, configuration is cached for the app session, e1RM/history are fetched on entry,
   with explicit refresh.
 
-HealthKit is read-only and off by default. Readiness reads HRV, resting heart rate and bodyweight;
-the separate, opt-in activity sync reads workouts, workout heart rate, active energy, VO₂max
+HealthKit is read-only and off by default. Bodyweight sync reads bodyweight only; the separate,
+opt-in activity sync reads workouts, workout heart rate, active energy, VO₂max
 estimates, steps per day and sitting time (derived from Apple Watch stand time) for the last
 completed calendar week. There is no sleep import, review/rubric or Apple Intelligence/PCC UI. Execution
 telemetry is queued through the offline capture path; substitutions and additions are queued
@@ -207,10 +199,10 @@ pending-operation cancellation, unresolved retention, explicit 28-day expiry, or
 exercise-first workout navigation, working-set rest timer, performed-set add/remove, outside-plan
 exercise logging, exercise-library detail/e1RM/history decoding, active-workout conflict blocking and
 non-blocking form-rating failure, R5 server-active/ended-elsewhere/consumed-prescription recovery states, and
-Phase 3A Apple Watch classification, HRV/RHR/bodyweight selection/freshness, per-metric
-eligible/missing/stale states, coalesced authoritative refresh, import/refresh concurrency,
-HealthKit request encoding and indeterminate no-sample handling, plus optional per-rep velocity
-parsing and the refresh gate before import. Watch tests cover credential payload validation,
+Phase 3A Apple Watch classification, bodyweight selection/freshness, eligible/missing/stale
+states, coalesced authoritative refresh, import/refresh concurrency, bodyweight-only HealthKit
+request encoding and indeterminate no-sample handling, plus optional per-rep velocity parsing and
+the refresh gate before import. Watch tests cover credential payload validation,
 epoch/configVersion ordering, stale/revoked re-ack, config-only refresh without a token, the
 watch Keychain/metadata split, mint/list/revoke requests, the phone handoff state machine, a lost
 acknowledgement, re-mint on missing credentials, deliberate revoke suppression, cross-device
@@ -338,9 +330,9 @@ The server-side backup, migration and pairing-code runbook is in
 ### Running the live UI tests
 
 The optional UI smoke tests (`StrengthAppUITests`) drive the app against a real server: pairing,
-Today, History, Settings, relaunch persistence and Forget, plus the full session flow (readiness →
-request workout → settings sheet → Workout ready card → start → add a manual-VBT set → force-quit/relaunch
-recovery → finish → Progress). They are skipped unless `StrengthAppUITests/LiveConfig.swift` is
+Today, History, Settings, relaunch persistence and Forget, plus the full session flow (request
+workout → settings sheet → Workout ready card → start → add a manual-VBT set →
+force-quit/relaunch recovery → finish → Progress). They are skipped unless `StrengthAppUITests/LiveConfig.swift` is
 generated with `enabled = true` and a fresh pairing code; the committed copy is disabled so the
 normal gate needs no server. The shared scheme includes both test targets. The simulator test run
 needs normal (ad-hoc) simulator signing so the Keychain is available; a plain app build may pass

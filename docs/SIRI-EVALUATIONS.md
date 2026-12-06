@@ -1,5 +1,8 @@
 # SIRI EVALUATIONS — CASE MATRIX FOR INT-9
 
+> **Update 2026-12-06:** the readiness feature was removed from the iPhone client; readiness
+> write/estimate cases below are historical.
+
 **Status:** case matrix drafted 2026-12-01, revised 2026-12-02 to capture expected values from a
 recorded seed instead of pinning numbers. The physical-device UI-test source covers the five
 read-only tools, parameters, paraphrases and unknown-exercise clarification. It compiled with

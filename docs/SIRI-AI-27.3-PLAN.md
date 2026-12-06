@@ -1,5 +1,9 @@
 # SIRI AI 27.3 — IMPLEMENTATION, TEST AND DEVICE-ACCEPTANCE PLAN
 
+> **Update 2026-12-06:** the readiness feature was removed from the iPhone client. References below
+> to a readiness write intent, readiness form or readiness-score estimate are historical and no
+> longer describe the shipped app.
+
 **Status (closed 2026-12-05):** every gated item in this plan is done. iOS 27.3 / watchOS 27.3
 configuration is on `development` — the `siri-intelligence` branch
 was merged there on 2026-12-05 and deleted in the portfolio, the iOS client and the backend. The

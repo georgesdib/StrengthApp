@@ -20,8 +20,8 @@ Output discipline and high-risk approval rules are in the canonical portfolio `A
 
 ## Contract authority
 
-The server is authoritative for training policy, readiness, prescriptions, loads, sets,
-progression and scoring. The client displays and records; it must not invent plan content or compute training decisions. Contract changes are additive unless an explicit migration is agreed. See `docs/AGENT-CONTRACTS.md`.
+The server is authoritative for training policy, prescriptions, loads, sets, progression and
+scoring. The client displays and records; it must not invent plan content or compute training decisions. Contract changes are additive unless an explicit migration is agreed. See `docs/AGENT-CONTRACTS.md`.
 
 ## Guardrails
 

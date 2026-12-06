@@ -143,73 +143,6 @@ final class LiveIntentDataProvider: IntentDataProviding {
                 factsJSON: try Self.jsonString(sourceFacts)
             )
 
-        case "readiness.score":
-            let todayResponse = try await client.today(session: activeSession)
-            let today = todayResponse.date
-            let requestedDate = targetDate ?? today
-            let throughDate = min(requestedDate, today)
-            let fromDate = SiriEstimateDate.offset(days: -6, from: throughDate)
-            let envelope = try await client.readinessHistory(
-                session: activeSession,
-                from: fromDate,
-                to: throughDate,
-                fields: ["score"]
-            )
-            let candidates = envelope.facts.values.flatMap {
-                Self.readinessScores(in: $0.value)
-            }
-            let datedCandidates = candidates.map {
-                (date: $0.date ?? envelope.period.end, score: $0.score)
-            }
-            let historyScore: (date: String, score: Double)?
-            if requestedDate < today {
-                historyScore = datedCandidates.first { $0.date == requestedDate }
-            } else {
-                historyScore = datedCandidates
-                    .filter { $0.date <= today }
-                    .max { $0.date < $1.date }
-            }
-            let currentReadiness = [todayResponse.readiness?.score, todayResponse.readinessScore]
-                .compactMap { $0 }
-                .first {
-                    $0.status == "ready"
-                        && $0.score.map {
-                            $0.isFinite && $0 >= 0 && $0 <= 1
-                        } == true
-                }
-            let authoritative: (date: String, score: Double)?
-            if requestedDate >= today, let currentReadiness,
-               let score = currentReadiness.score {
-                authoritative = (date: currentReadiness.onDate ?? today, score: score)
-            } else {
-                authoritative = historyScore
-            }
-            let factValues = envelope.facts.mapValues { $0.value }
-            let sourceFacts = JSONValue.object([
-                "target_date": .string(requestedDate),
-                "as_of": .string(envelope.asOf),
-                "period_start": .string(envelope.period.start),
-                "period_end": .string(envelope.period.end),
-                "authoritative_score": authoritative.map {
-                    .object([
-                        "date": .string($0.date),
-                        "score": .number($0.score),
-                    ])
-                } ?? .null,
-                "readiness_facts": .object(factValues),
-            ])
-            return SiriEstimateFacts(
-                field: field,
-                fieldLabel: "readiness score",
-                exerciseName: nil,
-                targetDate: requestedDate,
-                authoritative: authoritative.map {
-                    SiriAuthoritativeValue(value: $0.score, unit: nil)
-                },
-                authoritativeDate: authoritative?.date,
-                factsJSON: try Self.jsonString(sourceFacts)
-            )
-
         case "load_kg":
             guard let exerciseID else { return nil }
             let today = try await client.today(session: activeSession).date
@@ -251,37 +184,6 @@ final class LiveIntentDataProvider: IntentDataProviding {
         default:
             return nil
         }
-    }
-
-    private struct DatedReadinessScore {
-        let date: String?
-        let score: Double
-    }
-
-    private static func readinessScores(in value: JSONValue, date inheritedDate: String? = nil)
-        -> [DatedReadinessScore] {
-        switch value {
-        case .object(let object):
-            let date = object["date"]?.stringValue
-                ?? object["on_date"]?.stringValue
-                ?? inheritedDate
-            var scores: [DatedReadinessScore] = []
-            if let score = object["score"].flatMap(numericScore),
-               score.isFinite, score >= 0, score <= 1, let date {
-                scores.append(DatedReadinessScore(date: date, score: score))
-            }
-            scores += object.values.flatMap { readinessScores(in: $0, date: date) }
-            return scores
-        case .array(let values):
-            return values.flatMap { readinessScores(in: $0, date: inheritedDate) }
-        case .string, .number, .bool, .null:
-            return []
-        }
-    }
-
-    private static func numericScore(_ value: JSONValue) -> Double? {
-        if let number = value.numberValue { return number }
-        return value.objectValue?["score"]?.numberValue
     }
 
     private static func jsonString(_ value: JSONValue) throws -> String {

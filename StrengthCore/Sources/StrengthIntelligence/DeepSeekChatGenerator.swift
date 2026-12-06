@@ -47,7 +47,7 @@ public enum DeepSeekTools {
     private static let baseSpecs: [DeepSeekTool] = [
         tool(
             name: "training_overview",
-            description: "Read-only four-week training overview: compliance, performance, volume and readiness coverage.",
+            description: "Read-only four-week training overview: compliance, performance and volume.",
             query: "Optional hint; pass an empty string."
         ),
         tool(
@@ -57,18 +57,13 @@ public enum DeepSeekTools {
         ),
         tool(
             name: "weekly_review",
-            description: "Read-only deterministic Monday-Sunday review: activity, adherence, sessions, progression, volume, readiness coverage and programme state.",
+            description: "Read-only deterministic Monday-Sunday review: activity, adherence, sessions, progression, volume and programme state.",
             query: "Optional hint; pass an empty string."
         ),
         tool(
             name: "session_details",
             description: "Read-only detail for one completed workout. Pass a workout id if known, or an empty string for the most recent completed session.",
             query: "Workout id or empty string."
-        ),
-        tool(
-            name: "readiness_status",
-            description: "Read-only readiness score and coverage for the last seven days.",
-            query: "Optional hint; pass an empty string."
         ),
     ]
 
@@ -124,8 +119,6 @@ public enum DeepSeekTools {
                 return try await provider.weeklyReview(weekEnd: nil)
             case "session_details":
                 return try await provider.sessionDetails(workoutID: query)
-            case "readiness_status":
-                return try await provider.readinessStatus(from: "", to: "")
             case "longevity":
                 return try await provider.longevityAssessment(includeTimeInZone: false)
             case "prescription":
@@ -380,8 +373,8 @@ public final class DeepSeekChatGenerator: TrainingChatGenerating {
         + "answer: they are proposals, not facts, and they are never applied. If the tools cannot "
         + "answer, say so plainly. Return a JSON object with keys answer (string), suggestions "
         + "(array of strings, empty when none) and estimates (array, empty when you computed no "
-        + "number). An estimate is {field, label, value, unit, basis}: field is e1rm_kg, "
-        + "readiness.score or load_kg when it applies, and the number you worked out goes there, "
+        + "number). An estimate is {field, label, value, unit, basis}: field is e1rm_kg "
+        + "or load_kg when it applies, and the number you worked out goes there, "
         + "never into the answer as recorded fact. Resolve today and yesterday relative to the Today line before calling "
         + "a plan tool. When asked for a prescription, list every item, not just the first. Keep the "
         + "answer under 150 words."

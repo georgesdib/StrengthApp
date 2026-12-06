@@ -334,6 +334,9 @@ struct TodayView: View {
                     }
                 }
 
+                Section("Illness") {
+                    illnessContent
+                }
                 Section("Readiness") {
                     readinessContent
                 }
@@ -1030,6 +1033,34 @@ struct TodayView: View {
     }
 
     @ViewBuilder
+    private var illnessContent: some View {
+        if let illness = model.today?.readiness?.illness {
+            if illness.active {
+                LabeledContent("Active since", value: Self.illnessLabel(illness))
+                Button("I'm better") {
+                    Task {
+                        await model.recordIllness(
+                            "end",
+                            idempotencyKey: UUID().uuidString.lowercased()
+                        )
+                    }
+                }
+                .font(.footnote)
+            } else {
+                Button("I'm ill") {
+                    Task {
+                        await model.recordIllness(
+                            "start",
+                            idempotencyKey: UUID().uuidString.lowercased()
+                        )
+                    }
+                }
+                .font(.footnote)
+            }
+        }
+    }
+
+    @ViewBuilder
     private var readinessContent: some View {
         if let score = model.today?.readinessScore ?? model.today?.readiness?.score {
             LabeledContent("Status", value: Self.statusLabel(score.status))
@@ -1051,30 +1082,6 @@ struct TodayView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                }
-            }
-            if let illness = model.today?.readiness?.illness {
-                if illness.active {
-                    LabeledContent("Illness", value: Self.illnessLabel(illness))
-                    Button("I'm better") {
-                        Task {
-                            await model.recordIllness(
-                                "end",
-                                idempotencyKey: UUID().uuidString.lowercased()
-                            )
-                        }
-                    }
-                    .font(.footnote)
-                } else {
-                    Button("I'm ill") {
-                        Task {
-                            await model.recordIllness(
-                                "start",
-                                idempotencyKey: UUID().uuidString.lowercased()
-                            )
-                        }
-                    }
-                    .font(.footnote)
                 }
             }
         } else {

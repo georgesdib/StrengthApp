@@ -158,9 +158,9 @@ not invent a value for it, and it appears after the next successful sync.
 
 ### Illness
 
-The readiness panel carries the server's illness state. **I'm ill** starts an episode and
-**I'm better** ends it; the state survives days and does not expire at midnight. It drives the
-Today coaching cue, and while an episode is active **Request workout** asks for a choice: a
+Today's **Illness** section carries the server's illness state. **I'm ill** starts an episode
+and **I'm better** ends it; the state survives days and does not expire at midnight. It drives
+the Today coaching cue, and while an episode is active **Request workout** asks for a choice: a
 recovery session (the reduced-volume minimum session, no top set, cited as MOD-ILL-001) or
 training normally. The app never hides a rest day; the choice is explicit and recorded with the
 plan.

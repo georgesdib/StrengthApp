@@ -57,6 +57,42 @@ once the old one lapses or is pruned. The scripts say so when the date has not m
 - **`Unable to find a destination matching … id:…`** — that id is not an Xcode destination id.
   The installers resolve the hardware UDID; a hand-written command must use it too.
 
+## Repairing the companion link
+
+The iPhone's Watch app — not `devicectl` — is what registers the watch app. It installs or updates
+it only when the watch app embedded in the **installed phone bundle** is strictly newer than the
+one on the wrist, or when the wrist has no copy. Two things break that:
+
+- `install-watch.sh` pushes the app straight to the watch with `devicectl`, which bypasses the
+  registry. The app runs, but the Watch app says "not installed" and never offers an update.
+- An Xcode Run builds with the project defaults (`CFBundleVersion` 1, stamp `dev`). That is a
+  downgrade the registry ignores, and it replaces the scripted build on the wrist.
+
+Diagnose with:
+
+    scripts/repair-watch-link.sh
+
+It prints both installed versions and the exact next action. The version must be strictly newer;
+`1.196 == 1.196` leaves the Watch app with nothing to install, even though the phone carries the
+right bundle.
+
+Repair, in order:
+
+1. If the phone is behind the watch (`phone < watch`, the Xcode-Run symptom), install the scripted
+   build: `scripts/install-iphone.sh`.
+2. If there is no delta, remove the wrist copy so the companion performs a first install:
+   `scripts/repair-watch-link.sh --uninstall-watch-app`, then tap **Install** in the Watch app.
+3. With a delta, open the Watch app and install/update Strength.
+4. Keep the watch on the charger, unlocked, near the phone, with the phone unlocked — the handoff
+   silently gives up otherwise.
+
+After the install the phone's Settings shows `Watch build: w…` (not `dev`) and the watch app
+reports the same build. Removing the wrist copy can clear its stored credential; the phone re-sends
+it when WatchConnectivity next activates, otherwise re-pair the watch.
+
+Never install the watch app with an Xcode Run: the scripts are the only path that stamps the
+monotonic version and the real build identity.
+
 ## Automation
 
 A build launched by an agent, daemon or background launchd session signs only when no keychain

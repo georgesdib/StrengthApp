@@ -21,6 +21,9 @@ struct TodayView: View {
     @State private var startAfterReview = false
     @State private var confirmingDiscardOffline = false
     @State private var showingActiveWorkoutFromIntent = false
+    /// Starting an episode changes the plan flow until the athlete ends it, so a stray tap must
+    /// not do it. The confirmation lives on the button, next to the action it guards.
+    @State private var confirmingIllnessStart = false
 
     var body: some View {
         NavigationStack {
@@ -880,14 +883,23 @@ struct TodayView: View {
                 .font(.footnote)
             } else {
                 Button("I'm ill") {
-                    Task {
-                        await model.recordIllness(
-                            "start",
-                            idempotencyKey: UUID().uuidString.lowercased()
-                        )
-                    }
+                    confirmingIllnessStart = true
                 }
                 .font(.footnote)
+                .alert("Start an illness episode?", isPresented: $confirmingIllnessStart) {
+                    Button("Start episode") {
+                        Task {
+                            await model.recordIllness(
+                                "start",
+                                idempotencyKey: UUID().uuidString.lowercased()
+                            )
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Request workout will then ask for a recovery session or training "
+                         + "normally. The episode stays active until you mark yourself better.")
+                }
             }
         }
     }

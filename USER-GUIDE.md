@@ -354,13 +354,18 @@ below).
 
 ## 8. HealthKit
 
-HealthKit bodyweight sync is optional and off by default. When enabled, the app reads only
-bodyweight and sends that one value to the server's existing bodyweight endpoint. It does not read
-or upload HRV or resting heart rate, and it does not import sleep. The import runs on an app
-refresh and after enabling HealthKit.
+HealthKit sync is one opt-in switch in Settings, off by default. Turning it on asks HealthKit for
+bodyweight, the recorded-activity types and permission to save one workout; the sync then runs
+automatically at most once per day when you open the app, and **Sync now** in Settings (or on the
+Cardio screen) forces another run. There is no import button on Today.
 
-A separate, opt-in activity sync sends the workouts, workout heart rate, active energy, VO₂max
-estimates, steps per day and sitting time the app reads from Health. Steps and sitting travel as
+The bodyweight half sends the newest eligible bodyweight sample, at most 30 days old, to the
+server's existing bodyweight endpoint. The recorded-activity half sends the workouts, workout heart
+rate, active energy, VO₂max estimates, steps per day and sitting time the app reads from Health.
+It does not read or upload HRV or resting heart rate, and it does not import sleep. The same sample
+is not re-posted once the server has it, and nothing is backfilled.
+
+Steps and sitting travel as
 **one value per completed calendar week (Monday to Sunday)**: the phone averages those seven days
 and sends the mean, because both are periodic assessments rather than daily state. Sitting is derived as 24 hours
 minus Apple Watch stand time, so it only exists for days a watch was worn — an iPhone-only athlete
@@ -377,7 +382,7 @@ still comes from the server's recorded sets.
 - **Home/Away server** — addresses and preference.
 - **Exercise Library** — catalogue and history.
 - **Apple Watch** — pair, replace or revoke the watch credential.
-- **HealthKit** — opt-in bodyweight import.
+- **HealthKit** — one opt-in sync for bodyweight and recorded activity, with Sync now.
 - **Daily reminder** — one nudge a day at a time you choose.
 - **Today summary** — the two-part prose block at the top of Today.
 - **Live Activities** — whether the Lock Screen and Dynamic Island workout card can start; when

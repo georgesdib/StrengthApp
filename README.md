@@ -93,8 +93,7 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
 - **Today** — server date/time/time zone, the illness episode and active workout or "no active
   workout"; Request workout and Resume workout; a Recovery section when the server has a workout
   not represented locally, a local workout ended elsewhere, or a prescription is no longer usable;
-  an opt-in HealthKit section showing the selected bodyweight sample, its source and age, and
-  Import bodyweight from HealthKit; pull to refresh.
+  pull to refresh. HealthKit lives in Settings, not here.
 - **Workout ready** — once the server finishes building, Today shows a ready card with the
   session type, date, exercise count and warnings. **Review workout** opens the full plan, and
   **Start workout** on that screen starts by issued-plan id and opens the active workout directly;
@@ -129,7 +128,8 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
 - **Progress** — the server dashboard: sRPE coverage, performance points, weekly volume, attendance
   and back-symptom summary over a 4/8/12/26/52-week window.
 - **Settings** — Home Server, Away Server, Prefer Home Server, active route, Exercise Library,
-  Apple Watch Pair/Status/Revoke, device id/label, app version, opt-in HealthKit bodyweight, Forget
+  Apple Watch Pair/Status/Revoke, device id/label, app version, the opt-in HealthKit sync and its
+  Sync now button, Forget
   this device (local token only), re-pair instructions. An `http://` address only loads on the
   local network (a private-network address, a `.local` name or a single-word host); anything
   else, including a tailnet or VPN address, needs `https://`. Saving an address that cannot
@@ -148,10 +148,10 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
   work offline, configuration is cached for the app session, e1RM/history are fetched on entry,
   with explicit refresh.
 
-HealthKit is read-only and off by default. Bodyweight sync reads bodyweight only; the separate,
-opt-in activity sync reads workouts, workout heart rate, active energy, VO₂max
-estimates, steps per day and sitting time (derived from Apple Watch stand time) for the last
-completed calendar week. There is no sleep import, review/rubric or Apple Intelligence/PCC UI. Execution
+HealthKit sync is one opt-in switch, off by default, and runs at most once per server day when the
+app opens; Sync now in Settings forces a run. It reads bodyweight plus workouts, workout heart
+rate, active energy, VO₂max estimates, steps per day and sitting time (derived from Apple Watch
+stand time) for the last completed calendar week. There is no sleep import, review/rubric or Apple Intelligence/PCC UI. Execution
 telemetry is queued through the offline capture path; substitutions and additions are queued
 optimistically with catalogue prefill, while other plan editing remains server-side.
 

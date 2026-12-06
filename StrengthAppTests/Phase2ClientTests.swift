@@ -427,6 +427,50 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertTrue(model.pendingMutations.isEmpty)
     }
 
+    /// The merged sync runs at most once per server day; the Settings button overrides the day
+    /// stamp, but an unchanged weigh-in is still not re-posted.
+    func testHealthKitSyncRunsOncePerServerDayAndForceRerunsIt() async {
+        let fake = FakeHealthKitBodyweightProvider()
+        fake.selection = healthKitSelection()
+        var posts = 0
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            case "/api/ios/v1/healthkit/readiness":
+                posts += 1
+                return (200, Data("{}".utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, healthKit: fake, healthKitEnabled: true
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        XCTAssertEqual(posts, 1)
+        XCTAssertEqual(fake.selectionCalls, 1)
+
+        // A second activation on the same server day does no work at all.
+        await model.syncHealthKit()
+        XCTAssertEqual(posts, 1)
+        XCTAssertEqual(fake.selectionCalls, 1)
+
+        // A forced sync reads HealthKit again, but the same sample is not re-posted.
+        await model.syncHealthKit(force: true, authorize: true)
+        XCTAssertEqual(posts, 1)
+        XCTAssertEqual(fake.selectionCalls, 2)
+
+        // A new weigh-in, a new HealthKit UUID, is posted.
+        fake.selection = healthKitSelection(sampleID: "sample-weight-2")
+        await model.syncHealthKit(force: true, authorize: true)
+        XCTAssertEqual(posts, 2)
+    }
+
     func testLaunchAsksAgainWhenWorkoutWriteAccessIsUndetermined() async {
         // A reinstall clears the HealthKit record while the bodyweight opt-in survives, so the
         // app must re-ask on its own; otherwise the phone silently stops saving workouts.
@@ -484,10 +528,12 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertTrue(model.pendingMutations.isEmpty)
     }
 
-    private func healthKitSelection() -> HealthKitBodyweightSelection {
+    private func healthKitSelection(
+        sampleID: String = "sample-weight"
+    ) -> HealthKitBodyweightSelection {
         let bodyweight = HealthKitBodyweightObservation(
             value: 82.4,
-            sampleID: "sample-weight",
+            sampleID: sampleID,
             sampleAt: Date(),
             sourceName: "Scale",
             sourceBundleID: "com.example.scale",
@@ -599,11 +645,14 @@ final class Phase2AppModelTests: XCTestCase {
 
         let refreshTask = Task { await model.refresh() }
         await waitForCounter(todayCount, atLeast: 3)
+        // A new weigh-in arrives while the refresh is in flight: the follow-up run must post it
+        // once the lock is free. The same sample would be skipped, which a separate test covers.
+        fake.selection = healthKitSelection(sampleID: "sample-weight-2")
         let importTask = Task { await model.importHealthKit() }
         await Task.yield()
         await gate.openGate()
         _ = await refreshTask.value
-        await importTask.value
+        _ = await importTask.value
 
         XCTAssertEqual(healthKitCount.value, 2)
         XCTAssertEqual(todayCount.value, 4)

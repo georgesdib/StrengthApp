@@ -336,12 +336,6 @@ struct TodayView: View {
                     illnessContent
                 }
 
-                if model.bootstrap?.capabilities.healthkitBodyweight == true {
-                    Section("HealthKit") {
-                        healthKitBodyweightContent
-                    }
-                }
-
                 Section("Active workout") {
                     if let workout = model.activeWorkout ?? model.today?.activeWorkout {
                         LabeledContent("Session", value: workout.sessionType ?? "Workout")
@@ -854,56 +848,6 @@ struct TodayView: View {
         }
     }
 
-    @ViewBuilder
-    private var healthKitBodyweightContent: some View {
-        if !model.healthKitEnabled {
-            Text("HealthKit bodyweight sync is off. Enable it in Settings to import your weight.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        } else {
-            if let message = model.healthKitState.message {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-            if let refreshError = model.healthKitRefreshError {
-                Text("Bodyweight was saved, but the authoritative refresh failed: \(refreshError) Retry refresh; do not import again.")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-                    .textSelection(.enabled)
-            }
-            if let bodyweight = model.healthKitSelection?.bodyweight {
-                LabeledContent(
-                    "Bodyweight",
-                    value: "\(bodyweight.value.formatted(.number.precision(.fractionLength(0...1)))) kg"
-                )
-                Text("\(bodyweight.sourceName) \(sampleAgeLabel(bodyweight.sampleAt))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("Bodyweight: no eligible sample")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Button {
-                Task { await model.importHealthKit() }
-            } label: {
-                HStack {
-                    Spacer()
-                    if model.isImportingHealthKit {
-                        ProgressView()
-                    } else {
-                        Text("Import bodyweight from HealthKit")
-                    }
-                    Spacer()
-                }
-            }
-            .accessibilityIdentifier("healthkit-import")
-            .disabled(model.isImportingHealthKit || !model.canUseHealthKit)
-        }
-    }
-
     /// What a queued write actually contains, so a stuck retry names the date and fields instead
     /// of only an operation kind.
     private static func pendingDetail(_ entry: PendingMutation) -> String? {
@@ -918,12 +862,6 @@ struct TodayView: View {
         default:
             return nil
         }
-    }
-
-    private func sampleAgeLabel(_ date: Date) -> String {
-        let relative = RelativeDateTimeFormatter()
-        relative.unitsStyle = .short
-        return relative.localizedString(for: date, relativeTo: Date())
     }
 
     @ViewBuilder

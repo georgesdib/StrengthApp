@@ -17,6 +17,14 @@ Read this before changing any HealthKit code.
 | iPhone — recorded activity | Workouts, heart rate, active energy, VO₂max, workout effort score, Apple's average METs, step count, standing time | One strength-training workout when a session finishes |
 | Watch — workout execution | Heart rate and active energy, during a running workout session | One strength-training workout, one workout effort score |
 
+The two iPhone halves run as **one sync**. Enabling the HealthKit switch is the only place that
+requests authorisation, and it asks for body weight, the recorded-activity read types and workout
+write in one prompt. The sync then runs at most once per server day when the app opens: the stamp
+is scoped to the backend identity, so re-pairing starts a fresh day, and a run that does not
+complete is not stamped, so the next activation retries it. **Sync now** in Settings or on the
+Cardio screen forces a run; the automatic run never prompts. An unchanged bodyweight sample is not
+re-posted, because the server already holds it by HealthKit UUID.
+
 Because read authorisation cannot be queried per type, the watch requests its full read scope at
 every session start; HealthKit prompts only for types that are still undetermined. That is how a
 newly added scope (active energy) reaches someone who already granted workout access.
@@ -38,8 +46,9 @@ request instead of showing the sheet.
 ## 2. iPhone — bodyweight read
 
 - Read-only adapter (`HealthKitBodyweightService`): no writes, no observer queries, no background
-  delivery. Its one authorisation request also asks for the workout write the phone's finaliser
-  needs, so the bodyweight opt-in is the phone's single HealthKit consent.
+  delivery. Its authorisation request asks for body mass read and the workout write the phone's
+  finaliser needs; the single HealthKit switch also asks for the recorded-activity read types, so
+  one switch owns every consent the phone needs.
 - Query window: 30 days back to five minutes ahead of now; one newest bodyweight sample is chosen.
 - The selected sample reports `eligible`, `stale` or `missing`; an empty result is never treated as
   denied access and never as zero.

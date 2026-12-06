@@ -188,7 +188,7 @@ struct SettingsView: View {
 
                 Section("HealthKit") {
                     Toggle(
-                        "Bodyweight from HealthKit",
+                        "HealthKit sync",
                         isOn: Binding(
                             get: { model.healthKitEnabled },
                             set: { value in
@@ -196,7 +196,10 @@ struct SettingsView: View {
                             }
                         )
                     )
-                    .disabled(!model.canUseHealthKit && !model.healthKitEnabled)
+                    .disabled(
+                        (!model.canUseHealthKit && !model.canSyncActivity)
+                            && !model.healthKitEnabled
+                    )
                     .accessibilityIdentifier("healthkit-toggle")
                     if let message = model.healthKitState.message {
                         Text(message)
@@ -204,22 +207,35 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
-                    Text("Reads bodyweight only, and saves one workout to Health when you finish a session. No sleep, HRV, resting heart rate or clinical records.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Recorded activity") {
+                    if let refreshError = model.healthKitRefreshError {
+                        Text("Bodyweight was saved, but the authoritative refresh failed: "
+                             + "\(refreshError) Retry the sync; do not import again.")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .textSelection(.enabled)
+                    }
+                    if let bodyweight = model.healthKitSelection?.bodyweight {
+                        LabeledContent(
+                            "Bodyweight",
+                            value: bodyweight.value.formatted(
+                                .number.precision(.fractionLength(0...1))
+                            ) + " kg"
+                        )
+                    }
                     Button {
-                        Task { await model.syncHealthKitActivity() }
+                        Task { await model.syncHealthKit(force: true, authorize: true) }
                     } label: {
-                        if model.isSyncingActivity {
+                        if model.isSyncingHealthKit {
                             HStack { ProgressView(); Text("Syncing…") }
                         } else {
-                            Text("Sync workouts and heart rate")
+                            Text("Sync now")
                         }
                     }
-                    .disabled(!model.canSyncActivity || model.isSyncingActivity)
+                    .disabled(
+                        !model.healthKitEnabled
+                            || (!model.canUseHealthKit && !model.canSyncActivity)
+                            || model.isSyncingHealthKit
+                    )
                     .accessibilityIdentifier("activity-sync-button")
                     if let message = model.activitySyncMessage {
                         HStack(alignment: .top, spacing: 6) {
@@ -241,8 +257,11 @@ struct SettingsView: View {
                             .font(.footnote)
                         }
                     }
-                    Text("Sends workouts recorded since the import cutoff, plus heart rate inside them "
-                         + "and for ten minutes after. Nothing is backfilled and nothing is written to Health.")
+                    Text("Syncs your bodyweight and the workouts recorded since the import cutoff, "
+                         + "plus heart rate inside them and for ten minutes after. It runs at most "
+                         + "once a day when you open the app; Sync now overrides that. Nothing is "
+                         + "backfilled, and the only thing written to Health is one workout when "
+                         + "you finish a session.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

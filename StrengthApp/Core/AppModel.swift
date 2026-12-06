@@ -308,7 +308,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var healthKitEnabled: Bool
     @Published private(set) var healthKitState: HealthKitBodyweightState
     @Published private(set) var isImportingHealthKit = false
-    @Published private(set) var isSyncingActivity = false
+    /// One HealthKit sync runs at a time: the bodyweight sample and the recorded-activity batch
+    /// share this flag, so a Settings press cannot overlap the automatic run.
+    @Published private(set) var isSyncingHealthKit = false
     @Published private(set) var activitySyncMessage: String?
     /// True when the last activity sync left rejected records on the server. The Cardio screen uses
     /// this to distinguish a partial ingestion from an ordinary success message.
@@ -339,6 +341,12 @@ final class AppModel: ObservableObject {
     /// now enables bodyweight sync only.
     private static let healthKitDefaultsKey = "healthKitReadinessEnabled"
     private static let activitySyncIssueKey = "healthkit.activity.lastIssue.v1"
+    /// The server day a complete HealthKit sync last ran for; the key includes the server identity,
+    /// so re-pairing starts a fresh day rather than inheriting the old server's stamp.
+    private static let healthKitSyncStampKey = "healthkit.sync.stamp.v1"
+    /// The last bodyweight sample this server already holds, keyed per server identity. The same
+    /// sample is not re-posted on every sync; a new weigh-in has a new HealthKit UUID.
+    private static let healthKitBodyweightSampleKey = "healthkit.bodyweight.sample.v1"
 
     /// Persisted so a partial ingestion is still visible after the app is relaunched; the in-memory
     /// message alone would make the warning easy to miss.
@@ -599,17 +607,55 @@ final class AppModel: ObservableObject {
         var errorDescription: String? { "Pair with the server to see cardio activity." }
     }
 
-    func syncHealthKitActivity() async {
-        guard !isSyncingActivity else { return }
-        guard let session else {
-            activitySyncMessage = "Pair with the server before syncing activity."
+    /// One HealthKit sync: the bodyweight sample and the recorded-activity batch.
+    ///
+    /// Runs at most once per server day unless forced. A run that does not complete is not
+    /// stamped, so the next activation retries it. An automatic run never prompts for
+    /// authorisation: the Settings switch owns that, and an unauthorised read returns nothing.
+    /// - Parameters:
+    ///   - force: ignore the once-per-server-day stamp (the Settings and Cardio buttons).
+    ///   - authorize: ask HealthKit for the recorded-activity types. Only a user action may prompt,
+    ///     so automatic runs pass false and simply find nothing until the switch has asked.
+    func syncHealthKit(force: Bool = false, authorize: Bool = false) async {
+        guard healthKitEnabled, let session, let day = today?.date, !isSyncingHealthKit else {
             return
         }
-        isSyncingActivity = true
+        let stamp = Self.healthKitSyncStamp(session: session, day: day)
+        if !force, healthKitDefaults.string(forKey: Self.healthKitSyncStampKey) == stamp {
+            return
+        }
+        isSyncingHealthKit = true
         activitySyncMessage = nil
-        defer { isSyncingActivity = false }
+        defer { isSyncingHealthKit = false }
+
+        var complete = await importHealthKit()
+        if canSyncActivity {
+            let activityComplete = await runRecordedActivitySync(
+                session: session, authorize: authorize
+            )
+            complete = complete && activityComplete
+        }
+        if complete {
+            healthKitDefaults.set(stamp, forKey: Self.healthKitSyncStampKey)
+        }
+    }
+
+    private static func healthKitSyncStamp(session: IOSSession, day: String) -> String {
+        "\(session.deviceID ?? "")|\(session.baseURL.absoluteString)|\(day)"
+    }
+
+    private static func bodyweightSampleKey(session: IOSSession) -> String {
+        "\(healthKitBodyweightSampleKey)|\(session.deviceID ?? "")"
+            + "|\(session.baseURL.absoluteString)"
+    }
+
+    /// The recorded-activity half. Returns true when the run completed without an error, including
+    /// a partial ingestion: rejected items are quarantined and must not force another run today.
+    private func runRecordedActivitySync(session: IOSSession, authorize: Bool) async -> Bool {
         do {
-            try await healthKitActivity.requestAuthorization()
+            if authorize {
+                try await healthKitActivity.requestAuthorization()
+            }
             let now = Date()
             let report = try await HealthKitActivitySync(
                 client: client, activity: healthKitActivity
@@ -645,6 +691,7 @@ final class AppModel: ObservableObject {
                 activitySyncNeedsAttention = false
                 activitySyncMessage = Self.activitySuccessMessage(report, now: now)
             }
+            return true
         } catch {
             // A transport or validation failure is eligible for retry: the coordinator advances
             // each cursor only after its own half was accepted, so a confirmed half is kept.
@@ -652,6 +699,7 @@ final class AppModel: ObservableObject {
             activitySyncNeedsAttention = true
             activitySyncMessage = "Sync stopped before all data was confirmed: "
                 + "\(error.localizedDescription) The next sync retries from the last saved cursor."
+            return false
         }
     }
 
@@ -868,8 +916,8 @@ final class AppModel: ObservableObject {
         ensureWorkoutCard()
         await recoverPendingMutations()
         await syncOfflineCapture()
-        if refreshed.succeeded, healthKitEnabled {
-            await importHealthKit()
+        if refreshed.succeeded {
+            await syncHealthKit()
         }
     }
 
@@ -970,8 +1018,8 @@ final class AppModel: ObservableObject {
             }
             let refreshed = await refresh()
             await recoverPendingMutations()
-            if refreshed.succeeded, healthKitEnabled {
-                await importHealthKit()
+            if refreshed.succeeded {
+                await syncHealthKit()
             }
         } catch {
             pairingError = message(for: error)
@@ -1184,6 +1232,8 @@ final class AppModel: ObservableObject {
             await refresh()
         }
         await reauthorizeHealthKitIfNeeded()
+        // At most once per server day; the stamp makes the other activations cheap no-ops.
+        await syncHealthKit()
         drainRestActivityChanges()
         WorkoutLiveActivityController.shared.retryPendingStartIfNeeded()
         // The scene is active now, so a card that could not start during launch or a transition
@@ -2288,40 +2338,60 @@ final class AppModel: ObservableObject {
             healthKitState = .importError(message(for: error))
             return
         }
-        await importHealthKit()
+        // One switch covers both halves, so ask for the recorded-activity types here too. Only a
+        // deliberate action may prompt: the automatic sync never does.
+        if canSyncActivity {
+            do {
+                try await healthKitActivity.requestAuthorization()
+            } catch {
+                activitySyncMessage = error.localizedDescription
+                activitySyncNeedsAttention = true
+            }
+        }
+        await syncHealthKit(force: true)
     }
 
     func refreshWithHealthKit() async {
         let outcome = await refresh()
         guard outcome.succeeded, healthKitEnabled else { return }
-        await importHealthKit()
+        await syncHealthKit()
     }
 
-    func importHealthKit() async {
+    /// Import the newest eligible bodyweight sample.
+    ///
+    /// Returns true when the run completed, including the "nothing to import" cases; only a real
+    /// query, upload or refresh failure returns false, so the daily sync can tell a completed run
+    /// from an interrupted one.
+    @discardableResult
+    func importHealthKit() async -> Bool {
         guard healthKitEnabled else {
             healthKitState = .featureDisabled
-            return
+            return true
         }
         guard canUseHealthKit else {
             healthKitState = .unavailable
-            return
+            return true
         }
         guard let session, let date = today?.date else {
             healthKitState = .importError("Refresh Today before importing bodyweight.")
-            return
+            return false
         }
         if isImportingHealthKit {
             healthKitFollowUp = true
-            return
+            return true
         }
-        await runHealthKitImport(session: session, date: date)
+        var completed = await runHealthKitImport(session: session, date: date)
         while healthKitFollowUp {
             healthKitFollowUp = false
             guard healthKitEnabled, canUseHealthKit,
                   let currentSession = self.session,
                   let currentDate = today?.date else { break }
-            await runHealthKitImport(session: currentSession, date: currentDate)
+            let followUp = await runHealthKitImport(
+                session: currentSession, date: currentDate
+            )
+            completed = completed && followUp
         }
+        return completed
     }
 
     /// A queued HealthKit import is always superseded by the next one: its body may carry a date
@@ -2340,7 +2410,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func runHealthKitImport(session: IOSSession, date: String) async {
+    private func runHealthKitImport(session: IOSSession, date: String) async -> Bool {
         isImportingHealthKit = true
         healthKitRefreshError = nil
         var lockHeld = false
@@ -2357,17 +2427,23 @@ final class AppModel: ObservableObject {
             healthKitSelection = selection
             guard let sample = selection.payload else {
                 healthKitState = selection.hasStaleSample ? .staleSample : .noEligibleSample
-                return
+                return true
             }
             healthKitState = .eligibleSample
+            // The same weight is not re-posted on every sync. The server keeps the sample by its
+            // HealthKit UUID, and a new weigh-in arrives with a new one.
+            let sampleKey = Self.bodyweightSampleKey(session: session)
+            if healthKitDefaults.string(forKey: sampleKey) == sample.sampleId {
+                return true
+            }
             let request = HealthKitBodyweightRequest(date: date, samples: [sample])
             let key = healthKitOperation.use(request)
             guard permitsMutation(kind: .healthkitBodyweight, operationId: key) else {
                 healthKitState = .importError(
                     mutationError
-                        ?? "A previous write was not confirmed. Retry or discard it on Today."
+                        ?? "A previous write was not confirmed. Retry or discard it before syncing again."
                 )
-                return
+                return false
             }
             _ = try await client.importHealthKitBodyweight(
                 request,
@@ -2375,6 +2451,7 @@ final class AppModel: ObservableObject {
                 idempotencyKey: key
             )
             healthKitOperation.acknowledged()
+            healthKitDefaults.set(sample.sampleId, forKey: sampleKey)
             mutationError = nil
             // The mutation is acknowledged and journaled before the refresh. A failed GET is
             // recoverable and must not turn a successful POST into a retry.
@@ -2387,9 +2464,11 @@ final class AppModel: ObservableObject {
                 healthKitRefreshError = outcome.message
                     ?? "Bodyweight was saved, but the authoritative refresh failed."
             }
+            return outcome.succeeded
         } catch {
             healthKitState = .importError(message(for: error))
             handleMutation(error)
+            return false
         }
     }
 

@@ -115,11 +115,11 @@ enum HealthKitBodyweightState: Equatable {
     var message: String? {
         switch self {
         case .featureDisabled:
-            return "HealthKit bodyweight sync is off."
+            return "HealthKit sync is off."
         case .unavailable:
             return "HealthKit is not available on this device."
         case .enabled:
-            return "HealthKit is enabled. Bodyweight is imported when Today refreshes."
+            return "HealthKit is enabled. Data syncs at most once a day when you open the app."
         case .noEligibleSample:
             return "No eligible bodyweight sample was returned. This can mean no data or that read access was not granted."
         case .eligibleSample:

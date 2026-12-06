@@ -16,6 +16,35 @@ problems=""
 
 problem() { problems+="  - $1"$'\n'; }
 
+watch_udid() {
+  # Hardware UDID of the Apple Watch paired to this Mac; prints nothing when it cannot resolve.
+  local list
+  list=$(mktemp) || return 0
+  if ! xcrun devicectl list devices --json-output "$list" >/dev/null 2>&1; then
+    rm -f "$list"
+    return 0
+  fi
+  python3 - "$list" <<'PY'
+import json
+import sys
+
+devices = json.load(open(sys.argv[1])).get("result", {}).get("devices", [])
+for device in devices:
+    properties = device.get("properties") or {}
+    hardware = properties.get("hardware") or device.get("hardwareProperties") or {}
+    connection = properties.get("connection") or device.get("connectionProperties") or {}
+    if not str(hardware.get("productType", "")).startswith("Watch"):
+        continue
+    if hardware.get("reality") == "simulated":
+        continue
+    if connection.get("pairingState") != "paired":
+        continue
+    print(hardware.get("udid") or device.get("identifier") or "")
+    break
+PY
+  rm -f "$list"
+}
+
 remaining() {
   # "6d 3h left" / "expired 2d ago" for an epoch.
   local diff
@@ -143,6 +172,34 @@ if ((accounts > 0)); then
 elif ((phone_ok && watch_ok && widgets_ok)); then
   echo "renewal:  NONE; every profile must be reissued when one lapses"
   problem "Xcode has no Apple ID, so the app/watch/widget profiles cannot be renewed; sign in before $(date -r "$nearest" '+%Y-%m-%d %H:%M' 2>/dev/null || printf 'expiry')"
+fi
+
+# --- Watch profile binding ---------------------------------------------------------------------
+# A watch profile regenerated from an iPhone-only build lists the phone, not the watch, and the
+# watch rejects it with 0xe8008012. Surface that here, before an install fails on the wrist.
+watch_device=$(watch_udid 2>/dev/null || true)
+if [[ -n "$watch_device" ]]; then
+  watch_profile=""
+  while IFS= read -r candidate; do
+    name=$(security cms -D -i "$candidate" 2>/dev/null |
+      plutil -extract Name raw -o - - 2>/dev/null) || continue
+    if [[ "$name" == *.watchkitapp ]]; then
+      watch_profile="$candidate"
+      break
+    fi
+  done < <(find "$PROFILE_DIR" -name '*.mobileprovision' -type f 2>/dev/null)
+  if [[ -n "$watch_profile" ]]; then
+    if security cms -D -i "$watch_profile" 2>/dev/null |
+      plutil -extract ProvisionedDevices json -o - - 2>/dev/null |
+      grep -qF "$watch_device"; then
+      echo "watch:    profile includes $watch_device"
+    else
+      echo "watch:    profile does NOT include $watch_device (the watch will reject it)"
+      problem "the watch profile is bound to another device; rebuild StrengthWatch for the watch with -allowProvisioningUpdates"
+    fi
+  fi
+else
+  echo "watch:    not paired with this Mac; profile binding not checked"
 fi
 
 # --- Verdict -----------------------------------------------------------------------------------

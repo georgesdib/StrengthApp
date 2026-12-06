@@ -875,6 +875,27 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(engine.activeSet, active)
     }
 
+    func testSessionSummaryCountsPlannedSetsAndAverageRir() async throws {
+        let sets = #"""
+        [{"set_id": 1, "exercise_id": "competition_squat", "set_index": 1, "plan_item_index": 0, "load_kg": 140.0, "reps": 5, "rir": 2, "source": "manual"},
+         {"set_id": 2, "exercise_id": "competition_squat", "set_index": 2, "plan_item_index": 0, "load_kg": 60.0, "reps": 5, "rir": 6, "source": "manual"},
+         {"set_id": 3, "exercise_id": "bench_press", "set_index": 1, "plan_item_index": 1, "load_kg": 100.0, "reps": 8, "rir": 3, "source": "manual"}]
+        """#
+        let workout = Self.twoItemWorkout.replacingOccurrences(
+            of: #""sets": []"#,
+            with: #""sets": \#(sets)"#
+        )
+        let transport = AsyncStubTransport { _ in
+            (200, Data(workout.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        XCTAssertEqual(engine.plannedSetCount, 2)
+        let average = try XCTUnwrap(engine.averageRir)
+        XCTAssertEqual(average, 2.5, accuracy: 0.0001, "RIR 6 warm-ups are excluded")
+    }
+
     func testPlanRowsDistinguishCompletedAndNextExercise() async throws {
         let completedWorkout = Self.twoItemWorkout.replacingOccurrences(
             of: #""sets": []"#,

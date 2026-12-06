@@ -78,6 +78,11 @@ final class WatchExecutionController: ObservableObject {
     @Published private(set) var effortState: EffortDeliveryState?
     @Published private(set) var tonnageKg = 0.0
     @Published private(set) var isStale = false
+    /// When the watch last confirmed that every queued operation reached the server.
+    @Published private(set) var lastSyncedAt: Date?
+    /// Heart-rate range observed in this session, for the finish summary.
+    @Published private(set) var heartRateMin: Int?
+    @Published private(set) var heartRateMax: Int?
 
     private let credentialStore: WatchCredentialStore
     private let engine: WatchExecutionEngine
@@ -127,6 +132,7 @@ final class WatchExecutionController: ObservableObject {
         healthRecorder?.onHeartRate = { [weak self] bpm in
             self?.heartRateUpdated(bpm)
         }
+        self.lastSyncedAt = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Date
     }
 
     /// A reading older than the freshness window is no longer "live", so it is cleared rather than
@@ -134,7 +140,9 @@ final class WatchExecutionController: ObservableObject {
     private func heartRateUpdated(_ bpm: Int?) {
         heartRateClearTask?.cancel()
         heartRate = bpm
-        guard bpm != nil else { return }
+        guard let bpm else { return }
+        heartRateMin = min(heartRateMin ?? bpm, bpm)
+        heartRateMax = max(heartRateMax ?? bpm, bpm)
         heartRateClearTask = Task { [weak self] in
             try? await Task.sleep(
                 nanoseconds: UInt64(HeartRateReading.freshness * 1_000_000_000)
@@ -143,6 +151,9 @@ final class WatchExecutionController: ObservableObject {
             self?.heartRate = nil
         }
     }
+
+    /// Persisted so a relaunched watch still knows when its work last reached the server.
+    private static let lastSyncKey = "watch.lastSync.v1"
 
     static var recordFileURL: URL {
         let base = FileManager.default.urls(
@@ -234,6 +245,9 @@ final class WatchExecutionController: ObservableObject {
         let stop = await engine.reconcile(session: session)
         await handle(stop)
         sync()
+        if stop == .allSent || stop == .nothingToSend {
+            markSyncedNow()
+        }
     }
 
     /// Clears the local record without abandoning the server session (used when the phone owns it
@@ -252,6 +266,49 @@ final class WatchExecutionController: ObservableObject {
     /// Server-adjusted elapsed time for the session screen.
     func elapsed(at date: Date) -> TimeInterval {
         engine.sessionRecord?.elapsedSeconds(at: date) ?? 0
+    }
+
+    /// Records a run that confirmed every queued operation reached the server.
+    private func markSyncedNow() {
+        let now = Date()
+        lastSyncedAt = now
+        UserDefaults.standard.set(now, forKey: Self.lastSyncKey)
+    }
+
+    /// Honest sync state for the session and finish screens. Queued work is never reported as
+    /// delivered, and "Synced" only follows a run that confirmed everything.
+    var syncStatusText: String {
+        if isSyncing { return "Syncing…" }
+        if pendingCount > 0 {
+            return isOffline
+                ? "Offline · \(pendingCount) queued"
+                : "Saved on watch · \(pendingCount) queued"
+        }
+        if let lastSyncedAt {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .short
+            return "Synced " + formatter.localizedString(for: lastSyncedAt, relativeTo: Date())
+        }
+        return "Saved on watch"
+    }
+
+    var plannedSetCount: Int { engine.plannedSetCount }
+    var averageRir: Double? { engine.averageRir }
+
+    /// Session duration in the same clock domain as the session screen.
+    var elapsedText: String {
+        let seconds = max(0, Int(elapsed(at: Date())))
+        let hours = seconds / 3600
+        let minutes = (seconds % 3600) / 60
+        let remainder = seconds % 60
+        return hours > 0
+            ? String(format: "%d:%02d:%02d", hours, minutes, remainder)
+            : String(format: "%d:%02d", minutes, remainder)
+    }
+
+    var heartRateRangeText: String? {
+        guard let low = heartRateMin, let high = heartRateMax else { return nil }
+        return low == high ? "\(low) bpm" : "\(low)–\(high) bpm"
     }
 
     /// Set duration and rest countdown use the same clock domain as their timestamps.
@@ -338,6 +395,8 @@ final class WatchExecutionController: ObservableObject {
         }
         let started = await engine.start(issuedPlanID: issuedPlanID, session: session)
         if started {
+            heartRateMin = nil
+            heartRateMax = nil
             if let sessionID = engine.sessionRecord?.sessionUUID {
                 if let outcome = await WatchSceneAutomation.shared.run(
                     event: "started", sessionID: sessionID
@@ -433,6 +492,7 @@ final class WatchExecutionController: ObservableObject {
         await handle(stop)
         sync()
         if stop == .allSent || stop == .nothingToSend {
+            markSyncedNow()
             await reconcileNow()
         }
     }
@@ -854,6 +914,9 @@ final class WatchExecutionController: ObservableObject {
         let stop = await engine.flush(session: session)
         await handle(stop)
         sync()
+        if stop == .allSent || stop == .nothingToSend {
+            markSyncedNow()
+        }
     }
 
     /// The phone just became reachable: flush queued sets immediately instead of waiting for the

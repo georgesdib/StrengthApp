@@ -119,6 +119,10 @@ struct WatchSessionSheet: View {
                 Text(execution.isOffline ? "Offline — changes stay on the watch" : "Connected to home server")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                Text(execution.syncStatusText)
+                    .font(.caption2)
+                    .foregroundStyle(execution.pendingCount > 0 ? .orange : .secondary)
+                    .accessibilityIdentifier("watch-sync-status")
                 if execution.isWorking || execution.isSyncing {
                     ProgressView()
                         .controlSize(.mini)

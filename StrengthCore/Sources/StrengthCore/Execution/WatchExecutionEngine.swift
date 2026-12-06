@@ -220,6 +220,30 @@ public final class WatchExecutionEngine {
         return acknowledged + queued
     }
 
+    /// Planned working sets across the plan, as each item states them. Descriptive only.
+    public var plannedSetCount: Int {
+        planItems.reduce(0) { total, item in total + (item.sets ?? 0) }
+    }
+
+    /// Mean RIR of acknowledged and queued working sets, excluding RIR 6 warm-ups and sets with
+    /// no rating. Descriptive only; nil when nothing carries a rating yet.
+    public var averageRir: Double? {
+        var total = 0
+        var count = 0
+        for set in workout?.sets ?? [] {
+            guard let rir = set.rir, rir != 6 else { continue }
+            total += rir
+            count += 1
+        }
+        for operation in pending {
+            guard case .addSet(let body) = operation.body,
+                  let rir = body.rir, rir != 6 else { continue }
+            total += rir
+            count += 1
+        }
+        return count > 0 ? Double(total) / Double(count) : nil
+    }
+
     private let client: IOSAPIClient
     private let store: OfflineCaptureStore
     private var ladder = RetryLadder()

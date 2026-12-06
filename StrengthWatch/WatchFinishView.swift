@@ -50,9 +50,55 @@ struct WatchFinishView: View {
                     .disabled(notRecorded || sessionRpe >= 10)
                     .accessibilityIdentifier("watch-session-rpe-plus")
                 }
-                Text("\(execution.completedSetCount) sets · \(execution.pendingCount) pending")
-                    .font(.caption2)
+                VStack(spacing: 2) {
+                    HStack {
+                        Text("Sets")
+                        Spacer()
+                        Text("\(execution.completedSetCount)/\(execution.plannedSetCount)")
+                    }
+                    HStack {
+                        Text("Load volume")
+                        Spacer()
+                        Text("\(Int(execution.tonnageKg)) kg")
+                    }
+                    HStack {
+                        Text("Duration")
+                        Spacer()
+                        Text(execution.elapsedText)
+                    }
+                    if let rir = execution.averageRir {
+                        HStack {
+                            Text("Avg RIR")
+                            Spacer()
+                            Text(rir.formatted(.number.precision(.fractionLength(1))))
+                        }
+                    }
+                    if let range = execution.heartRateRangeText {
+                        HStack {
+                            Text("HR")
+                            Spacer()
+                            Text(range)
+                        }
+                    }
+                }
+                .font(.caption2)
+                .accessibilityIdentifier("watch-finish-summary")
+                Text("Load volume counts added load only; warm-up sets are excluded.")
+                    .font(.system(size: 10))
                     .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Text(execution.syncStatusText)
+                        .font(.caption2)
+                        .foregroundStyle(execution.pendingCount > 0 ? .orange : .secondary)
+                    Spacer()
+                    if execution.pendingCount > 0 && !execution.isSyncing {
+                        Button("Sync") {
+                            Task { await execution.flushNow() }
+                        }
+                        .font(.caption2)
+                    }
+                }
+                .accessibilityIdentifier("watch-finish-sync")
                 Toggle("Not recorded", isOn: $notRecorded)
                 Text("Productivity").font(.headline)
                 VStack(spacing: 4) {

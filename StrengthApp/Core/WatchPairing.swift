@@ -48,6 +48,10 @@ protocol WatchConnectivitySession: AnyObject {
 /// tests without a paired watch or a live WatchConnectivity session.
 @MainActor
 final class LiveWatchConnectivitySession: NSObject, WatchConnectivitySession, WCSessionDelegate {
+    /// One adapter for the process. The app delegate activates it at launch, before the SwiftUI
+    /// scene exists, so a background wake can receive a queued user-info transfer.
+    static let shared = LiveWatchConnectivitySession()
+
     weak var delegate: WatchConnectivitySessionDelegate?
     private let session: WCSession?
 
@@ -142,6 +146,9 @@ final class LiveWatchConnectivitySession: NSObject, WatchConnectivitySession, WC
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         Task { @MainActor in
+            // The workout Live Activity is handled independently of the pairing coordinator: a
+            // background launch may not have created the app model yet.
+            WatchRestReceiver.shared.handleUserInfo(userInfo)
             self.delegate?.watchConnectivityDidReceiveUserInfo(userInfo)
         }
     }
@@ -169,6 +176,10 @@ final class WatchPairingCoordinator: ObservableObject {
     @Published private(set) var phase: Phase = .unavailable("Apple Watch support is unavailable.")
     @Published private(set) var link: PairedWatch?
     @Published private(set) var watchStatus: WatchWorkoutStatus?
+    /// The last build the watch reported. Persisted because the status heartbeat is
+    /// per-launch: the phone restarted five minutes ago has no idea which build is on the wrist
+    /// until the watch app next writes, which is exactly when the athlete is trying to check.
+    @Published private(set) var watchBuild: String?
     private(set) var localSetMap = LocalSetMap()
     private var lastPushedPlanKey: String?
     /// The phone's committed workout, so an incoming watch set can be merged against it.
@@ -201,15 +212,21 @@ final class WatchPairingCoordinator: ObservableObject {
     /// The scene mapping last handed to WatchConnectivity in this launch.
     private var sentSceneMapping: (start: String?, end: String?)?
 
+    private static let watchBuildKey = "watch.build.last.v1"
+    private let defaults: UserDefaults
+
     init(
         client: IOSAPIClient,
         store: PairedStore,
-        connectivity: WatchConnectivitySession? = nil
+        connectivity: WatchConnectivitySession? = nil,
+        defaults: UserDefaults = .standard
     ) {
         self.client = client
         self.store = store
         self.connectivity = connectivity
+        self.defaults = defaults
         self.link = store.watchLink
+        self.watchBuild = defaults.string(forKey: Self.watchBuildKey)
         connectivity?.delegate = self
         refreshAvailability()
         updatePhase()
@@ -283,7 +300,7 @@ final class WatchPairingCoordinator: ObservableObject {
 
     /// Whether this phone could still be missing the watch's events for a workout.
     func watchMayHavePendingWork(for workoutId: String) -> Bool {
-        guard link?.revoked != true, let watchDeviceID else { return false }
+        guard link?.revoked != true, watchDeviceID != nil else { return false }
         if let status = watchStatus {
             return status.hasPendingWork(for: workoutId)
         }
@@ -1091,8 +1108,23 @@ final class WatchPairingCoordinator: ObservableObject {
             return WatchRelayResponse(
                 requestId: request.requestId,
                 ok: false,
-                errorMessage: error.localizedDescription
+                errorMessage: message(for: error),
+                retryable: Self.isRetryable(error)
             )
+        }
+    }
+
+    /// A failure the watch should keep queued. The phone's own server connection can fail even
+    /// while WatchConnectivity is healthy, so those errors must not become watch-side conflicts.
+    private static func isRetryable(_ error: Error) -> Bool {
+        guard let api = error as? APIError else { return true }
+        switch api {
+        case .transport, .decoding:
+            return true
+        case .server(let status, _, _, _, _), .http(let status, _, _):
+            return status >= 500 || status == 408 || status == 429
+        default:
+            return false
         }
     }
 
@@ -1182,13 +1214,30 @@ extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
         handle(context)
     }
 
+    /// Store the reported build, treating "unknown" as no stamp rather than a build name.
+    ///
+    /// A status without a build is authoritative too: it means the watch is running a bundle
+    /// without a stamp, so a previously reported build must not linger on the phone.
+    private func recordWatchBuild(_ reported: String?) {
+        let trimmed = reported?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let build = trimmed.isEmpty || trimmed == "unknown" ? nil : trimmed
+        guard build != watchBuild else { return }
+        watchBuild = build
+        if let build {
+            defaults.set(build, forKey: Self.watchBuildKey)
+        } else {
+            defaults.removeObject(forKey: Self.watchBuildKey)
+        }
+    }
+
     func watchConnectivityDidReceiveUserInfo(_ userInfo: [String: Any]) {
         if let status = WatchWorkoutStatus.decode(userInfo) {
             watchStatus = status
+            recordWatchBuild(status.build)
             onWatchStatus?(status)
             return
         }
-        // A rest the wrist started, mirrored as the phone's Live Activity.
-        if WatchRestMirror.shared.handle(userInfo) { return }
+        // Rests are handled by WatchRestReceiver at the session boundary, before the coordinator,
+        // so they are still delivered when the app launches in the background.
     }
 }

@@ -2,11 +2,13 @@ import Foundation
 
 // MARK: - Pairing
 
+/// A paired client device as reported by the server.
 public struct DeviceSummary: Decodable, Equatable {
     public let deviceId: String
     public let label: String
 }
 
+/// The server response produced after a pairing code is accepted.
 public struct PairResponse: Decodable {
     public let apiVersion: String
     public let device: DeviceSummary
@@ -19,6 +21,7 @@ public struct PairResponse: Decodable {
 
 // MARK: - Bootstrap
 
+/// Initial identity, server time, and capability data loaded after pairing.
 public struct BootstrapResponse: Codable, Equatable {
     public let apiVersion: String
     public let serverDate: String
@@ -28,38 +31,47 @@ public struct BootstrapResponse: Codable, Equatable {
     public let capabilities: Capabilities
 }
 
+/// Additive capability flags reported by the paired server.
+///
+/// Optional entries must remain optional because older servers may omit them.
 public struct Capabilities: Codable, Equatable {
-    public let readiness: Bool
     public let prescription: Bool
     public let workoutWrite: Bool
     public let healthkit: Bool
-    public let healthkitReadiness: Bool?
+    /// The server's bodyweight-only HealthKit import capability. The wire name is unchanged
+    /// (`healthkit_readiness`) because the server keeps that route for bodyweight.
+    public let healthkitBodyweight: Bool?
     public let healthkitActivity: Bool?
     public let offline: Bool
-    public let readinessWrite: Bool?
     /// Additive INT-3 capability; nil on an older server that predates the route.
     public let intelligenceRead: Bool?
 
     public init(
-        readiness: Bool,
         prescription: Bool,
         workoutWrite: Bool,
         healthkit: Bool,
         offline: Bool,
-        readinessWrite: Bool? = nil,
-        healthkitReadiness: Bool? = nil,
+        healthkitBodyweight: Bool? = nil,
         healthkitActivity: Bool? = nil,
         intelligenceRead: Bool? = nil
     ) {
-        self.readiness = readiness
         self.prescription = prescription
         self.workoutWrite = workoutWrite
         self.healthkit = healthkit
-        self.healthkitReadiness = healthkitReadiness
+        self.healthkitBodyweight = healthkitBodyweight
         self.healthkitActivity = healthkitActivity
         self.offline = offline
-        self.readinessWrite = readinessWrite
         self.intelligenceRead = intelligenceRead
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case prescription
+        case workoutWrite
+        case healthkit
+        case healthkitBodyweight = "healthkitReadiness"
+        case healthkitActivity
+        case offline
+        case intelligenceRead
     }
 }
 
@@ -87,6 +99,8 @@ public struct ProgrammeHeaderDeload: Decodable, Equatable, Sendable {
     public let status: String?
     public let trigger: String?
     public let reason: String?
+    public let eventId: String?
+    public let decision: String?
 }
 
 public struct ProgrammeHeaderCompetition: Decodable, Equatable, Sendable {
@@ -122,84 +136,93 @@ public struct Nudge: Decodable, Equatable, Identifiable, Sendable {
 
 public struct NudgeResponse: Decodable {
     public let onDate: String?
+    /// The first review nudge. Kept for servers and callers that predate the list.
     public let nudge: Nudge?
+    /// Every unsuppressed review nudge for the day, in server order.
+    public let nudges: [Nudge]?
+
+    /// The ordered list every surface should render. An older server that sends only
+    /// `nudge` still yields one card rather than nothing.
+    public var all: [Nudge] {
+        if let nudges { return nudges }
+        return nudge.map { [$0] } ?? []
+    }
+}
+
+/// The server's one coaching cue for Today and the daily reminder. Read-only: the server chooses
+/// it from the issued plan and attendance. The client renders it and never re-ranks it.
+public struct CoachingCue: Codable, Equatable, Sendable {
+    public let reasonCode: String?
+    public let title: String
+    public let body: String
+    /// ISO date after which the cue must not be reused on a later day.
+    public let validUntil: String?
+
+    public init(
+        reasonCode: String? = nil,
+        title: String,
+        body: String,
+        validUntil: String? = nil
+    ) {
+        self.reasonCode = reasonCode
+        self.title = title
+        self.body = body
+        self.validUntil = validUntil
+    }
 }
 
 public struct TodayResponse: Decodable {
     public let date: String
-    public let readiness: ReadinessPayload?
-    public let readinessScore: ReadinessScore?
+    /// The server's illness episode state for the day, when it sends one.
+    public let illness: IllnessState?
     public let activeWorkout: WorkoutDetail?
     public let programmeHeader: ProgrammeHeader?
+    public let coaching: CoachingCue?
+
+    private struct LegacyIllnessEnvelope: Decodable {
+        let illness: IllnessState?
+    }
+
+    /// The server now sends `illness` at the top level. Older servers nested it under a
+    /// readiness object; only that episode is read, never a readiness score or entry.
+    private enum CodingKeys: String, CodingKey {
+        case date
+        case illness
+        case activeWorkout
+        case programmeHeader
+        case coaching
+        case legacyReadiness = "readiness"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        date = try container.decode(String.self, forKey: .date)
+        activeWorkout = try container.decodeIfPresent(WorkoutDetail.self, forKey: .activeWorkout)
+        programmeHeader = try container.decodeIfPresent(
+            ProgrammeHeader.self, forKey: .programmeHeader
+        )
+        coaching = try container.decodeIfPresent(CoachingCue.self, forKey: .coaching)
+        if let topLevel = try container.decodeIfPresent(IllnessState.self, forKey: .illness) {
+            illness = topLevel
+        } else {
+            illness = try container.decodeIfPresent(
+                LegacyIllnessEnvelope.self, forKey: .legacyReadiness
+            )?.illness
+        }
+    }
 }
 
-/// The existing server readiness payload is wider than Phase 1 shows; decode the fields this
-/// screen uses and ignore settings/presets (they remain server-owned).
-public struct ReadinessPayload: Decodable {
-    public let onDate: String?
-    public let known: Bool?
-    /// The readiness registry version the server used for this day. The form can show it, but
-    /// the schema endpoint remains the source for labels, scale and required fields.
-    public let registryVersion: Int?
-    public let score: ReadinessScore?
-    public let contextFlags: [String]?
-    public let hrvMs: Double?
-    public let rhrBpm: Double?
-    public let bodyweightKg: Double?
-    public let sources: [String: String]?
-    public let healthkit: [String: HealthKitReadinessProvenance]?
+/// The server's illness episode state for a date. A start survives days; only "I'm better" ends it.
+public struct IllnessState: Decodable, Equatable, Sendable {
+    public let active: Bool
+    public let startedOn: String?
+    public let dayCount: Int?
 
-    /// The server sends `known: false` only when the day has no row at all and omits the key
-    /// when any merged row exists. Row presence is not the same as a usable answer: a partial
-    /// manual entry merges into a row whose score status is `insufficient`.
-    public var hasEntry: Bool { known ?? true }
-
-    /// A day counts as logged only when the server formed a readiness score. A merged row with
-    /// too few core fields is `hasEntry` but `insufficient`, and the athlete still has readiness
-    /// to finish; treating row presence as logged hid that in the daily reminder.
-    public var isLogged: Bool { hasEntry && score?.status == "ready" }
-}
-
-public struct HealthKitReadinessProvenance: Decodable, Equatable {
-    public let value: Double
-    public let sampleId: String
-    public let sampleAt: String
-    public let sourceName: String
-    public let sourceBundleId: String?
-    public let sourceClass: String
-    public let sourceModel: String?
-    public let sourceManufacturer: String?
-    public let importedAt: String
-}
-
-public struct ReadinessScore: Codable, Equatable, Sendable {
-    public let onDate: String?
-    public let status: String
-    public let score: Double?
-    public let basis: String?
-    public let components: [ReadinessComponent]?
-    public let overrides: [String: ReadinessOverride]?
-    public let categoryScores: [String: Double]?
-    public let categoryFactors: [String: CategoryFactor]?
-    public let contextFlags: [String]?
-    public let deviceSuppressed: Bool?
-}
-
-public struct ReadinessComponent: Codable, Equatable, Sendable {
-    public let field: String
-    public let value: Double
-    public let normalised: Double
-    public let weight: Double
-}
-
-public struct ReadinessOverride: Codable, Equatable, Sendable {
-    public let value: Double?
-    public let reason: String?
-}
-
-public struct CategoryFactor: Codable, Equatable, Sendable {
-    public let factor: Double
-    public let rirBump: Int
+    public init(active: Bool, startedOn: String?, dayCount: Int?) {
+        self.active = active
+        self.startedOn = startedOn
+        self.dayCount = dayCount
+    }
 }
 
 // MARK: - History
@@ -229,6 +252,9 @@ public struct HistoryDetail: Decodable {
     /// Apple's own average and peak for the workout linked to this session; nil when no workout
     /// is linked, so "not recorded" never renders as a zero.
     public let heartRate: HistoryHeartRate?
+    /// Average and peak during each exercise's block, from the workout's heart-rate samples.
+    /// Display only: it includes rest between the exercise's sets and never feeds training.
+    public let exerciseHeartRates: [HistoryExerciseHeartRate]?
     /// Display-only recovery values. They track effort rather than recovery capacity, so the
     /// caveat travels with them and nothing reads them back.
     public let hrRecovery: HistoryRecovery?
@@ -266,6 +292,25 @@ public struct HistoryHeartRate: Decodable {
     public let source: String?
 
     /// "128 avg / 165 max bpm", or whichever half Apple recorded; nil when neither exists.
+    public var summary: String? {
+        switch (avgBpm, maxBpm) {
+        case let (avg?, max?): return "\(avg) avg / \(max) max bpm"
+        case let (avg?, nil): return "\(avg) avg bpm"
+        case let (nil, max?): return "\(max) max bpm"
+        case (nil, nil): return nil
+        }
+    }
+}
+
+public struct HistoryExerciseHeartRate: Decodable, Identifiable {
+    public let exerciseId: String
+    public let avgBpm: Int?
+    public let maxBpm: Int?
+    public let samples: Int?
+
+    public var id: String { exerciseId }
+
+    /// "132 avg / 158 max bpm", or whichever half the samples support; nil when neither exists.
     public var summary: String? {
         switch (avgBpm, maxBpm) {
         case let (avg?, max?): return "\(avg) avg / \(max) max bpm"
@@ -317,7 +362,6 @@ public struct HistorySession: Decodable, Identifiable {
     public let mainLifts: [String]?
     // SQLite stores this as 0/1 and the server passes it through as an integer.
     public let needsReview: Int?
-    public let marks: Int?
 
     public var id: String { sessionId }
 }

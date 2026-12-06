@@ -21,7 +21,7 @@ struct ExplainView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("How is readiness calculated?", text: $question, axis: .vertical)
+                    TextField("How is my training progressing?", text: $question, axis: .vertical)
                         .lineLimit(2...5)
                         .focused($questionFocused)
                         .submitLabel(.done)

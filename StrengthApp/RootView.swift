@@ -6,7 +6,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        let model = AppModel(watchConnectivity: LiveWatchConnectivitySession())
+        let model = AppModel(watchConnectivity: LiveWatchConnectivitySession.shared)
         PhoneIntentBridge.model = model
         _model = StateObject(wrappedValue: model)
     }
@@ -26,17 +26,25 @@ struct RootView: View {
                 MainTabView(model: model)
             }
         }
+        // Selection is opt-in in SwiftUI. Applying it at the root makes the prose on the
+        // ordinary screens selectable without touching every Text; controls keep their taps.
+        .textSelection(.enabled)
         .task {
+            // A notification tap can launch the app; consume it before the ordinary start path so
+            // the rest card is requested while the scene is visible.
+            WatchRestReceiver.shared.applicationBecameActive()
             model.startNetworkMonitoring()
             await model.onLaunch()
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
+            WatchRestReceiver.shared.applicationBecameActive()
             Task { await model.appBecameActive() }
         }
     }
 }
 
+/// Hosts the native tabs and embeds the Web portal without native tab-bar chrome.
 struct MainTabView: View {
     @ObservedObject var model: AppModel
 
@@ -54,17 +62,18 @@ struct MainTabView: View {
             ExplainView(model: model)
                 .tabItem { Label("Explain", systemImage: "doc.text.magnifyingglass") }
                 .tag(AppTab.explain)
+            WebPortalView(model: model)
+                .tabItem { Label("Web", systemImage: "globe") }
+                .tag(AppTab.web)
             SettingsView(model: model)
                 .tabItem { Label("Settings", systemImage: "gearshape") }
                 .tag(AppTab.settings)
         }
-        .sheet(isPresented: $model.showReadinessSheet) {
-            NavigationStack {
-                ReadinessFormView(model: model)
-            }
-        }
+        .toolbar(model.selectedTab == .web ? .hidden : .visible, for: .tabBar)
         .safeAreaInset(edge: .bottom) {
-            RestTimerBar(timer: model.restTimer)
+            if model.selectedTab != .web {
+                RestTimerBar(timer: model.restTimer)
+            }
         }
     }
 }

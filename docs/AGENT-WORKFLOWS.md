@@ -13,22 +13,36 @@ workspace-wide rules are in ../../AGENTS.md.
 
 ## 2. Toolchain
 
-The deployed minimum is iOS 27.0, and the watch app targets watchOS 27.0. Build with Xcode 27.2.
-The local machine has iOS 27.2 and watchOS 27.2 simulator runtimes; hosted CI has 27.0/27.1
-runtimes. Do not raise either deployment target without checking the hosted runtime.
+The iPhone app, its extensions and the watch app require iOS 27.3 and watchOS 27.3 and Xcode 27.3 for
+the Siri integration. Use an iOS 27.3 or newer simulator for app tests; do not lower
+the iPhone deployment target to support older SDKs.
 
-xcode-select points at CommandLineTools on this machine, so prefix build/test commands:
+Use Xcode 27.3 explicitly for build/test commands:
 
-    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-    export PATH="/Applications/Xcode.app/Contents/Developer/usr/bin:$PATH"
+    export DEVELOPER_DIR="/path/to/Xcode-27.3.app/Contents/Developer"
+    export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
+
+Set `DEVELOPER_DIR` to the installed Xcode 27.3 app on this machine; do not assume
+`/Applications/Xcode.app` or the `xcode-select` result points to 27.3.
+
+The client build, install and simulator scripts validate Xcode 27.3 before using `xcodebuild` or
+`xcrun`. They honor `DEVELOPER_DIR`; when it is unset, they accept the active `xcode-select`
+directory only if its version is 27.3, otherwise they fail with instructions to set `DEVELOPER_DIR`.
+No machine-specific Xcode path is hardcoded in these scripts.
 
 xcodebuild test needs pseudo-terminal access. Under the sandbox it fails with
 IDEPseudoTerminalDomain code 7; request danger-full-access for that invocation, do not keep
 retrying under workspace-write. Do not run sudo xcode-select -s.
 
-Use a fresh derived-data path for a clean gate. Disable macro sandbox nesting when needed:
+Every script and command builds into one shared derived-data path, `.build/DerivedData`, resolved
+by `scripts/derived-data.sh`. Reuse it: a per-task path (`.build/agent-fix`, `.build/DerivedData-live`, ...)
+starts cold and multiplies disk use — that pattern filled the disk on 2026-12-05. Override
+`DERIVED_DATA` only for a throwaway path (CI runners use an ephemeral temp directory). For a clean
+gate, remove the shared path with `scripts/clean-build.sh` instead of inventing another one.
 
-    OTHER_SWIFT_FLAGS='-disable-sandbox -Xcc -fmodules-cache-path=<derived>/clang-module-cache'
+Disable macro sandbox nesting when needed:
+
+    OTHER_SWIFT_FLAGS='-disable-sandbox -Xcc -fmodules-cache-path=.build/DerivedData/clang-module-cache'
 
 ## 3. Build and test lanes
 
@@ -45,24 +59,93 @@ Focused unit run:
 
     xcodebuild test -project StrengthApp.xcodeproj -scheme StrengthApp \
       -destination 'platform=iOS Simulator,id=<simulator-id>' \
-      -derivedDataPath <derived> -only-testing:StrengthAppTests \
-      OTHER_SWIFT_FLAGS='-disable-sandbox -Xcc -fmodules-cache-path=<derived>/clang-module-cache'
+      -derivedDataPath .build/DerivedData -only-testing:StrengthAppTests \
+      OTHER_SWIFT_FLAGS='-disable-sandbox -Xcc -fmodules-cache-path=.build/DerivedData/clang-module-cache'
 
 Watch-only build:
 
     xcodebuild -project StrengthApp.xcodeproj -scheme StrengthWatch \
       -destination 'platform=watchOS Simulator,id=<watch-simulator-id>' \
-      -derivedDataPath <derived> build
+      -derivedDataPath .build/DerivedData build
 
 Install the watch app on a paired physical watch:
 
     ./scripts/install-watch.sh              # builds Release, then installs
     BUILD=0 ./scripts/install-watch.sh      # install the existing bundle (staleness checked)
 
+Install whichever side is out of date:
+
+    ./scripts/install-phone-and-watch.sh            # phone, watch, or both
+    ./scripts/install-phone-and-watch.sh --force    # reinstall both
+    ./scripts/install-phone-and-watch.sh --dry-run  # print the decision only
+
+The iPhone must be unlocked during a device-targeted build so Xcode can enable development
+services. If it is locked, unlock it and retry; this is a device-availability issue, not a signing
+failure.
+
+The combined script records the installed iPhone commit in
+`.build/installed-iphone.state` and reuses the watch content stamp written by
+`install-watch.sh`. A dirty working tree always reinstalls the phone; a phone-only change does not
+change the watch identity, so the watch is left alone. Use `--force` when the phone app was
+uninstalled outside these scripts.
+
 It builds the phone app and its embedded Watch/StrengthWatch.app, then pushes that bundle straight to the watch with devicectl. Use it when the iPhone's Watch app spins and silently returns to "Install": that handoff gives up quietly when the watch is asleep or off its charger, while this prints the actual result. Override with WATCH_UDID, IPHONE_UDID or APP_PATH.
+
+**A phone installed through `install-iphone.sh` can break that handoff.** Reproduced on
+2026-11-28, with the watch app fully uninstalled first so the version, arch, provisioning and
+existing-install explanations could all be excluded: after a CoreDevice install, the iPhone's
+Watch app spins and returns to "Install" for the embedded watch app, with no error on either
+side. The bundle is not the problem — the same embedded `StrengthWatch.app` installs in seconds
+with `xcrun devicectl device install app` and launches cleanly. Installing the phone through
+Xcode (Product > Run) does not produce the symptom, which points at the companion registration
+CoreDevice installs skip. Recovery: push the watch app with `install-watch.sh`, or reinstall the
+phone app from Xcode.
 
 It refuses to install a bundle older than the watch sources (StrengthWatch, StrengthCore,
 WatchInfo.plist, the project) unless FORCE=1 is set: an install that silently pushed a stale bundle looks exactly like "the fix did not work".
+
+It also refuses to reinstall a byte-identical bundle (FORCE=1 overrides). Every install replaces the
+watch app, and a replacement clears its HealthKit authorisation, so re-pushing unchanged code costs
+a re-grant for nothing. The bundle carries a build stamp — the commit, not the clock, so the same
+tree produces the same bundle — which the watch's Settings screen shows and which the watch sends to
+the phone with its status heartbeat. That answers "did the install actually reach the wrist?", which
+the iPhone's Watch app handoff does not: installing the phone alone can still push the embedded watch
+app, silently, whenever the watch is reachable.
+
+Both installers pass the same `CFBundleVersion` (`scripts/watch-build-number.sh`) to the app and its
+embedded watch app: `1.<commits touching watch-relevant paths>`, excluding the explicit phone-only
+StrengthCore files. The project default stays `1`, so a plain Xcode build is unchanged. The number
+moves only when watch source or support files move; the whole Xcode project is deliberately
+excluded, because it contains every target and an iPhone-only project edit must not bump the watch
+version.
+
+The authoritative content identity is `scripts/watch-build-identity.sh`. It hashes the watch
+sources, watch-dependent `StrengthCore` sources and package files, `WatchInfo.plist`, the watch
+entitlements, the `StrengthWatch` target settings (including project-level watch settings) and the
+build configuration. It contains no commit id and no clock, so the same watch inputs always produce
+the same `STRENGTH_WATCH_STAMP`; an iPhone-only change cannot move it. The working tree is hashed
+directly, so a dirty watch edit changes the identity without a generic `-dirty` suffix. The
+phone-only files excluded from both the identity and the version are listed in the script; keep the
+two lists in step when a new phone-only StrengthCore file is added.
+
+`CFBundleVersion` remains a monotonic compatibility field derived from `HEAD`; uncommitted watch
+work is pushed with `install-watch.sh`, which needs no version delta. Stamping
+`CFBundleVersion` from a build phase does not work here: `ProcessInfoPlistFile` runs after every
+script phase and overwrites it, and rewriting the already-signed embedded copy invalidates it.
+
+`install-watch.sh` no longer treats its local state file as proof of installation. Before skipping,
+it calls `xcrun devicectl device info apps`, checks the installed bundle identifier and
+version/build, and skips only when they match the bundle and the recorded watch content stamp also
+matches. A missing app, a different build, a failed query or an installed app with no reliable build
+identity installs rather than skipping; `FORCE=1` still forces an install. The stamp deliberately
+ignores phone-only StrengthCore files, so a phone-only rebuild can reuse the installed watch app
+instead of replacing it and clearing its HealthKit authorisation. `scripts/test-watch-inputs.sh`
+checks the identity invariant (including iOS-only and mixed commits), the installed-state parser and
+the version counter; `scripts/ci.sh` runs it before either scheme is built.
+
+Device signing lapses about weekly: a personal team's development profiles last seven days. Before
+a device build or install, run `scripts/signing-status.sh`; it names the failing gate (Xcode
+account, certificate, keychain/session, lapsed profile) and the fix. See `docs/SIGNING.md`.
 
 Simulator smoke test (on demand, not a CI gate):
 
@@ -74,7 +157,18 @@ Release compile:
 
     xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \
       -configuration Release -destination 'platform=iOS Simulator,id=<simulator-id>' \
-      -derivedDataPath <derived> build CODE_SIGNING_ALLOWED=NO
+      -derivedDataPath .build/DerivedData build CODE_SIGNING_ALLOWED=NO
+
+**Warnings are defects.** Both schemes must build with zero compiler warnings. Confirm with a
+clean build of each scheme, or rely on `scripts/ci.sh`, which passes
+`SWIFT_TREAT_WARNINGS_AS_ERRORS=YES` and `GCC_TREAT_WARNINGS_AS_ERRORS=YES` to the watch build,
+the app build and the test build. Fix the cause; never suppress it with `@preconcurrency`,
+`-suppress-warnings` or an unused import added only to quiet a tool.
+
+The single allowed notice is not a compiler warning: `appintentsmetadataprocessor` prints
+"Metadata extraction skipped, no AppIntents.framework dependency found" for
+`StrengthAppUITests` because that bundle links no AppIntents. It is expected (see
+`private/quirks/app-intents.md`); do not link a framework the target does not use to hide it.
 
 Run only the tests the change requires unless the owner asks for a full run. Do not repeat
 the full suite to watch it. Live UI tests use docs/AGENT-LIVE-TESTS.md.
@@ -82,8 +176,8 @@ the full suite to watch it. Live UI tests use docs/AGENT-LIVE-TESTS.md.
 ## 4. Completion checks
 
 1. The narrowest relevant unit/UI tests pass.
-2. The app and the watch target build under the current minimums, and the app contains
-   Watch/StrengthWatch.app.
+2. The app and the watch target build under the current minimums, the app contains
+   Watch/StrengthWatch.app, and both schemes build with zero compiler warnings.
 3. LiveConfig.swift is disabled and git status is clean.
 4. UI changes are checked in portrait and landscape where relevant.
 5. User-visible changes update README/USER-GUIDE or relevant contract docs.
@@ -92,7 +186,7 @@ the full suite to watch it. Live UI tests use docs/AGENT-LIVE-TESTS.md.
 ## 5. CI rules
 
 .github/workflows/ios-ci.yml runs on pushes to main, PRs targeting main, and manual dispatch.
-It selects Xcode 27.2 and calls scripts/ci.sh, which builds both schemes. Change the script, not the workflow. Keep the workflow trigger and documentation in sync.
+It selects Xcode 27.3 and calls scripts/ci.sh, which builds both schemes. Change the script, not the workflow. Keep the workflow trigger and documentation in sync.
 
 The script refuses a filled LiveConfig.swift. A filled config carries a server address and a one-use pairing code.
 

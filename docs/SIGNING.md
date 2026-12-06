@@ -1,0 +1,74 @@
+# Development signing and the weekly renewal
+
+A personal team issues **seven-day** development profiles: the phone app, the embedded watch app
+and the widget extension each get their own. Signing therefore lapses about once a week. Nothing in
+the project is wrong and no signing setting needs changing — a device build that runs with
+`-allowProvisioningUpdates` reissues a lapsed or missing profile from the portal **while Xcode is
+signed in**.
+
+## First response
+
+Run the status script before debugging anything else:
+
+```bash
+scripts/signing-status.sh
+```
+
+It reports each gate and a verdict:
+
+```
+session:  Aqua
+account:  signed in (1 Apple ID)
+identity: Apple Development: … (XXXXXXXXXX)
+keychain: usable
+profiles:
+  valid*   2026-12-02 06:39 (1d 10h left) …StrengthApp.widgets
+  valid    2026-12-07 19:42 (6d 23h left) …StrengthApp
+  (* expires within 48h)
+renewal:  automatic while Xcode stays signed in
+
+verdict:  READY
+```
+
+`NOT READY` lists the exact fix. The gates:
+
+| Gate | Symptom | Fix |
+|---|---|---|
+| Xcode account | `No Accounts: Add a new account in Accounts settings` | **Xcode → Settings → Accounts → + → Apple ID**; sign in, finish 2FA. |
+| Signing certificate | no "Apple Development" identity | **Xcode → Settings → Accounts → Manage Certificates… → + → Apple Development**. |
+| Login keychain / session | `errSecInternalComponent`, `CSSMERR_CSP_NO_USER_INTERACTION` | Unlock the login keychain and run the build from **Terminal.app**; approve the key prompt with **Always Allow**. A background launchd/agent session cannot show that prompt. |
+| Lapsed profile | `No profiles for '…StrengthApp' … were found` | With the account signed in, re-run the installer; it passes `-allowProvisioningUpdates`. |
+
+## What renews profiles, and when
+
+`scripts/install-iphone.sh` and `scripts/install-watch.sh` build with `-allowProvisioningUpdates`
+and print the expiry of every profile they carry. When the nearest embedded profile is within
+`PROFILE_RESIGN_HOURS` (default 48) they rebuild from clean so signing actually runs rather than
+being skipped as up to date. Xcode reuses a profile that is still valid; a renewed date arrives
+once the old one lapses or is pruned. The scripts say so when the date has not moved.
+
+## Failure signatures
+
+- **`No profiles for '…' were found`** — the profile lapsed and was pruned. Re-run with the
+  account signed in.
+- **`No Accounts`** — Xcode has no Apple ID, so it cannot issue anything.
+- **`errSecInternalComponent` / `CSSMERR_CSP_NO_USER_INTERACTION`** — codesign cannot use the
+  signing key: the keychain is locked, or the process runs in a session that cannot prompt.
+- **`Unable to find a destination matching … id:…`** — that id is not an Xcode destination id.
+  The installers resolve the hardware UDID; a hand-written command must use it too.
+
+## Automation
+
+A build launched by an agent, daemon or background launchd session signs only when no keychain
+prompt is needed, which cannot be guaranteed. For an unattended run, execute the installer in the
+logged-in GUI session — for example a one-shot `RunAtLoad` LaunchAgent bootstrapped into
+`gui/$(id -u)` — or from Terminal.app. `launchctl asuser` needs root, and `sudo` in a background
+session cannot prompt for its password.
+
+## Keeping the week from being lost
+
+- Stay signed in to Xcode; the account is what makes renewal possible at all.
+- Run `scripts/signing-status.sh` before a device run when signing is near expiry.
+- A simulator build needs no profile, so it is not a signing test.
+- The widget and watch profiles lapse independently of the app's; the status script lists all
+  three and marks the nearest one.

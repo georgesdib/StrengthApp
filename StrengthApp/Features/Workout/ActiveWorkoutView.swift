@@ -662,6 +662,9 @@ struct ActiveWorkoutView: View {
                     exerciseId: exerciseId
                 )
             }
+            // The rest bar sits above the tab bar; leaving the keyboard up can hide it on the
+            // smaller phones, so dismiss the form that just completed.
+            hideKeyboard()
             loadText = ""
             repsText = ""
             rirText = ""

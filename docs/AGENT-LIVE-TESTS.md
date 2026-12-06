@@ -60,9 +60,9 @@ runs and update LiveConfig.pairingCode.
     xcodebuild test -project StrengthApp.xcodeproj -scheme StrengthApp \
       -configuration Debug \
       -destination 'platform=iOS Simulator,id=<simulator-id>' \
-      -derivedDataPath <derived> \
+      -derivedDataPath .build/DerivedData \
       -only-testing:StrengthAppUITests/StrengthAppUITests/<test-name> \
-      OTHER_SWIFT_FLAGS='-disable-sandbox -Xcc -fmodules-cache-path=<derived>/clang-module-cache'
+      OTHER_SWIFT_FLAGS='-disable-sandbox -Xcc -fmodules-cache-path=.build/DerivedData/clang-module-cache'
 
 Use danger-full-access for the pseudo-terminal. Do not run the whole UI suite unless the
 pairing-code lifecycle is handled.
@@ -74,10 +74,10 @@ testPairReadRelaunchAndForgetAgainstTheLiveServer
 - Needs a completed session whose occurred_on matches expectedSessionDate.
 - Settings is a lazy list: scroll to forget-device and Device id.
 
-testPhase2ReadinessPrescriptionWorkoutAndProgressAgainstTheLiveServer
-- pairs, logs readiness, requests/starts a workout, adds a plan exercise, logs a set, force
-  quits/relaunches, recovers, finishes, opens Exercise Library, checks Progress.
-- A clean database may legitimately show Eligible observations, 0 · unavailable for e1RM.
+testPhase2PrescriptionWorkoutAndProgressAgainstTheLiveServer
+- pairs, requests/starts a workout, adds a plan exercise, logs a set, force quits/relaunches,
+  recovers, finishes, opens Exercise Library, checks Progress.
+- A clean database may legitimately show 0 · unavailable for e1RM.
 - The set path can trigger the notification permission prompt; handle only if it blocks.
 
 ExpectedSessionDate can be seeded by running the workout test first, then using the actual

@@ -1,8 +1,7 @@
 import StrengthIntents
 import SwiftUI
 
-/// Snippet cards. Each takes a value-type digest and no app state, so the same view can be hosted by
-/// Siri today and by a `CardSnippet` after the 27.3 adoption pass (plan §7.6).
+/// Digest-backed views for the existing String-returning Shortcut intents.
 
 struct OverviewSnippetView: View {
     let digest: OverviewDigest

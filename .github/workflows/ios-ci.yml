@@ -24,8 +24,8 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     env:
-      # The image's default Xcode is 27.1; the project uses the Xcode 27 project format.
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      # The Siri integration requires the iOS 27.3 SDK; the project uses the Xcode 27 project format.
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - name: Check out source
         uses: actions/checkout@v7

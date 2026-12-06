@@ -700,7 +700,7 @@ public final class WatchExecutionEngine {
     }
 
     /// Applies a deferred revision once the watch is idle again (contract §10.5).
-    private func applyDeferredPlanIfIdle() {
+    public func applyDeferredPlanIfIdle() {
         guard let deferred = deferredPlan, activeSet == nil else { return }
         deferredPlan = nil
         apply(plan: deferred.plan, revision: deferred.revision)
@@ -1071,10 +1071,10 @@ public final class WatchExecutionEngine {
         }
     }
 
-    /// Persists the set before any request and then attempts one flush pass. An open rest is
-    /// closed first, at the same instant, so every rest has one deliberate terminal event.
+    /// Persists the set without attempting a network write. The watch UI calls this first, then
+    /// starts the rest and flushes in the background, so End set never waits on the phone.
     @discardableResult
-    public func logSet(_ entry: SetEntry, session: IOSSession) async -> CaptureResult {
+    public func recordSet(_ entry: SetEntry) -> CaptureResult {
         guard phase == .active else {
             return CaptureResult(
                 persisted: false,
@@ -1142,6 +1142,16 @@ public final class WatchExecutionEngine {
             lastError = message(for: error)
             return CaptureResult(persisted: false, stop: .storage(message(for: error)))
         }
+        return CaptureResult(persisted: true, stop: .nothingToSend)
+    }
+
+    /// Persists the set and then attempts one flush pass. An open rest is closed first, at the
+    /// same instant, so every rest has one deliberate terminal event. The watch UI uses
+    /// `recordSet` plus a background flush instead, so its buttons never wait on the phone.
+    @discardableResult
+    public func logSet(_ entry: SetEntry, session: IOSSession) async -> CaptureResult {
+        let result = recordSet(entry)
+        guard result.persisted else { return result }
         let stop = await flush(session: session)
         applyDeferredPlanIfIdle()
         return CaptureResult(persisted: true, stop: stop)
@@ -1639,7 +1649,14 @@ public final class WatchExecutionEngine {
     private func transient(_ error: Error) -> WatchFlushStop {
         networkPolicy.failed()
         network = networkPolicy.state
-        lastError = message(for: error)
+        // A set is already safe in the local outbox before any write is attempted. A transport
+        // failure is therefore a sync status, not a red action error; the pending banner names
+        // it. Real server conflicts and storage failures still set lastError.
+        if let api = error as? APIError, api.isTransport {
+            lastError = nil
+        } else {
+            lastError = message(for: error)
+        }
         guard let next = ladder.failed(at: now()) else {
             nextRetryAt = nil
             return .retryWindowSpent

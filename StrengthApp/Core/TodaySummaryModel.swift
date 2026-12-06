@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import StrengthCore
+import StrengthIntelligence
 
 @MainActor
 final class TodaySummaryModel: ObservableObject {
@@ -34,8 +35,8 @@ final class TodaySummaryModel: ObservableObject {
 
     var availability: NarrativeAvailability { generator.availability() }
 
-    /// Loads once per state. The state that matters is the day, the readiness answer, the issued
-    /// plan and the selected model, which the caller folds into the fingerprint.
+    /// Loads once per state. The state that matters is the day, the issued plan and the selected
+    /// model, which the caller folds into the fingerprint.
     func loadIfNeeded(fingerprint: String) async {
         guard generatedFor != fingerprint else { return }
         await load(fingerprint: fingerprint)
@@ -56,9 +57,13 @@ final class TodaySummaryModel: ObservableObject {
         }
         phase = .loading
         do {
-            let summary = try await generator.generate(facts: await facts())
-            try TodaySummaryValidator.validate(summary)
-            phase = .ready(summary)
+            let facts = await facts()
+            let summary = try await generator.generate(facts: facts)
+            if let fitted = TodaySummaryValidator.fitting(summary, cue: facts.cue) {
+                phase = .ready(fitted)
+            } else {
+                phase = .failed("The summary could not be shown.")
+            }
         } catch {
             phase = .failed(
                 (error as? LocalizedError)?.errorDescription

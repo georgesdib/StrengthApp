@@ -1,7 +1,7 @@
 # StrengthApp documentation index
 
 Entry point for the native iPhone client repository. The server remains authoritative for
-training policy, readiness, prescriptions, loads, sets and scoring; client docs describe how the
+training policy, prescriptions, loads, sets and scoring; client docs describe how the
 app presents and records that authority.
 
 ## Start here
@@ -31,11 +31,6 @@ app presents and records that authority.
 - [Offline execution client implementation](OFFLINE-EXECUTION.md) — what C1/C2 changed in the app,
   the plan-only watch cache, the ledger, merge rules and the follow-up findings.
 
-## Readiness
-
-- [Readiness registry on the iPhone](READINESS-REGISTRY.md) — schema-driven form, server field
-  errors, cached-schema/fixed-field offline fallback and the registry-added-metric limitation.
-
 ## Client plan and contracts
 
 - [iOS client plan](https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md) — phased iPhone implementation plan, architecture
@@ -53,8 +48,25 @@ app presents and records that authority.
   — the delivered cross-repository plan for the read-only intelligence capability layer, the standalone
   MCP server and the native Apple adapters. Delivered 2026-11-15: read-only Siri/Shortcuts intents,
   workout automation (Shortcuts and HomeKit scenes), the Action button, watch Siri and the Shortcuts
-  start/finish pair. INT-9 (the Siri AI Developer Preview adoption pass) is deferred until iOS 27.3 and
-  PCC (INT-4c) was withdrawn on 2026-11-24; the app has no Private Cloud path.
+  start/finish pair. INT-9 (the Siri AI Developer Preview adoption pass) has an implementation plan
+  drafted 2026-11-29 in `SIRI-AI-27.3-PLAN.md`; Xcode 27.3/iOS 27.3 simulator CI passed on
+  2026-12-04 and the owner accepted portfolio ADR-INT-024. Siri is implemented and device-accepted
+  (owner-confirmed 2026-12-05), the watchOS 27.3 uplift is applied and installed, and INT-9 is closed
+  on `development`.
+  PCC (INT-4c) was withdrawn on 2026-11-24; the app has no Private Cloud
+  path.
+- [Siri AI 27.3 implementation plan](SIRI-AI-27.3-PLAN.md) — accepted client build, write-intent,
+  skills, Spotlight, evaluation and device-acceptance plan for INT-9 (closed 2026-12-05).
+  The canonical scope and gates are in the portfolio Training Intelligence plan; this file owns the
+  client implementation detail.
+- [Siri evaluations](SIRI-EVALUATIONS.md) — the INT-9 case matrix: read-only, write, 9b-2 and 9c
+  cases with their fixtures and pass criteria. The UI-test target compiles in simulator CI; the
+  read-only suite now runs on the physical iPhone (canonical gate 6/6 on 2026-12-05) and the manual
+  and Siri-spoken matrices are owner-confirmed. See
+  [17-int-9-siri-ai.md](acceptance/device/17-int-9-siri-ai.md).
+- [Model estimates](MODEL-ESTIMATES.md) — Phase 0 (INT-14) client plan for the labelled,
+  never-applied model-estimate channel: shape, display rules, surfaces, tests and privacy. The
+  server/web half and the decision are in the portfolio plan and ADR-INT-025.
 - [Training Intelligence contract](https://github.com/georgesdib/strength-app/blob/main/docs/contracts/TRAINING-INTELLIGENCE-CONTRACT.md)
   — response envelope, MCP tool/resource catalogue and the native iOS adapter rules (five-tool cap,
   no Swift calculation).

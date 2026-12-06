@@ -50,9 +50,11 @@ final class WatchSceneAutomation: ObservableObject {
         category: "watch.automation"
     )
 
-    init(defaults: UserDefaults = .standard, runner: SceneRunning = HomeKitSceneRunner.shared) {
+    init(defaults: UserDefaults = .standard, runner: SceneRunning? = nil) {
         self.defaults = defaults
-        self.runner = runner
+        // A default argument is evaluated outside the actor, so the main-actor-isolated runner
+        // cannot be named there; resolve it here, where `self` is already on the main actor.
+        self.runner = runner ?? HomeKitSceneRunner.shared
         refresh()
     }
 

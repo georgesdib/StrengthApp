@@ -4,7 +4,7 @@ Rules for client/server contract work. Read the iOS `AGENTS.md`, `AGENT-WORKFLOW
 
 ## 1. Authority
 
-The server owns training policy, readiness, prescriptions, loads, sets, progression, e1RM,
+The server owns training policy, prescriptions, loads, sets, progression, e1RM,
 volume and scoring. The client may display, capture and replay performed-work data, but it
 must not compute or invent plan content or training decisions.
 
@@ -48,7 +48,7 @@ For API, schema, authentication or client/server behaviour changes:
 - Preserve original occurrence timestamps across offline replay.
 - Resolve ambiguous failures explicitly; never silently attach data to another workout.
 - Never create duplicate canonical sets from telemetry events.
-- No client-side readiness/prescription/load calculation.
+- No client-side prescription/load calculation.
 - No public exposure of the local server; iOS uses the authenticated /api/ios/v1/ facade.
 
 ## 5. Offline and execution data
@@ -69,6 +69,22 @@ For API, schema, authentication or client/server behaviour changes:
 - Error codes are part of the contract; preserve useful server messages.
 - Add fixtures/tests for new payload shapes.
 - Intelligence payloads (if INT-3 lands) decode into `StrengthCore/Intelligence`; unknown fields must not break decoding, and no Swift code may derive a metric, percentage, gate or evidence id from a fact block. Model-specific code stays in `StrengthApp/Intelligence`, never in `StrengthCore`.
+
+## 6.1 Injury-modified plans and no-session responses (2026-12-05)
+
+- `PrescriptionPlan.injuryModified` decodes the additive `injury_modified` object; the server
+  writes it only when an active injury link caused the omission. `PrescriptionPlan.modifiedSession`
+  decodes the neutral `modified_session` object with the same shape for every other empty-pool
+  cause (constraint, preference, suitability, pattern or no candidates). A plan with
+  `applied = true` is still startable but is shown with what was omitted and the per-slot reason;
+  only `cause = injury` may use the injury-modified label, and the client never presents either
+  note as full pattern coverage.
+- A synchronous `409 no_session_available`, or an asynchronous plan-state `error.code =
+  no_session_available` from the worker, maps to `PrescriptionState.noSessionAvailable`: the app
+  lists the per-session reasons and the server's suggestions and offers the session-settings
+  sheet. The worker persists those reasons and suggestions in the failed request row, so a later
+  poll still has them. It is a current-state answer, not a retryable transport failure.
+- The server remains authoritative for which session is selected and which slots are omitted.
 
 ## 7. Documentation
 

@@ -3,6 +3,16 @@ import Foundation
 import Network
 import StrengthCore
 
+/// The real result of a start request. The Action button reports this instead of assuming the
+/// workout began.
+enum WatchStartOutcome: Equatable, Sendable {
+    case started
+    case alreadyRunning
+    /// A start call is still running. It is neither a failure nor proof that the workout began.
+    case startInProgress
+    case failed(String)
+}
+
 /// Wires the tested execution engine to the watch UI, HealthKit liveness and the credential
 /// store. All rule-bearing logic stays in StrengthCore; this class only sequences calls, maps
 /// failures to UI state and schedules retries.
@@ -48,6 +58,11 @@ final class WatchExecutionController: ObservableObject {
     @Published private(set) var sceneNotice: String?
     @Published private(set) var isOffline = false
     @Published private(set) var isWorking = false
+    /// True only while End set is writing the local record. Network sync never disables the set
+    /// controls; it runs in the background and reports through the pending banner.
+    @Published private(set) var isSavingSet = false
+    @Published private(set) var isSyncing = false
+    private var syncInFlight = 0
     @Published private(set) var authorization: LivenessAuthorization = .notDetermined
     @Published private(set) var canUndo = false
     @Published private(set) var activeSet: ActiveSet?
@@ -78,6 +93,10 @@ final class WatchExecutionController: ObservableObject {
     private var draftTask: Task<Void, Never>?
     private var draftLoad: Double?
     private var draftReps: Int?
+    /// True between the first start call and its completion. `start` suspends at authorisation,
+    /// the server clock and HealthKit; without this a second press could start a parallel attempt
+    /// or end the liveness anchor the first attempt just claimed.
+    private var startInFlight = false
 
     init(
         store: WatchCredentialStore = WatchCredentialStore(),
@@ -149,7 +168,16 @@ final class WatchExecutionController: ObservableObject {
         sync()
         startPathMonitor()
         Task {
-            authorization = WatchSmokeMode.isEnabled ? .authorized : await anchor.authorizationStatus()
+            if WatchSmokeMode.isEnabled {
+                authorization = .authorized
+            } else {
+                // Ask on every launch, exactly as the workout-start path does. Read permission
+                // cannot be queried per type, and a replaced watch bundle can leave the workout
+                // *write* status reading authorized while the read types are undetermined. The
+                // old gate on authorizationStatus therefore skipped the request at app open and
+                // the first prompt appeared only when a workout was started.
+                authorization = await anchor.requestAuthorization()
+            }
             // A finished session must not start a new builder: that builder belongs to this
             // launch, not to the workout being recovered (contract §12.3).
             if engine.phase == .active {
@@ -248,10 +276,23 @@ final class WatchExecutionController: ObservableObject {
         engine.cachedPlan = cache
     }
 
-    func start(issuedPlanID: String) async {
+    /// Starts the issued plan and reports what actually happened, so the Action button never
+    /// announces a start the watch refused.
+    @discardableResult
+    func start(issuedPlanID: String) async -> WatchStartOutcome {
+        // A session that is already running is not a failure. The intent pre-checks phase, but a
+        // press can race another start, so report it rather than claiming a second workout began.
+        if engine.phase == .active || engine.phase == .finishing {
+            return .alreadyRunning
+        }
+        // Set the guard before the first suspension point below. The UI also disables the button
+        // while isWorking, but Siri and a second press can race the same async call.
+        guard !startInFlight else { return .startInProgress }
+        startInFlight = true
+        defer { startInFlight = false }
         guard let session = currentSession() else {
             credentialsMissing()
-            return
+            return .failed("Open Strength on your iPhone and pair this watch first.")
         }
         isWorking = true
         defer { isWorking = false }
@@ -268,8 +309,7 @@ final class WatchExecutionController: ObservableObject {
             let status = await anchor.requestAuthorization()
             authorization = status
             guard status == .authorized else {
-                lastError = "Enable Health access on the watch to log here, or log this workout on the iPhone."
-                return
+                return failStart("Enable Health access on the watch to log here, or log this workout on the iPhone.")
             }
             // Start HealthKit in the session's clock domain: one bootstrap call before the start
             // gate. With a cached plan and no server, the local clock is the only clock there is;
@@ -282,33 +322,48 @@ final class WatchExecutionController: ObservableObject {
                 if (error as? APIError)?.isTransport == true, engine.cachedPlan != nil {
                     collectionStart = Date()
                 } else {
-                    lastError = "Could not confirm the server clock, so the session was not started."
-                    return
+                    return failStart("Could not confirm the server clock, so the session was not started.")
                 }
             }
             do {
                 try await anchor.begin(at: collectionStart)
                 liveness.started()
             } catch {
-                liveness.failed((error as? LocalizedError)?.errorDescription)
-                lastError = (error as? LocalizedError)?.errorDescription
+                let reason = (error as? LocalizedError)?.errorDescription
                     ?? LivenessError.unavailable.errorDescription
-                return
+                    ?? "The watch could not keep this workout running."
+                liveness.failed((error as? LocalizedError)?.errorDescription)
+                return failStart(reason)
             }
         }
         let started = await engine.start(issuedPlanID: issuedPlanID, session: session)
-        if !started {
-            await endLiveness()
-        } else if let sessionID = engine.sessionRecord?.sessionUUID {
-            if let outcome = await WatchSceneAutomation.shared.run(
-                event: "started", sessionID: sessionID
-            ), !outcome.succeeded {
-                sceneNotice = outcome.detail
+        if started {
+            if let sessionID = engine.sessionRecord?.sessionUUID {
+                if let outcome = await WatchSceneAutomation.shared.run(
+                    event: "started", sessionID: sessionID
+                ), !outcome.succeeded {
+                    sceneNotice = outcome.detail
+                }
+                // The Action button's next press should bring the session forward for sRPE.
+                _ = try? await ActionButtonOpenFinishIntent().donate()
             }
-            // The Action button's next press should bring the session forward for sRPE.
-            _ = try? await ActionButtonOpenFinishIntent().donate()
+            sync()
+            return .started
         }
+        await endLiveness()
         sync()
+        // The engine normally resets to .ready on a refusal, but a start that won a race with
+        // this one leaves the session running; that is not a failure to report.
+        if engine.phase == .active || engine.phase == .finishing {
+            return .alreadyRunning
+        }
+        return .failed(lastError ?? "The workout could not be started on the watch.")
+    }
+
+    /// Records the reason where the screen already shows it and hands the same text to the caller.
+    private func failStart(_ message: String) -> WatchStartOutcome {
+        lastError = message
+        return .failed(message)
     }
 
     // MARK: - Sets and rest
@@ -321,7 +376,7 @@ final class WatchExecutionController: ObservableObject {
         repVelocities: [RepVelocity]? = nil,
         completedAt: Date? = nil
     ) async {
-        guard let session = currentSession(), let row = selectedRow else { return }
+        guard let row = selectedRow, currentSession() != nil else { return }
         let itemIndex = row.planItemIndex
         let entry = WatchExecutionEngine.SetEntry(
             exerciseId: row.exerciseId,
@@ -335,12 +390,19 @@ final class WatchExecutionController: ObservableObject {
             repVelocities: repVelocities,
             completedAt: completedAt
         )
-        isWorking = true
-        defer { isWorking = false }
-        let result = await engine.logSet(entry, session: session)
+        // Local first: the set and its rest exist before any network attempt. The phone relay
+        // runs after this returns, so End set is never held open by a slow or unreachable phone.
+        isSavingSet = true
+        let result = engine.recordSet(entry)
+        isSavingSet = false
+        guard result.persisted else {
+            await handle(result.stop)
+            sync()
+            return
+        }
         // Rest belongs to a working set that actually happened: a local storage failure must not
         // start one, while a network failure still does. RIR 6 is a warm-up and rests nothing.
-        if rir != 6, result.persisted, engine.phase == .active,
+        if rir != 6, engine.phase == .active,
            let seconds = selectedItemForRow?.restS, seconds > 0 {
             try? engine.startRest(
                 seconds: seconds,
@@ -348,14 +410,41 @@ final class WatchExecutionController: ObservableObject {
                 startedAt: completedAt
             )
         }
-        await handle(result.stop)
         sync()
-        // Contract §10.2: refresh after each set, so a plan edit whose nudge was dropped while
-        // the watch was unreachable is picked up at this idle point rather than at the next
-        // foreground. Only when the flush finished cleanly; offline work stays local.
-        if result.persisted, result.stop == .allSent {
+        startBackgroundFlush()
+    }
+
+    /// Flushes one queued set in the background. Contract §10.2: refresh after a clean flush, so
+    /// a plan edit whose nudge was dropped while the watch was unreachable is picked up at this
+    /// idle point rather than at the next foreground. Offline work stays local and retries.
+    private func startBackgroundFlush() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.flushAfterSet()
+        }
+    }
+
+    private func flushAfterSet() async {
+        guard let session = currentSession() else { return }
+        beginSync()
+        defer { endSync() }
+        let stop = await engine.flush(session: session)
+        engine.applyDeferredPlanIfIdle()
+        await handle(stop)
+        sync()
+        if stop == .allSent || stop == .nothingToSend {
             await reconcileNow()
         }
+    }
+
+    private func beginSync() {
+        syncInFlight += 1
+        isSyncing = true
+    }
+
+    private func endSync() {
+        syncInFlight = max(0, syncInFlight - 1)
+        isSyncing = syncInFlight > 0
     }
 
     func undoLastSet() {
@@ -767,6 +856,14 @@ final class WatchExecutionController: ObservableObject {
         sync()
     }
 
+    /// The phone just became reachable: flush queued sets immediately instead of waiting for the
+    /// retry ladder. reconcileNow flushes first and only fetches the authoritative snapshot after
+    /// a clean pass.
+    func phoneBecameReachable() async {
+        guard engine.phase == .active || engine.phase == .finishing else { return }
+        await reconcileNow()
+    }
+
     private func handle(_ stop: WatchFlushStop) async {
         switch stop {
         case .credentialsMissing:
@@ -898,7 +995,10 @@ final class WatchExecutionController: ObservableObject {
             sessionId: engine.sessionRecord?.sessionUUID,
             pendingCount: engine.pendingCount,
             phase: String(describing: engine.phase),
-            finishAcknowledged: engine.sessionRecord?.finish?.serverAcked ?? false
+            finishAcknowledged: engine.sessionRecord?.finish?.serverAcked ?? false,
+            // Read from this bundle: on the watch, BuildStamp describes the watch app, so the
+            // phone can tell whether an install actually reached the wrist.
+            build: BuildStamp.current
         )
         onStatusChanged?(status)
     }
@@ -920,7 +1020,9 @@ final class WatchExecutionController: ObservableObject {
                 sessionId: sessionId,
                 endsAt: endsAt,
                 exerciseLabel: label,
-                workoutId: sessionId.isEmpty ? nil : sessionId
+                // The server workout id, not the watch's session UUID: the phone ends the
+                // workout-scoped card by matching this id.
+                workoutId: engine.workout?.workoutId
             )
         )
     }

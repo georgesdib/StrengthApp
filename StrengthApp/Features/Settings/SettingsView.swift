@@ -1,8 +1,13 @@
+import ActivityKit
 import SwiftUI
+import UIKit
 import StrengthCore
+import StrengthIntelligence
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
     @State private var confirmingForget = false
     @State private var isSavingServerSettings = false
     @State private var serverSaveMessage: String?
@@ -11,6 +16,7 @@ struct SettingsView: View {
     @State private var isTestingDeepSeek = false
     @AppStorage(WorkoutAutomation.startShortcutKey) private var startShortcutName = ""
     @AppStorage(WorkoutAutomation.endShortcutKey) private var endShortcutName = ""
+    @AppStorage(ModelEstimate.toggleKey) private var showModelEstimates = true
     @State private var scenes: [SceneSelection] = []
     @State private var startSceneID = WorkoutAutomation.shared.startScene?.sceneID ?? ""
     @State private var endSceneID = WorkoutAutomation.shared.endScene?.sceneID ?? ""
@@ -81,8 +87,9 @@ struct SettingsView: View {
     private var reminderMessageSource: String {
         let availability = FoundationNudgeGenerator().availability()
         return availability.isAvailable
-            ? "The message is written on this iPhone from your own facts."
-            : "The message uses the built-in wording. " + availability.reasonText
+            ? "The message is written on this iPhone from your own facts and the server's coaching cue."
+            : "The message uses your server's coaching cue when one is available; otherwise the "
+                + "built-in wording. " + availability.reasonText
     }
 
     private func availabilityText(_ availability: NarrativeAvailability) -> String {
@@ -181,7 +188,7 @@ struct SettingsView: View {
 
                 Section("HealthKit") {
                     Toggle(
-                        "Readiness from HealthKit",
+                        "Bodyweight from HealthKit",
                         isOn: Binding(
                             get: { model.healthKitEnabled },
                             set: { value in
@@ -197,7 +204,7 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
-                    Text("Reads only HRV, resting heart rate and bodyweight. No sleep, workouts or write access.")
+                    Text("Reads bodyweight only, and saves one workout to Health when you finish a session. No sleep, HRV, resting heart rate or clinical records.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -342,15 +349,23 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("Model estimates") {
+                    Toggle("Show model estimates", isOn: $showModelEstimates)
+                        .accessibilityIdentifier("model-estimates-toggle")
+                    Text("The model may state its own number beside the plan's value. It is "
+                         + "labelled, never applied, and turning this off hides the block.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("Today summary") {
                     Toggle("Summary at the top of Today", isOn: $model.todaySummaryEnabled)
                         .accessibilityIdentifier("today-summary-toggle")
                     if model.todaySummaryEnabled {
                         Text(model.chatModelChoice == .deepSeek
                              ? "Uses DeepSeek, the model selected for Chat. When the card loads, "
-                                + "your readiness and four-week facts are sent to DeepSeek; plan "
-                                + "details are included only while \"Include plan and prescription "
-                                + "data\" is on."
+                                + "your four-week facts are sent to DeepSeek; plan details are "
+                                + "included only while \"Include plan and prescription data\" is on."
                              : "Uses Apple Intelligence on this iPhone. The facts stay on the device.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -386,8 +401,8 @@ struct SettingsView: View {
                                 .accessibilityIdentifier("reminder-last-outcome")
                         }
                     }
-                    Text("One reminder a day. It is skipped when you have already trained, and "
-                         + "nothing leaves this iPhone.")
+                    Text("One reminder a day. It is skipped when you have already trained. The "
+                         + "coaching cue comes from your own server; nothing is sent to a third party.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -485,6 +500,22 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     LabeledContent("App version", value: model.appVersion)
+                    LabeledContent(
+                        "Live Activities",
+                        value: liveActivitiesEnabled ? "On" : "Off"
+                    )
+                    if !liveActivitiesEnabled {
+                        Text("The Lock Screen and Dynamic Island card cannot start while Live "
+                             + "Activities are off for Strength in iOS Settings.")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                        Button("Open iOS Settings") {
+                            guard let url = URL(
+                                string: UIApplication.openSettingsURLString
+                            ) else { return }
+                            UIApplication.shared.open(url)
+                        }
+                    }
                 }
 
                 Section {
@@ -505,6 +536,13 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .onAppear {
+                liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+            }
             .onChange(of: model.homeServerText) { _, _ in serverSaveMessage = nil }
             .onChange(of: model.awayServerText) { _, _ in serverSaveMessage = nil }
             .onChange(of: model.preferHome) { _, _ in serverSaveMessage = nil }

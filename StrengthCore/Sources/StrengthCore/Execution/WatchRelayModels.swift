@@ -56,17 +56,23 @@ public struct WatchRelayResponse: Codable, Sendable {
     /// The JSON-encoded response body from the server.
     public let payload: Data?
     public let errorMessage: String?
+    /// True when the phone could not reach the server or the attempt timed out, so the watch
+    /// should keep the operation queued and retry instead of treating it as a server conflict.
+    /// Optional so a response from an older phone build still decodes.
+    public let retryable: Bool?
 
     public init(
         requestId: String,
         ok: Bool,
         payload: Data? = nil,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        retryable: Bool? = nil
     ) {
         self.requestId = requestId
         self.ok = ok
         self.payload = payload
         self.errorMessage = errorMessage
+        self.retryable = retryable
     }
 }
 
@@ -79,6 +85,10 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
     public let pendingCount: Int
     public let phase: String
     public let finishAcknowledged: Bool
+    /// The watch app's build stamp. The Watch app's install handoff is silent, so without this
+    /// the phone has no way to name the build actually installed on the wrist. Optional: a watch
+    /// built before the stamp existed simply omits it.
+    public let build: String?
     public let updatedAt: String
 
     public init(
@@ -87,6 +97,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         pendingCount: Int,
         phase: String,
         finishAcknowledged: Bool,
+        build: String? = nil,
         updatedAt: String = ExecutionEvent.nowISO()
     ) {
         self.workoutId = workoutId
@@ -94,6 +105,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         self.pendingCount = pendingCount
         self.phase = phase
         self.finishAcknowledged = finishAcknowledged
+        self.build = build
         self.updatedAt = updatedAt
     }
 
@@ -106,6 +118,15 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         guard let value = userInfo["watch_status"] as? String,
               let data = value.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(WatchWorkoutStatus.self, from: data)
+    }
+
+    /// True once the watch's session is over on the server, so the phone may close its workout
+    /// card. A watch that is still finishing or flushing sets keeps the card alive.
+    public var sessionEnded: Bool {
+        guard workoutId != nil else { return false }
+        if finishAcknowledged { return true }
+        let value = phase.lowercased()
+        return value == "finished" || value == "abandoned" || value.hasPrefix("ended")
     }
 
     /// True while this watch could still have unsent work for the given workout.

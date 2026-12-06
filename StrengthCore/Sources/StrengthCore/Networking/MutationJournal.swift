@@ -1,6 +1,9 @@
 import Foundation
 
 /// One mutation that was sent but whose outcome was not acknowledged.
+///
+/// The operation identity, target, server origin, and encoded body remain stable
+/// across replay. Conflicted entries are not replayable and need explicit resolution.
 public struct PendingMutation: Codable, Equatable, Identifiable {
     public enum State: String, Codable {
         case pending
@@ -48,8 +51,7 @@ public struct PendingMutation: Codable, Equatable, Identifiable {
 }
 
 public enum MutationKind: String, Codable, CaseIterable {
-    case readiness
-    case healthkitReadiness
+    case healthkitBodyweight
     case healthkitActivity
     case prescription
     case startWorkout
@@ -62,11 +64,12 @@ public enum MutationKind: String, Codable, CaseIterable {
     case completeWorkout
     case reconciliation
     case abandonWorkout
+    case illness
+    case explain
 
     public var label: String {
         switch self {
-        case .readiness: return "Readiness"
-        case .healthkitReadiness: return "HealthKit readiness"
+        case .healthkitBodyweight: return "HealthKit bodyweight"
         case .healthkitActivity: return "HealthKit activity"
         case .prescription: return "Prescription"
         case .startWorkout: return "Start workout"
@@ -79,6 +82,8 @@ public enum MutationKind: String, Codable, CaseIterable {
         case .completeWorkout: return "Complete workout"
         case .reconciliation: return "Reconciliation"
         case .abandonWorkout: return "Abandon workout"
+        case .illness: return "Illness"
+        case .explain: return "Explanation"
         }
     }
 }
@@ -86,6 +91,9 @@ public enum MutationKind: String, Codable, CaseIterable {
 public enum MutationJournalError: LocalizedError, Equatable {
     case full
     case operationConflict
+    /// The journal exists but the phone is locked, so its protection key is unavailable. The
+    /// caller can retry after the next unlock; no journal entry is discarded.
+    case deviceLocked
     case io(String)
 
     public var errorDescription: String? {
@@ -94,6 +102,8 @@ public enum MutationJournalError: LocalizedError, Equatable {
             return "Too many unconfirmed operations are already waiting. Resolve them before trying again."
         case .operationConflict:
             return "That operation ID was already used with a different request."
+        case .deviceLocked:
+            return "This phone is locked, so the pending operation could not be recorded yet. Unlock it and try again."
         case .io(let message):
             return "Could not save the pending operation: \(message)"
         }
@@ -216,12 +226,37 @@ public final class MutationJournal {
             return []
         }
         do {
-            let data = try Data(contentsOf: fileURL)
+            let data = try readData()
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
-            return try decoder.decode([PendingMutation].self, from: data)
+            // Decode entry by entry so an operation queued by a removed feature (for example the
+            // old readiness writes) is dropped instead of making the whole journal unreadable and
+            // blocking every later mutation. No migration is written.
+            let entries = try decoder.decode([LossyEntry].self, from: data)
+                .compactMap(\.value)
+            // Heal a journal written with the old complete protection class before a background
+            // replay needs it.
+            DurableFileProtection.adopt(at: fileURL)
+            return entries
+        } catch let error as MutationJournalError {
+            throw error
         } catch {
             throw MutationJournalError.io(error.localizedDescription)
+        }
+    }
+
+    private func readData() throws -> Data {
+        do {
+            return try Data(contentsOf: fileURL)
+        } catch {
+            guard DurableFileProtection.isAccessDenied(error) else { throw error }
+            DurableFileProtection.adopt(at: fileURL)
+            do {
+                return try Data(contentsOf: fileURL)
+            } catch {
+                guard DurableFileProtection.isAccessDenied(error) else { throw error }
+                throw MutationJournalError.deviceLocked
+            }
         }
     }
 
@@ -234,13 +269,26 @@ public final class MutationJournal {
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(entries)
-            try data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            try data.write(to: fileURL, options: DurableFileProtection.writingOptions)
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             var url = fileURL
             try? url.setResourceValues(values)
+        } catch let error as MutationJournalError {
+            throw error
         } catch {
+            if DurableFileProtection.isAccessDenied(error) {
+                throw MutationJournalError.deviceLocked
+            }
             throw MutationJournalError.io(error.localizedDescription)
+        }
+    }
+
+    private struct LossyEntry: Decodable {
+        let value: PendingMutation?
+
+        init(from decoder: Decoder) throws {
+            value = try? PendingMutation(from: decoder)
         }
     }
 

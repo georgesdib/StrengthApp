@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import StrengthCore
+import StrengthIntelligence
 
 @MainActor
 final class TrainingChatModel: ObservableObject {
@@ -50,7 +51,8 @@ final class TrainingChatModel: ObservableObject {
                     suggestions: reply.suggestions,
                     unverifiedNumbers: reply.unverifiedNumbers,
                     rawOutputs: reply.rawOutputs,
-                    planCard: reply.planCard
+                    planCard: reply.planCard,
+                    estimates: reply.estimates
                 )
             )
         } catch {

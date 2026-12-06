@@ -1,6 +1,6 @@
 # HEALTHKIT — CURRENT STATE
 
-**Status:** describes the development behaviour on 2026-11-23; physical acceptance of the
+**Status:** describes the development behaviour on 2026-12-06; physical acceptance of the
 active-energy read scope and saved-workout calories was closed by owner decision (see
 `DEVICE-ACCEPTANCE.md` record 14). The cardio stage is
 **implemented and deployed**, not proposed. This is a client-owned document: it describes what the
@@ -13,7 +13,7 @@ Read this before changing any HealthKit code.
 
 | Surface | Reads | Writes |
 |---|---|---|
-| iPhone — readiness | HRV (SDNN), resting heart rate, body mass | Nothing |
+| iPhone — bodyweight | Body mass | Nothing |
 | iPhone — recorded activity | Workouts, heart rate, active energy, VO₂max, workout effort score, Apple's average METs, step count, standing time | One strength-training workout when a session finishes |
 | Watch — workout execution | Heart rate and active energy, during a running workout session | One strength-training workout, one workout effort score |
 
@@ -26,16 +26,26 @@ the watch keeps its per-device finaliser. Both may save, and neither deletes, me
 HealthKit record. The phone write requires workout write permission granted through the HealthKit
 opt-in; a denial is logged, not deferred.
 
-## 2. iPhone — readiness reads
+Write authorisation is also the one grant that a bundle replacement clears while the bodyweight
+opt-in (app defaults) survives, which used to leave the phone saving nothing and saying nothing.
+The phone therefore re-requests when `authorizationStatus(for: .workoutType())` is
+`notDetermined` — at launch, on foreground and on the finish path — and the watch asks when the
+app opens rather than at session start. HealthKit prompts only for types still undetermined, so a
+granted or denied scope is never re-asked; a denial stays a Settings matter. Both targets carry
+`NSHealthUpdateUsageDescription` because both request workout write; without it HealthKit fails the
+request instead of showing the sheet.
 
-- Read-only adapter (`HealthKitReadinessService`): no writes, no observer queries, no background
-  delivery.
-- Query window: 30 days back to five minutes ahead of now; at most one sample per field per day,
-  Apple Watch winning only when positively classified.
-- Fields report `eligible`, `stale` or `missing`; an empty result is never treated as denied access
-  and never as zero.
-- Uploaded to `POST api/ios/v1/healthkit/readiness` with sample identity and source provenance; the
-  backend stores them append-only and rejects a reused identity with changed immutable fields.
+## 2. iPhone — bodyweight read
+
+- Read-only adapter (`HealthKitBodyweightService`): no writes, no observer queries, no background
+  delivery. Its one authorisation request also asks for the workout write the phone's finaliser
+  needs, so the bodyweight opt-in is the phone's single HealthKit consent.
+- Query window: 30 days back to five minutes ahead of now; one newest bodyweight sample is chosen.
+- The selected sample reports `eligible`, `stale` or `missing`; an empty result is never treated as
+  denied access and never as zero.
+- Uploaded as one `bodyweight_kg` sample to `POST api/ios/v1/healthkit/readiness` with sample
+  identity and source provenance. The client never sends HRV or resting heart rate. The backend
+  stores samples append-only and rejects a reused identity with changed immutable fields.
 
 ## 3. iPhone — recorded activity (incremental, post-cutoff only)
 
@@ -96,7 +106,11 @@ last workout.
 
 - Read authorisation cannot be queried per type: a denied read is indistinguishable from an empty
   result. Missing data is therefore modelled as unknown, never as zero.
-- Write authorisation *is* queryable and is used.
+- Write authorisation *is* queryable and is used, but it is not a proxy for the read scopes. The
+  watch therefore asks on every launch, not only when the workout-write status is undetermined. A
+  replaced watch bundle can leave the write status reading authorized while the read types need a
+  fresh grant; gating the launch request on write status hid that prompt until the first workout
+  start. HealthKit only prompts for types that are still undetermined.
 - The app cannot enumerate what was granted; coverage is established by what arrives.
 - Values cross the trusted home LAN to the local server; nothing is sent anywhere else.
 
@@ -107,9 +121,12 @@ last workout.
 - `StrengthWatch.entitlements`: `com.apple.developer.healthkit` only.
 - Both extra capabilities are owner-confirmed as intentional; no code uses background delivery or
   clinical records yet. Verify both still validate at submission when something depends on them.
-- `NSHealthShareUsageDescription` covers the full read scope (HRV, resting heart rate, bodyweight,
-  workouts, heart rate, active energy, VO₂max, steps and standing time). The watch string covers heart rate and active energy during a
+- `NSHealthShareUsageDescription` covers the full read scope (bodyweight, workouts, heart rate,
+  active energy, VO₂max, steps and standing time). The watch string covers heart rate and active energy during a
   workout, and one saved workout.
+- `NSHealthUpdateUsageDescription` is required on **both** targets: the phone saves one workout at
+  finish and the watch saves its own. The phone's key was missing until 2026-11-27, which made its
+  authorisation request fail before the sheet, so the write grant could never be established.
 
 ## 6. What is not implemented
 
@@ -119,12 +136,13 @@ last workout.
   remain a web concern that is not built. The phone shows aggregated time-in-zone with covered and
   unobserved minutes; zone time is elapsed-time integration over workout-interval samples, so a
   sparse recording reports less coverage rather than being spread across the workout.
-- No sleep, clinical records or background delivery.
+- No HRV or resting-heart-rate reads, no sleep import, no clinical records and no background
+  delivery.
 
 ## 7. Behaviour authority and tests
 
-- `StrengthAppTests/HealthKitReadinessTests.swift` — readiness selection and the empty-never-denied
-  rule.
+- The Phase 2 suite — bodyweight selection, the bodyweight-only upload shape and the
+  empty-never-denied rule.
 - `StrengthAppTests/WatchHealthKitFinalizerTests.swift` — the watch's exactly-once workout save.
 - `StrengthAppTests/FakePhoneHealthKitWorkoutWriter.swift` and the Phase 2 suite — the phone saves
   one workout at finish, and no save happens without write authorisation.

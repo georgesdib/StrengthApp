@@ -1,6 +1,9 @@
 # Readiness registry — device acceptance
 
-**Status:** **waived by the owner on 2026-11-25.** The physical-device run was not performed: the
+**Status:** **historical.** The readiness feature was removed from the iPhone client, so this
+record describes a build that is no longer shipped. It is retained as acceptance history.
+
+The physical-device run was waived by the owner on 2026-11-25. The run was not performed: the
 owner declined the installation of this build when asked and then waived the physical acceptance
 requirement. Simulator live acceptance passed on the same build against a disposable
 seeded-registry server; that is the recorded evidence, not physical-device proof.

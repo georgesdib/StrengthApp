@@ -46,8 +46,16 @@ struct ActionButtonStartWorkoutIntent: StartWorkoutIntent {
         guard case .ready(let plan) = today.state else {
             return IntentAnswer.text("No workout is ready. Request one on your iPhone, then try again.")
         }
-        await execution.start(issuedPlanID: plan.issuedPlanID)
-        return IntentAnswer.text("Starting your workout.")
+        switch await execution.start(issuedPlanID: plan.issuedPlanID) {
+        case .started:
+            return IntentAnswer.text("Starting your workout.")
+        case .alreadyRunning:
+            return IntentAnswer.text("A workout is already running.")
+        case .startInProgress:
+            return IntentAnswer.text("The workout is still starting.")
+        case .failed(let reason):
+            return IntentAnswer.text("The workout did not start. " + reason)
+        }
     }
 }
 

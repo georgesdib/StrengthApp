@@ -61,78 +61,6 @@ public struct WatchPlanSummary: Equatable, Sendable {
     }
 }
 
-/// What today's readiness says, reduced to what a glance needs. The server owns every number
-/// here; this type only formats them for the wrist.
-public struct WatchReadinessSummary: Equatable, Sendable {
-    public let statusWord: String
-    /// The server's score, as a percentage. nil when the day has no score yet.
-    public let scoreText: String?
-    /// At most two drivers, heaviest first, e.g. "Sleep 7.4 h".
-    public let drivers: [String]
-
-    public init(statusWord: String, scoreText: String?, drivers: [String]) {
-        self.statusWord = statusWord
-        self.scoreText = scoreText
-        self.drivers = drivers
-    }
-
-    public static func make(_ score: ReadinessScore?) -> WatchReadinessSummary? {
-        guard let score else { return nil }
-        let drivers = (score.components ?? [])
-            .sorted { $0.weight > $1.weight }
-            .prefix(2)
-            .map { component in
-                let value = Self.valueText(component)
-                let name = Self.fieldLabel(component.field)
-                return value.isEmpty ? name : "\(name) \(value)"
-            }
-        return WatchReadinessSummary(
-            statusWord: Self.statusWord(score.status),
-            scoreText: score.score.map { "\(Int(($0 * 100).rounded()))%" },
-            drivers: Array(drivers)
-        )
-    }
-
-    /// The server's word, not a client-made judgement.
-    static func statusWord(_ status: String) -> String {
-        switch status {
-        case "ready": return "Ready"
-        case "insufficient": return "Not scored yet"
-        case "unknown": return "Not scored yet"
-        default: return status.capitalized
-        }
-    }
-
-    static func fieldLabel(_ field: String) -> String {
-        switch field {
-        case "sleep_hours", "sleep": return "Sleep"
-        case "hrv_ms", "hrv": return "HRV"
-        case "rhr_bpm", "rhr", "resting_hr": return "RHR"
-        case "bodyweight_kg", "bodyweight": return "Weight"
-        default:
-            return field
-                .split(separator: "_")
-                .map { $0.prefix(1).uppercased() + $0.dropFirst() }
-                .joined(separator: " ")
-        }
-    }
-
-    static func valueText(_ component: ReadinessComponent) -> String {
-        switch component.field {
-        case "sleep_hours", "sleep":
-            return String(format: "%.1f h", component.value)
-        case "hrv_ms", "hrv":
-            return "\(Int(component.value.rounded())) ms"
-        case "rhr_bpm", "rhr", "resting_hr":
-            return "\(Int(component.value.rounded())) bpm"
-        case "bodyweight_kg", "bodyweight":
-            return String(format: "%.1f kg", component.value)
-        default:
-            return String(format: "%.1f", component.value)
-        }
-    }
-}
-
 /// The three questions an empty Today has to answer: how am I, why is there nothing, what now.
 public struct WatchTodayEmptyCopy: Equatable, Sendable {
     public let title: String
@@ -263,17 +191,10 @@ public enum WatchTodayMapper {
 public struct WatchTodaySnapshot: Equatable, Sendable {
     public let state: WatchTodayState
     public let serverDate: String?
-    /// The readiness the plan read already carries, so no extra request is needed.
-    public let readiness: WatchReadinessSummary?
 
-    public init(
-        state: WatchTodayState,
-        serverDate: String?,
-        readiness: WatchReadinessSummary? = nil
-    ) {
+    public init(state: WatchTodayState, serverDate: String?) {
         self.state = state
         self.serverDate = serverDate
-        self.readiness = readiness
     }
 }
 
@@ -290,17 +211,10 @@ public final class WatchTodayService {
     public func fetch(session: IOSSession) async throws -> WatchTodaySnapshot {
         async let bootstrap = client.bootstrap(session: session)
         async let plan = client.planState(session: session)
-        // Readiness is independent of whether a plan is ready. The plan envelope carries it
-        // only sometimes; Today is the authoritative readiness read.
-        async let today: TodayResponse? = try? client.today(session: session)
         let (server, planState) = try await (bootstrap, plan)
-        let todayData = await today
         return WatchTodaySnapshot(
             state: WatchTodayMapper.map(planState),
-            serverDate: server.serverDate,
-            readiness: WatchReadinessSummary.make(
-                todayData?.readinessScore ?? planState.readiness
-            )
+            serverDate: server.serverDate
         )
     }
 }

@@ -16,12 +16,11 @@ controls. Physical Apple Watch acceptance was owner-confirmed 2026-11-14. The AF
 report is implemented.
 
 A small native SwiftUI client for the owner's local `strength-coach` server. Phase 2 adds the
-online strength workflow: manual readiness, a server-issued prescription, start-by-id, active
-workout set logging (including optional manual mean velocity), form ratings, completion/abandon
-and the Progress screen. Phase 3A adds opt-in, read-only HealthKit HRV, resting heart rate and
-bodyweight;
-manual readiness wins, Python remains the sole authority for readiness scores, prescriptions,
-loads, sets and training decisions, and the phone never supplies plan content.
+online strength workflow: a server-issued prescription, start-by-id, active workout set logging
+(including optional manual mean velocity), form ratings, completion/abandon and the Progress
+screen. Phase 3A adds opt-in, read-only HealthKit bodyweight import; Python remains the sole
+authority for prescriptions, loads, sets and training decisions, and the phone never supplies
+plan content.
 
 The shared iOS phase contracts and client plan are canonical in the portfolio repository; the
 [client docs index](docs/README.md) lists the client-specific documentation. The Phase 6 watchOS
@@ -32,6 +31,18 @@ credential handoff and read-only Today), 6.3–6.6 followed, and 6.7 physical ac
 owner-confirmed 2026-11-14 (W1–W12 and R). The client plan is
 [the canonical iOS client phase plan](https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md);
 start with [`docs/README.md`](docs/README.md) for the client documentation map.
+
+## Source documentation
+
+Swift symbols use DocC-compatible `///` comments. The shared package catalogs are:
+
+- `StrengthCore/Sources/StrengthCore/StrengthCore.docc/StrengthCore.md`
+- `StrengthCore/Sources/StrengthIntents/StrengthIntents.docc/StrengthIntents.md`
+
+The catalogs describe shared networking, server models, execution, watch relay,
+intelligence, and App Intents boundaries. Build these through Xcode's
+**Build Documentation** action or the Swift Package documentation plugin when
+available.
 
 ## Agent documentation
 
@@ -44,11 +55,11 @@ start with [`docs/README.md`](docs/README.md) for the client documentation map.
 ## User guide
 
 See [USER-GUIDE.md](USER-GUIDE.md) for pairing, Home/Away routing, workout controls, rest
-notifications, offline behaviour, History execution timeline, HealthKit and troubleshooting.
+notifications, offline behaviour, History execution timing, HealthKit and troubleshooting.
 
 ## Requirements
 
-- Xcode 27.2 and an iOS 27.0 or newer simulator or device.
+- Xcode 27.3 and an iOS 27.3 or newer simulator or device.
 - The server repository running `strength-coach web` on the same trusted home network.
 - For a device build: the owner's personal team (7-day signing) and the owner's iPhone.
 - No Wi-Fi/location permission is required. Home/Away routing uses a short reachability probe
@@ -79,18 +90,11 @@ notifications, offline behaviour, History execution timeline, HealthKit and trou
 ## Screens
 
 - **Pairing** — server URL, one-use code, optional device label, inline error, progress.
-- **Today** — server date/time/time zone, readiness status/score/basis/overrides/context, active
-  workout or "no active workout"; Log readiness, Request workout and Resume workout; a Recovery
-  section when the server has a workout not represented locally, a local workout ended elsewhere,
-  or a prescription is no longer usable; an opt-in HealthKit section showing HRV/RHR/bodyweight
-  effective values, source, sample age and Import from HealthKit; pull to refresh.
-- **Readiness** — schema-driven manual entry from the server's effective registry: enabled
-  metrics in registry order with the server's labels, scales, units and direction, and the
-  required-one-of marker; optional device measurements, then bodyweight and the wearable score in
-  a separate non-registry section; optional note. HealthKit HRV (a nightly recovery value), RHR and
-  bodyweight values/source/age are shown on the same form with manual override; missing fields stay
-  missing. Client minimum/required checks are a convenience, server field errors appear on the
-  matching input, and offline entry uses the last cached schema or the fixed seeded fields.
+- **Today** — server date/time/time zone, the illness episode and active workout or "no active
+  workout"; Request workout and Resume workout; a Recovery section when the server has a workout
+  not represented locally, a local workout ended elsewhere, or a prescription is no longer usable;
+  an opt-in HealthKit section showing the selected bodyweight sample, its source and age, and
+  Import bodyweight from HealthKit; pull to refresh.
 - **Workout ready** — once the server finishes building, Today shows a ready card with the
   session type, date, exercise count and warnings. **Review workout** opens the full plan, and
   **Start workout** on that screen starts by issued-plan id and opens the active workout directly;
@@ -125,7 +129,7 @@ notifications, offline behaviour, History execution timeline, HealthKit and trou
 - **Progress** — the server dashboard: sRPE coverage, performance points, weekly volume, attendance
   and back-symptom summary over a 4/8/12/26/52-week window.
 - **Settings** — Home Server, Away Server, Prefer Home Server, active route, Exercise Library,
-  Apple Watch Pair/Status/Revoke, device id/label, app version, opt-in HealthKit readiness, Forget
+  Apple Watch Pair/Status/Revoke, device id/label, app version, opt-in HealthKit bodyweight, Forget
   this device (local token only), re-pair instructions. An `http://` address only loads on the
   local network (a private-network address, a `.local` name or a single-word host); anything
   else, including a tailnet or VPN address, needs `https://`. Saving an address that cannot
@@ -144,8 +148,8 @@ notifications, offline behaviour, History execution timeline, HealthKit and trou
   work offline, configuration is cached for the app session, e1RM/history are fetched on entry,
   with explicit refresh.
 
-HealthKit is read-only and off by default. Readiness reads HRV, resting heart rate and bodyweight;
-the separate, opt-in activity sync reads workouts, workout heart rate, active energy, VO₂max
+HealthKit is read-only and off by default. Bodyweight sync reads bodyweight only; the separate,
+opt-in activity sync reads workouts, workout heart rate, active energy, VO₂max
 estimates, steps per day and sitting time (derived from Apple Watch stand time) for the last
 completed calendar week. There is no sleep import, review/rubric or Apple Intelligence/PCC UI. Execution
 telemetry is queued through the offline capture path; substitutions and additions are queued
@@ -195,10 +199,10 @@ pending-operation cancellation, unresolved retention, explicit 28-day expiry, or
 exercise-first workout navigation, working-set rest timer, performed-set add/remove, outside-plan
 exercise logging, exercise-library detail/e1RM/history decoding, active-workout conflict blocking and
 non-blocking form-rating failure, R5 server-active/ended-elsewhere/consumed-prescription recovery states, and
-Phase 3A Apple Watch classification, HRV/RHR/bodyweight selection/freshness, per-metric
-eligible/missing/stale states, coalesced authoritative refresh, import/refresh concurrency,
-HealthKit request encoding and indeterminate no-sample handling, plus optional per-rep velocity
-parsing and the refresh gate before import. Watch tests cover credential payload validation,
+Phase 3A Apple Watch classification, bodyweight selection/freshness, eligible/missing/stale
+states, coalesced authoritative refresh, import/refresh concurrency, bodyweight-only HealthKit
+request encoding and indeterminate no-sample handling, plus optional per-rep velocity parsing and
+the refresh gate before import. Watch tests cover credential payload validation,
 epoch/configVersion ordering, stale/revoked re-ack, config-only refresh without a token, the
 watch Keychain/metadata split, mint/list/revoke requests, the phone handoff state machine, a lost
 acknowledgement, re-mint on missing credentials, deliberate revoke suppression, cross-device
@@ -215,12 +219,9 @@ visibility, and ensuring a failed read is never overwritten.
 
 ### Building and testing from the command line
 
-Prerequisites: Xcode 27.x, an iOS 27.x simulator runtime, a watchOS 27.x simulator runtime, and
-the Xcode developer directory selected. If `xcode-select -p` prints
-`/Library/Developer/CommandLineTools`, every `xcodebuild`
-call fails with "requires Xcode"; either select it once
-(`sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`) or prefix each command with
-`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+Prerequisites: Xcode 27.3, an iOS 27.3 or newer simulator runtime, and a watchOS 27.3 simulator
+runtime. For command-line builds, set `DEVELOPER_DIR` to the `Contents/Developer` directory inside
+the installed Xcode 27.3 app; do not assume `/Applications/Xcode.app` or `xcode-select` points to it.
 
 The repository tracks `project.xcproj` rather than a `project.pbxproj`; Xcode 27 opens it and
 `xcodebuild` reads it directly, so there is nothing to generate first.
@@ -229,21 +230,29 @@ The repository tracks `project.xcproj` rather than a `project.pbxproj`; Xcode 27
 # What exists: four targets and two shared schemes.
 xcodebuild -list -project StrengthApp.xcodeproj
 
+Every command below reuses one shared derived-data path, `.build/DerivedData` (defined by
+`scripts/derived-data.sh`, override with `DERIVED_DATA`). Keep it shared — a per-task path starts
+cold and multiplies disk use. `./scripts/clean-build.sh` removes it.
+
 # Build the app for a simulator. This also builds and embeds StrengthWatch.app.
 xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' build
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -derivedDataPath .build/DerivedData build
 
 # Build the watch app on its own (use an available watch simulator id).
 xcodebuild -project StrengthApp.xcodeproj -scheme StrengthWatch \
-  -destination 'platform=watchOS Simulator,id=<watch-simulator-id>' build
+  -destination 'platform=watchOS Simulator,id=<watch-simulator-id>' \
+  -derivedDataPath .build/DerivedData build
 
 # Run every unit test.
 xcodebuild test -project StrengthApp.xcodeproj -scheme StrengthApp \
-  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -only-testing:StrengthAppTests
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -derivedDataPath .build/DerivedData -only-testing:StrengthAppTests
 
 # Run one test while iterating.
 xcodebuild test -project StrengthApp.xcodeproj -scheme StrengthApp \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -derivedDataPath .build/DerivedData \
   -only-testing:StrengthAppTests/Phase2AppModelTests/testIssueStartSetAndCompleteFlow
 ```
 
@@ -254,7 +263,7 @@ Install and launch the built app by hand (the UI test does this itself when it i
 
 ```bash
 xcrun simctl boot 'iPhone 18 Pro'
-xcrun simctl install 'iPhone 18 Pro' <DerivedData>/Build/Products/Debug-iphonesimulator/StrengthApp.app
+xcrun simctl install 'iPhone 18 Pro' .build/DerivedData/Build/Products/Debug-iphonesimulator/StrengthApp.app
 xcrun simctl launch 'iPhone 18 Pro' com.georgesdibpersonalteam.StrengthApp
 ```
 
@@ -264,16 +273,26 @@ Install on the paired physical iPhone (device build plus CoreDevice):
 ./scripts/install-iphone.sh            # Release build for the connected iPhone, then install
 ./scripts/install-iphone.sh --launch   # also launch it
 CONFIGURATION=Debug ./scripts/install-iphone.sh   # opt into an unoptimised build
-DRY_RUN=1 ./scripts/install-iphone.sh  # print the resolved device, build nothing
+DRY_RUN=1 ./scripts/install-iphone.sh  # print the device and profile expiry, build nothing
+PROFILE_RESIGN_HOURS=0 ./scripts/install-iphone.sh   # never force the clean re-sign
+./scripts/install-phone-and-watch.sh   # install only the phone, watch or both that changed
+./scripts/install-phone-and-watch.sh --force   # reinstall both
 ```
 
 The script picks the paired physical iPhone from `xcrun devicectl list devices` (simulators are
-ignored); set `IPHONE_UDID` to override. It is the phone counterpart of
+ignored) and builds with its hardware UDID, the identifier `xcodebuild` matches; set
+`IPHONE_UDID` to override. It prints the phone's connection state, because a paired phone that is
+asleep or off the network is not a build destination or an install target. It is the phone
+counterpart of
 `scripts/install-watch.sh`, which builds the phone app and installs its embedded watch app on the
 paired watch.
 
-Three failure modes that are environmental rather than code:
+Four failure modes that are environmental rather than code:
 
+- **The iPhone's Watch app spins and returns to "Install"** for the watch app, with no error. The
+  watch bundle is fine: a CoreDevice install of the phone can leave that handoff broken. Push the
+  watch app with `./scripts/install-watch.sh`, which prints the real result, or install the phone
+  from Xcode (Product > Run) when you want the Watch app path to work.
 - **"Test crashed with signal kill before establishing connection"** means the simulator session
   is wedged, usually after a test run was killed. `xcrun simctl shutdown all` then boot the device
   again, or run on a different simulator. A clean device always works.
@@ -283,8 +302,23 @@ Three failure modes that are environmental rather than code:
   profile from the portal, so re-run the script rather than editing signing settings. If
   xcodebuild also reports **"No Accounts"**, sign in under **Xcode → Settings → Accounts** first:
   a profile that has to be created, such as the widget extension's, cannot be issued without it.
+  Run `scripts/signing-status.sh` to check the account, certificate, keychain and profiles at once
+  and print the fix; see [`docs/SIGNING.md`](docs/SIGNING.md).
 - **A non-interactive shell has no pseudo-terminal**, which `xcodebuild test` needs. Wrap the
   command: `script -q /dev/null xcodebuild test …` (macOS). The build alone does not need it.
+
+A development profile keeps the date it was issued: it is written into the bundled
+`embedded.mobileprovision` at signing time, so installing again — with this script or anything
+else — only copies that date and never moves it. The phone app, the embedded watch app and the
+widget extension each carry their own profile, and a personal team gets seven days per profile.
+`install-iphone.sh` prints the expiry and remaining life of every profile in the build it installs,
+and when the nearest one is within 48 hours it rebuilds from clean with
+`-allowProvisioningUpdates` so signing runs again instead of being skipped as up to date
+(`PROFILE_RESIGN_HOURS` overrides the window; `0` disables the rebuild). Re-signing is still not
+renewal: when Xcode reuses the profile it already had, the script says the date has not moved. A
+new profile is issued by the developer portal — a lapsed profile, a device or entitlement change,
+or the Xcode account settings — and the next build picks it up. That weekly cycle, the three gates
+that break it and the exact fix are documented in [`docs/SIGNING.md`](docs/SIGNING.md).
 
 The physical-device Phase 3A checklist and rollback steps are indexed in
 [`DEVICE-ACCEPTANCE.md`](DEVICE-ACCEPTANCE.md). The Phase 6.2 watch credential handshake,
@@ -296,9 +330,9 @@ The server-side backup, migration and pairing-code runbook is in
 ### Running the live UI tests
 
 The optional UI smoke tests (`StrengthAppUITests`) drive the app against a real server: pairing,
-Today, History, Settings, relaunch persistence and Forget, plus the full session flow (readiness →
-request workout → settings sheet → Workout ready card → start → add a manual-VBT set → force-quit/relaunch
-recovery → finish → Progress). They are skipped unless `StrengthAppUITests/LiveConfig.swift` is
+Today, History, Settings, relaunch persistence and Forget, plus the full session flow (request
+workout → settings sheet → Workout ready card → start → add a manual-VBT set →
+force-quit/relaunch recovery → finish → Progress). They are skipped unless `StrengthAppUITests/LiveConfig.swift` is
 generated with `enabled = true` and a fresh pairing code; the committed copy is disabled so the
 normal gate needs no server. The shared scheme includes both test targets. The simulator test run
 needs normal (ad-hoc) simulator signing so the Keychain is available; a plain app build may pass
@@ -361,7 +395,7 @@ workarounds for shells whose sandbox denies what the toolchain expects.
 
 [`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml) runs on every push to `main`,
 on pull requests targeting `main`, and on manual dispatch. A GitHub-hosted `xcode-27` runner
-selects Xcode 27.2, then builds the app and runs the `StrengthAppTests` unit-test target on a
+selects Xcode 27.3, then builds the app and runs the `StrengthAppTests` unit-test target on a
 simulator. UI tests are excluded: they need a live server, a one-use pairing code and seeded data,
 none of which belong in CI.
 
@@ -376,10 +410,8 @@ filled in. Override the destination, test filter or derived-data path with
 `DESTINATION=… ONLY_TESTING=… DERIVED_DATA=…`.
 
 The workflow runs on pull requests as well as post-merge pushes, so the check is available to
-PRs. The app targets iOS 27.0 (`IPHONEOS_DEPLOYMENT_TARGET`), matching the oldest simulator
-runtime on the hosted image — a higher floor with no matching runtime makes the test step
-impossible to run there. The local Mac currently has only the iOS 27.2 simulator runtime, so the
-local gates build with a 27.0 minimum and execute on 27.2.
+PRs. The app targets iOS 27.3 (`IPHONEOS_DEPLOYMENT_TARGET`) for the Siri integration. CI requires
+Xcode 27.3 with iOS 27.3 and watchOS 27.3 simulator runtimes.
 
 ## Real-device acceptance
 

@@ -3784,6 +3784,11 @@ final class AppModel: ObservableObject {
                     workoutRefreshGrace = false
                 case .reconciliation:
                     let _: JournalReplayAck = try await client.replay(entry, session: session)
+                case .illness:
+                    // The journal only proves the write was sent. Decode the acknowledgement so a
+                    // replayed episode start or end resolves; the authoritative read below
+                    // refreshes the episode shown on Today.
+                    let _: IllnessResponse = try await client.replay(entry, session: session)
                 case .executionEvents, .healthkitActivity:
                     // Both are idempotent batch uploads. Leaving them unreplayed stranded the
                     // entry forever and blocked every later write; replay resolves it, and a

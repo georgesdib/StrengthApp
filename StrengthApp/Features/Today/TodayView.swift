@@ -333,6 +333,23 @@ struct TodayView: View {
                         LabeledContent("Time", value: Self.clockLabel(bootstrap.serverTime))
                         LabeledContent("Time zone", value: bootstrap.serverTimezone)
                     }
+                    LabeledContent("Route", value: model.serverRouteLabel)
+                        .accessibilityIdentifier("today-server-route")
+                    LabeledContent("Last refresh", value: model.lastRefreshText)
+                        .accessibilityIdentifier("today-last-refresh")
+                    LabeledContent("Sync", value: model.syncStatusText)
+                        .accessibilityIdentifier("today-sync-status")
+                }
+
+                if let guidance = model.watchPairing.healthGuidance,
+                   model.watchPairing.link != nil {
+                    Section("Apple Watch") {
+                        LabeledContent("Status", value: model.watchPairing.statusText)
+                        Text(guidance)
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .textSelection(.enabled)
+                    }
                 }
 
                 Section("Illness") {

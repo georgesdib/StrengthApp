@@ -9,6 +9,7 @@ struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
     @State private var confirmingForget = false
+    @State private var diagnosticsCopied = false
     @State private var isSavingServerSettings = false
     @State private var serverSaveMessage: String?
     @State private var deepSeekKeyInput = ""
@@ -535,6 +536,18 @@ struct SettingsView: View {
                             UIApplication.shared.open(url)
                         }
                     }
+                }
+
+                Section("Diagnostics") {
+                    Button(diagnosticsCopied ? "Copied" : "Copy diagnostics") {
+                        UIPasteboard.general.string = model.diagnosticsText
+                        diagnosticsCopied = true
+                    }
+                    .accessibilityIdentifier("copy-diagnostics")
+                    Text("Build stamps, server route, watch link, sync and HealthKit state as "
+                         + "text for a bug report. No tokens, pairing codes or health values.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section {

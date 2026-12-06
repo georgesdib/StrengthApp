@@ -382,13 +382,17 @@ still comes from the server's recorded sets.
 
 - **Home/Away server** — addresses and preference.
 - **Exercise Library** — catalogue and history.
-- **Apple Watch** — pair, replace or revoke the watch credential.
+- **Apple Watch** — pair, replace or revoke the watch credential; shows installed, reachable,
+  the watch's reported build and whether the plan reached the watch, with a fix when the link
+  needs attention.
 - **HealthKit** — one opt-in sync for bodyweight and recorded activity, with Sync now.
 - **Daily reminder** — one nudge a day at a time you choose.
 - **Today summary** — the two-part prose block at the top of Today.
 - **Live Activities** — whether the Lock Screen and Dynamic Island workout card can start; when
   iOS has it off for Strength, the row links straight to the iOS setting.
 - **Model estimates** — labelled model numbers beside the plan's values, on by default.
+- **Diagnostics** — copies the build stamps, server route, watch-link state, sync state and
+  HealthKit state as text for a bug report. It contains no tokens, pairing codes or health values.
 - **Forget this device** — removes the local token; the server-side device record is managed
   separately with the server CLI.
 

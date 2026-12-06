@@ -16,6 +16,17 @@ struct WatchSettingsSection: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("watch-status")
             }
+            LabeledContent("Installed", value: watch.isWatchAppInstalled ? "Yes" : "No")
+                .accessibilityIdentifier("watch-installed")
+            LabeledContent("Reachable", value: watch.isWatchReachable ? "Yes" : "No")
+                .accessibilityIdentifier("watch-reachable")
+            if let guidance = watch.healthGuidance {
+                Text(guidance)
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("watch-health-guidance")
+            }
             if let link = watch.link {
                 LabeledContent("Watch", value: link.label)
                 LabeledContent("Credential epoch", value: String(link.epoch))
@@ -30,6 +41,8 @@ struct WatchSettingsSection: View {
                 .accessibilityIdentifier("phone-build")
             LabeledContent("Watch build", value: watch.watchBuild ?? "unknown")
                 .accessibilityIdentifier("watch-build")
+            LabeledContent("Plan", value: watch.planDeliveryText)
+                .accessibilityIdentifier("watch-plan-delivery")
             if let error = watch.errorMessage {
                 Text(error)
                     .font(.footnote)

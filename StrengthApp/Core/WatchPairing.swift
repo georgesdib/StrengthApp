@@ -196,6 +196,9 @@ final class WatchPairingCoordinator: ObservableObject {
     @Published private(set) var isWatchPaired = false
     @Published private(set) var isWatchAppInstalled = false
     @Published private(set) var connectivitySpikeStatus: String?
+    /// When the plan cache last reached the watch, and why it did not when the push was refused.
+    @Published private(set) var lastPlanPushAt: Date?
+    @Published private(set) var planPushProblem: String?
 
     private let client: IOSAPIClient
     private let store: PairedStore
@@ -289,6 +292,45 @@ final class WatchPairingCoordinator: ObservableObject {
         }
     }
 
+    /// One actionable sentence when the link needs attention; nil when there is nothing to fix.
+    ///
+    /// "Installed" is the system's companion registry, which a direct install bypasses, so it is
+    /// named separately from the credential state: the app can be on the wrist and still be
+    /// unregistered until the Watch app installs it.
+    var healthGuidance: String? {
+        guard let connectivity, connectivity.isSupported else {
+            return "This iPhone does not support Apple Watch connectivity."
+        }
+        guard connectivity.isPaired else {
+            return "Pair an Apple Watch with this iPhone in the Watch app first."
+        }
+        guard let link else {
+            return "Open Strength on the watch and pair it from this screen."
+        }
+        if link.revoked {
+            return "This watch credential was revoked. Pair Apple Watch again to replace it."
+        }
+        if !isWatchAppInstalled {
+            return "The watch app is on the wrist but iOS has not registered it. Open the Watch "
+                + "app and tap Install for Strength; if it will not install, run "
+                + "scripts/repair-watch-link.sh on the Mac."
+        }
+        if link.ackEpoch < link.epoch {
+            return "Waiting for the watch to acknowledge the new credential. Open the watch app "
+                + "and keep it awake near the phone."
+        }
+        return nil
+    }
+
+    /// "3 min ago" for the last plan push, or the reason the last attempt did not deliver.
+    var planDeliveryText: String {
+        if let problem = planPushProblem { return problem }
+        guard let lastPlanPushAt else { return "No plan pushed yet" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return "Pushed " + formatter.localizedString(for: lastPlanPushAt, relativeTo: Date())
+    }
+
     var lastAckText: String? {
         guard let value = link?.lastAckAt, !value.isEmpty else { return nil }
         return value
@@ -313,13 +355,21 @@ final class WatchPairingCoordinator: ObservableObject {
     /// credential handshake (contract §10.2), and plan + catalogue can exceed its 65 KB ceiling.
     @discardableResult
     func pushPlanCache(_ issued: IssuedPlanResponse) -> Bool {
-        guard isActive,
-              link?.revoked != true,
-              let connectivity,
-              connectivity.activationState == .activated,
-              connectivity.isWatchAppInstalled,
-              let executionID = issued.executionID,
-              !executionID.isEmpty else {
+        guard isActive, link?.revoked != true else { return false }
+        guard let connectivity else {
+            planPushProblem = "Apple Watch connectivity is unavailable."
+            return false
+        }
+        guard connectivity.activationState == .activated else {
+            planPushProblem = "WatchConnectivity is not active yet."
+            return false
+        }
+        guard connectivity.isWatchAppInstalled else {
+            planPushProblem = "The watch app is not registered. Install it from the Watch app."
+            return false
+        }
+        guard let executionID = issued.executionID, !executionID.isEmpty else {
+            planPushProblem = "The plan has no execution id yet."
             return false
         }
         let key = issued.issuedPlanId + ":" + executionID
@@ -342,8 +392,11 @@ final class WatchPairingCoordinator: ObservableObject {
             try encoder.encode(cache).write(to: url, options: [.atomic])
             connectivity.transferFile(url, metadata: ["kind": "plan_cache", "execution_id": executionID])
             lastPushedPlanKey = key
+            lastPlanPushAt = Date()
+            planPushProblem = nil
             return true
         } catch {
+            planPushProblem = "The plan file could not be prepared."
             return false
         }
     }

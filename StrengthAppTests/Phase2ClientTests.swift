@@ -386,6 +386,29 @@ final class Phase2AppModelTests: XCTestCase {
         return (defaults, suite)
     }
 
+    func testDiagnosticsTextSummarisesStateWithoutSecrets() async {
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        let text = model.diagnosticsText
+        XCTAssertTrue(text.contains("StrengthApp"))
+        XCTAssertTrue(text.contains("server:"))
+        XCTAssertTrue(text.contains("watch:"))
+        XCTAssertTrue(text.contains("healthkit:"))
+        XCTAssertFalse(text.contains("token-abc"), "diagnostics must never include the token")
+    }
+
     func testHealthKitImportUsesAJournaledBodyweightRequestAndRefreshesToday() async {
         let fake = FakeHealthKitBodyweightProvider()
         fake.selection = healthKitSelection()

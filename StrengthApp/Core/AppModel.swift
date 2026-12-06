@@ -227,6 +227,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var offlineTelemetryError: String?
     @Published private(set) var offlineRecoveryConflict: OfflineRecoveryConflict?
     @Published private(set) var isOffline = false
+    /// When the last authoritative refresh succeeded, for the Today freshness row.
+    @Published private(set) var lastRefreshAt: Date?
     @Published private(set) var isSyncingOffline = false
     @Published private(set) var offlineSyncError: String?
     @Published private(set) var exerciseCatalogue: [ExerciseOption] = []
@@ -842,6 +844,70 @@ final class AppModel: ObservableObject {
 
     var canUseHealthKit: Bool {
         healthKit.isAvailable && bootstrap?.capabilities.healthkitBodyweight == true
+    }
+
+    /// Which configured server the app is talking to, for the Today status rows.
+    var serverRouteLabel: String {
+        guard let url = store.serverURL, !url.isEmpty else { return "Not set" }
+        if let home = store.homeServerURL, !home.isEmpty, url == home { return "Home" }
+        if let away = store.awayServerURL, !away.isEmpty, url == away { return "Away" }
+        return "Custom"
+    }
+
+    /// One honest sentence about whether the phone's own writes reached the server.
+    var syncStatusText: String {
+        if isRefreshing { return "Refreshing…" }
+        if !pendingMutations.isEmpty {
+            return "\(pendingMutations.count) pending"
+        }
+        if hasPendingOfflineCapture { return "Offline capture pending" }
+        if isOffline { return "Offline" }
+        if let lastRefreshAt {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .short
+            return "Synced " + formatter.localizedString(for: lastRefreshAt, relativeTo: Date())
+        }
+        return "Not synced yet"
+    }
+
+    var lastRefreshText: String {
+        guard let lastRefreshAt else { return "Never" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: lastRefreshAt, relativeTo: Date())
+    }
+
+    /// A paste-ready state summary for a bug report. Contains no tokens, pairing codes or
+    /// health values; the server address is the owner's own home address.
+    var diagnosticsText: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+            as? String ?? "?"
+        let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion")
+            as? String ?? "?"
+        let iso = ISO8601DateFormatter()
+        var lines: [String] = [
+            "StrengthApp \(version) (\(buildNumber)) build \(BuildStamp.current)",
+            "server: \(serverRouteLabel) \(store.serverURL ?? "not set")",
+            "offline: \(isOffline ? "yes" : "no")",
+            "last refresh: \(lastRefreshAt.map { iso.string(from: $0) } ?? "never")",
+            "pending writes: \(pendingMutations.count)"
+                + " (offline capture: \(hasPendingOfflineCapture ? "yes" : "no"))",
+            "watch: \(watchPairing.statusText)"
+                + " installed=\(watchPairing.isWatchAppInstalled ? "yes" : "no")"
+                + " reachable=\(watchPairing.isWatchReachable ? "yes" : "no")"
+                + " paired=\(watchPairing.isWatchPaired ? "yes" : "no")",
+            "watch plan: \(watchPairing.planDeliveryText)",
+            "watch build: \(watchPairing.watchBuild ?? "unknown")",
+            "healthkit: \(healthKitEnabled ? "on" : "off")"
+                + " \(healthKitState.message ?? "")",
+        ]
+        if let guidance = watchPairing.healthGuidance {
+            lines.append("watch guidance: \(guidance)")
+        }
+        if let error = watchPairing.errorMessage { lines.append("watch error: \(error)") }
+        if let error = mutationError { lines.append("mutation error: \(error)") }
+        if let error = recoveryMessage { lines.append("recovery: \(error)") }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: Lifecycle
@@ -1619,6 +1685,7 @@ final class AppModel: ObservableObject {
             let (newBootstrap, newToday) = try await (bootstrapTask, todayTask)
             bootstrap = newBootstrap
             today = newToday
+            lastRefreshAt = Date()
             // The nudge is a separate, non-blocking read: a slow observation pass must not
             // delay the Today refresh, and a failure must not fail it.
             Task { @MainActor [weak self] in

@@ -279,6 +279,14 @@ PROFILE_RESIGN_HOURS=0 ./scripts/install-iphone.sh   # never force the clean re-
 ./scripts/install-phone-and-watch.sh --force   # reinstall both
 ```
 
+The standard install is `./scripts/install-phone-and-watch.sh` with the phone unlocked and nearby
+and the watch on its charger: it builds Release with the scripted version and stamps, checks the
+embedded profiles, and installs only the side whose identity changed. Do not install with an Xcode
+Run — the project defaults produce version 1 and stamp `dev`, a downgrade the phone's Watch app
+ignores. After installing, check Settings → Apple Watch (Installed, Reachable, Watch build `w…`,
+Plan push), the watch app's Settings → Build, and Today → Server. See `docs/SIGNING.md` for the
+companion-registry rule and the repair script.
+
 The script picks the paired physical iPhone from `xcrun devicectl list devices` (simulators are
 ignored) and builds with its hardware UDID, the identifier `xcodebuild` matches; set
 `IPHONE_UDID` to override. It prints the phone's connection state, because a paired phone that is
@@ -290,9 +298,11 @@ paired watch.
 Four failure modes that are environmental rather than code:
 
 - **The iPhone's Watch app spins and returns to "Install"** for the watch app, with no error. The
-  watch bundle is fine: a CoreDevice install of the phone can leave that handoff broken. Push the
-  watch app with `./scripts/install-watch.sh`, which prints the real result, or install the phone
-  from Xcode (Product > Run) when you want the Watch app path to work.
+  bundle is fine: a `devicectl` install bypasses the phone's companion registry, and the Watch app
+  installs or registers the app only when the phone embeds a **strictly newer** version than the
+  wrist (or the wrist has no copy). Run `./scripts/repair-watch-link.sh`; it prints both versions
+  and the next action, and `--uninstall-watch-app` removes the wrist copy for a clean first
+  install. An Xcode Run installs version 1 / stamp `dev`, which the registry ignores.
 - **"Test crashed with signal kill before establishing connection"** means the simulator session
   is wedged, usually after a test run was killed. `xcrun simctl shutdown all` then boot the device
   again, or run on a different simulator. A clean device always works.

@@ -68,6 +68,16 @@ one on the wrist, or when the wrist has no copy. Two things break that:
 - An Xcode Run builds with the project defaults (`CFBundleVersion` 1, stamp `dev`). That is a
   downgrade the registry ignores, and it replaces the scripted build on the wrist.
 
+Install both apps with the combined script — phone unlocked and nearby, watch on its charger,
+unlocked:
+
+    ./scripts/install-phone-and-watch.sh
+
+It builds Release with the scripted version and stamps, checks the embedded profiles, and
+installs only the side whose identity changed. Afterwards check, in order: phone Settings →
+Apple Watch (Installed Yes, Reachable Yes, Watch build `w…`, recent Plan push); the watch app's
+Settings → Build for the same stamp; Today → Server for the route, last refresh and sync line.
+
 Diagnose with:
 
     scripts/repair-watch-link.sh

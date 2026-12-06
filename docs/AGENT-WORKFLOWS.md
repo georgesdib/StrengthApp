@@ -79,6 +79,31 @@ Install whichever side is out of date:
     ./scripts/install-phone-and-watch.sh --force    # reinstall both
     ./scripts/install-phone-and-watch.sh --dry-run  # print the decision only
 
+**Standard install (both apps).** From `StrengthApp/`, with the phone unlocked and nearby and the
+watch on its charger, unlocked:
+
+    ./scripts/install-phone-and-watch.sh
+
+It builds Release through the same path as the single-side installers — scripted
+`CFBundleVersion` and build stamps, `-allowProvisioningUpdates`, and the embedded watch-profile
+preflight — and installs only the side whose identity changed. Do **not** install with an Xcode
+Run: the project defaults produce version 1 and stamp `dev`, a downgrade the phone's Watch app
+ignores (see `docs/SIGNING.md`).
+
+Verify after installing, in this order:
+
+1. Phone Settings → Apple Watch: **Installed** Yes, **Reachable** Yes, **Watch build** `w…`, and
+   a recent **Plan** push.
+2. The watch app's own Settings → Build matches the same `w…` stamp.
+3. Today → Server: route, last refresh and sync line look right.
+
+If the Watch app shows "not installed", or spins and returns to Install, do not reinstall
+blindly — run `scripts/repair-watch-link.sh`. The companion installs or registers the watch app
+only when the phone bundle embeds a **strictly newer** version than the wrist, or the wrist has no
+copy. A `devicectl` install (including `install-watch.sh`) bypasses that registry, which is why
+the app can be on the wrist and still unregistered. The script prints both versions and the next
+action; `docs/SIGNING.md` has the full rule.
+
 The iPhone must be unlocked during a device-targeted build so Xcode can enable development
 services. If it is locked, unlock it and retry; this is a device-availability issue, not a signing
 failure.
@@ -98,8 +123,11 @@ Watch app spins and returns to "Install" for the embedded watch app, with no err
 side. The bundle is not the problem — the same embedded `StrengthWatch.app` installs in seconds
 with `xcrun devicectl device install app` and launches cleanly. Installing the phone through
 Xcode (Product > Run) does not produce the symptom, which points at the companion registration
-CoreDevice installs skip. Recovery: push the watch app with `install-watch.sh`, or reinstall the
-phone app from Xcode.
+CoreDevice installs skip. Recovery is not "push it again": run
+`scripts/repair-watch-link.sh`, which reports whether the phone is ahead of the wrist (the
+companion has an update to install) or whether the wrist copy must be removed for a clean first
+install. `install-watch.sh` restores a working app but does not register it, and an Xcode Run
+installs version 1 / stamp `dev`, which is a downgrade the registry ignores.
 
 It refuses to install a bundle older than the watch sources (StrengthWatch, StrengthCore,
 WatchInfo.plist, the project) unless FORCE=1 is set: an install that silently pushed a stale bundle looks exactly like "the fix did not work".

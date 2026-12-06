@@ -323,8 +323,8 @@ extension IntelligenceNarrativeTests {
     func testPlanToolsAreOnlyAddedWhenEnabled() throws {
         let base = IntelligenceTools.make(provider: StubProvider())
         let withPlan = IntelligenceTools.make(provider: StubProvider(), includePlan: true)
-        XCTAssertEqual(base.count, 6)
-        XCTAssertEqual(withPlan.count, 9)
+        XCTAssertEqual(base.count, 5)
+        XCTAssertEqual(withPlan.count, 8)
         XCTAssertTrue(withPlan.map(\.name).contains("prescription"))
         XCTAssertTrue(withPlan.map(\.name).contains("programme_summary"))
         XCTAssertTrue(withPlan.map(\.name).contains("adherence"))

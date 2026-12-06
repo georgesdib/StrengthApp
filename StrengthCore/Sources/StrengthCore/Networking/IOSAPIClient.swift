@@ -630,6 +630,21 @@ public final class IOSAPIClient {
         )
     }
 
+    public func writeIllness(
+        _ body: IllnessWriteRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> IllnessResponse {
+        try await post(
+            path: "api/ios/v1/illness",
+            body: body,
+            kind: .illness,
+            targetId: nil,
+            session: session,
+            idempotencyKey: idempotencyKey
+        )
+    }
+
     public func importHealthKitReadiness(
         _ body: HealthKitReadinessRequest,
         session: IOSSession,

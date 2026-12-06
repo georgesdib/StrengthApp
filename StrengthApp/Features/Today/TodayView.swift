@@ -7,6 +7,8 @@ struct TodayView: View {
     @State private var pendingReadinessAck = false
     @State private var lastIssueKey: String?
     @State private var lastIssueAck = false
+    @State private var lastIssueIllnessRecovery: Bool?
+    @State private var lastIssueIllnessAck: Bool?
     @State private var lastIssueConfirmations: [String: Bool]?
     @State private var lastIssueScheduledDeloadDecision: ScheduledDeloadDecisionRequest?
     @State private var lastIssueSettings = PlanSettings()
@@ -421,6 +423,17 @@ struct TodayView: View {
             } message: {
                 Text(readinessPromptText)
             }
+            .alert("Illness episode is active", isPresented: showingIllnessPrompt) {
+                Button("Recovery session") {
+                    issuePrescription(acknowledge: true, illnessRecovery: true)
+                }
+                Button("Train normally") {
+                    issuePrescription(acknowledge: true, illnessAck: true)
+                }
+                Button("Cancel", role: .cancel) { model.clearPrescription() }
+            } message: {
+                Text(illnessPromptText)
+            }
             .sheet(isPresented: showingConfirmation) {
                 NavigationStack {
                     Form {
@@ -646,6 +659,33 @@ struct TodayView: View {
         )
     }
 
+    private var showingIllnessPrompt: Binding<Bool> {
+        Binding(
+            get: {
+                if case .illnessDecisionRequired = model.prescriptionState { return true }
+                return false
+            },
+            set: { presented in
+                if !presented { model.clearPrescription() }
+            }
+        )
+    }
+
+    private var illnessPromptText: String {
+        guard case .illnessDecisionRequired(let details) = model.prescriptionState else {
+            return ""
+        }
+        let since = details["illness"]?.objectValue?["started_on"]?.stringValue
+        return "An illness episode has been active since \(since ?? "the recorded start"). "
+            + "Build a reduced-volume recovery session, or confirm training normally."
+    }
+
+    private static func illnessLabel(_ illness: IllnessState) -> String {
+        let since = illness.startedOn ?? "—"
+        let day = illness.dayCount.map { " · day \($0)" } ?? ""
+        return "since \(since)\(day)"
+    }
+
     private var readinessPromptText: String {
         guard case .readinessRequired(let details) = model.prescriptionState else {
             return ""
@@ -718,6 +758,8 @@ struct TodayView: View {
     private func beginPrescription(with settings: PlanSettings) {
         pendingReadinessAck = false
         lastIssueAck = false
+        lastIssueIllnessRecovery = nil
+        lastIssueIllnessAck = nil
         lastIssueConfirmations = nil
         lastIssueScheduledDeloadDecision = nil
         selectedScheduledDeloadDecision = nil
@@ -734,9 +776,15 @@ struct TodayView: View {
         }
     }
 
-    private func issuePrescription(acknowledge: Bool) {
+    private func issuePrescription(
+        acknowledge: Bool,
+        illnessRecovery: Bool? = nil,
+        illnessAck: Bool? = nil
+    ) {
         pendingReadinessAck = acknowledge
         lastIssueAck = acknowledge
+        lastIssueIllnessRecovery = illnessRecovery
+        lastIssueIllnessAck = illnessAck
         lastIssueConfirmations = nil
         lastIssueScheduledDeloadDecision = nil
         selectedScheduledDeloadDecision = nil
@@ -747,6 +795,8 @@ struct TodayView: View {
             await model.issuePrescription(
                 readinessAck: acknowledge,
                 settings: lastIssueSettings,
+                illnessRecovery: illnessRecovery,
+                illnessAck: illnessAck,
                 idempotencyKey: key
             )
         }
@@ -844,6 +894,8 @@ struct TodayView: View {
                 confirmations: lastIssueConfirmations,
                 scheduledDeloadDecision: lastIssueScheduledDeloadDecision,
                 settings: lastIssueSettings,
+                illnessRecovery: lastIssueIllnessRecovery,
+                illnessAck: lastIssueIllnessAck,
                 idempotencyKey: key
             )
         }
@@ -1001,13 +1053,29 @@ struct TodayView: View {
                     }
                 }
             }
-            if let flags = score.contextFlags, !flags.isEmpty {
-                LabeledContent("Context", value: flags.joined(separator: ", "))
-            }
-            if score.deviceSuppressed == true {
-                Text("Device-derived readiness inputs were suppressed for this day.")
+            if let illness = model.today?.readiness?.illness {
+                if illness.active {
+                    LabeledContent("Illness", value: Self.illnessLabel(illness))
+                    Button("I'm better") {
+                        Task {
+                            await model.recordIllness(
+                                "end",
+                                idempotencyKey: UUID().uuidString.lowercased()
+                            )
+                        }
+                    }
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                } else {
+                    Button("I'm ill") {
+                        Task {
+                            await model.recordIllness(
+                                "start",
+                                idempotencyKey: UUID().uuidString.lowercased()
+                            )
+                        }
+                    }
+                    .font(.footnote)
+                }
             }
         } else {
             Text("No readiness payload yet.")

@@ -55,6 +55,7 @@ final class AppModel: ObservableObject {
     enum PrescriptionState {
         case idle
         case readinessRequired([String: JSONValue])
+        case illnessDecisionRequired([String: JSONValue])
         case confirmationRequired([String: JSONValue])
         case generating(PlanProgress)
         case issued(IssuedPlanResponse)
@@ -2344,6 +2345,32 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Start or end an illness episode. The server owns the state; this only records the choice.
+    ///
+    /// A failure is surfaced rather than swallowed: while an episode is active the plan request
+    /// needs an explicit decision, so a silent write failure would leave the athlete stuck.
+    func recordIllness(_ action: String, idempotencyKey: String) async {
+        guard !isSaving, let session else { return }
+        guard permitsMutation(kind: .illness, operationId: idempotencyKey) else { return }
+        isSaving = true
+        mutationFailureAmbiguous = false
+        defer {
+            isSaving = false
+            refreshPendingMutations()
+        }
+        do {
+            _ = try await client.writeIllness(
+                IllnessWriteRequest(action: action),
+                session: session,
+                idempotencyKey: idempotencyKey
+            )
+            mutationError = nil
+            await refresh()
+        } catch {
+            handleMutation(error)
+        }
+    }
+
     // MARK: HealthKit readiness (Phase 3A)
 
     /// Ask for workout write access again when the store has no decision on record.
@@ -2513,6 +2540,8 @@ final class AppModel: ObservableObject {
         confirmations: [String: Bool]? = nil,
         scheduledDeloadDecision: ScheduledDeloadDecisionRequest? = nil,
         settings: PlanSettings? = nil,
+        illnessRecovery: Bool? = nil,
+        illnessAck: Bool? = nil,
         idempotencyKey: String
     ) async {
         guard !isSaving, let session else { return }
@@ -2538,7 +2567,9 @@ final class AppModel: ObservableObject {
                     readinessAck: readinessAck,
                     confirmations: confirmations,
                     settings: settings,
-                    scheduledDeloadDecision: scheduledDeloadDecision
+                    scheduledDeloadDecision: scheduledDeloadDecision,
+                    illnessRecovery: illnessRecovery,
+                    illnessAck: illnessAck
                 ),
                 session: session,
                 idempotencyKey: idempotencyKey
@@ -2566,6 +2597,8 @@ final class AppModel: ObservableObject {
             switch error.code {
             case "readiness_required":
                 prescriptionState = .readinessRequired(error.details ?? [:])
+            case "illness_decision_required":
+                prescriptionState = .illnessDecisionRequired(error.details ?? [:])
             case "confirmation_required":
                 prescriptionState = .confirmationRequired(error.details ?? [:])
             case "no_session_available":

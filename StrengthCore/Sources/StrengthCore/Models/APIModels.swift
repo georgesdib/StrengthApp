@@ -185,7 +185,7 @@ public struct ReadinessPayload: Decodable {
     public let score: ReadinessScore?
     /// The day's single manual correction, if any; it replaces the computed score.
     public let override: ReadinessOverride?
-    public let contextFlags: [String]?
+    public let illness: IllnessState?
     public let hrvMs: Double?
     public let rhrBpm: Double?
     public let bodyweightKg: Double?
@@ -221,8 +221,19 @@ public struct ReadinessScore: Codable, Equatable, Sendable {
     public let score: Double?
     public let basis: String?
     public let components: [ReadinessComponent]?
-    public let contextFlags: [String]?
-    public let deviceSuppressed: Bool?
+}
+
+/// The server's illness episode state for a date. A start survives days; only "I'm better" ends it.
+public struct IllnessState: Decodable, Equatable, Sendable {
+    public let active: Bool
+    public let startedOn: String?
+    public let dayCount: Int?
+
+    public init(active: Bool, startedOn: String?, dayCount: Int?) {
+        self.active = active
+        self.startedOn = startedOn
+        self.dayCount = dayCount
+    }
 }
 
 public struct ReadinessComponent: Codable, Equatable, Sendable {

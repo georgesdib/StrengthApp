@@ -887,18 +887,38 @@ public struct IssuePrescriptionRequest: Encodable {
     public let confirmations: [String: Bool]?
     public let scheduledDeloadDecision: ScheduledDeloadDecisionRequest?
     public let settings: PlanSettings?
+    /// MOD-ILL-001: an active illness episode needs one explicit choice. Recovery builds the
+    /// reduced-volume session; the acknowledgement builds the normal plan.
+    public let illnessRecovery: Bool?
+    public let illnessAck: Bool?
 
     public init(
         readinessAck: Bool,
         confirmations: [String: Bool]?,
         settings: PlanSettings?,
-        scheduledDeloadDecision: ScheduledDeloadDecisionRequest? = nil
+        scheduledDeloadDecision: ScheduledDeloadDecisionRequest? = nil,
+        illnessRecovery: Bool? = nil,
+        illnessAck: Bool? = nil
     ) {
         self.readinessAck = readinessAck
         self.confirmations = confirmations
         self.settings = settings
         self.scheduledDeloadDecision = scheduledDeloadDecision
+        self.illnessRecovery = illnessRecovery
+        self.illnessAck = illnessAck
     }
+}
+
+public struct IllnessWriteRequest: Encodable {
+    public let action: String
+
+    public init(action: String) {
+        self.action = action
+    }
+}
+
+public struct IllnessResponse: Decodable {
+    public let illness: IllnessState
 }
 
 public struct ScheduledDeloadDecisionRequest: Encodable, Equatable, Sendable {

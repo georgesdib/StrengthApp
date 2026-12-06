@@ -400,7 +400,6 @@ final class IOSAPIClientTests: XCTestCase {
         XCTAssertEqual(score.status, "ready")
         XCTAssertEqual(score.score ?? 0, 0.82, accuracy: 0.0001)
         XCTAssertEqual(score.basis, "5 core fields")
-        XCTAssertEqual(score.contextFlags, ["travel"])
         XCTAssertEqual(today.readiness?.override?.value ?? 0, 0.9, accuracy: 0.0001)
         XCTAssertEqual(today.readiness?.override?.reason, "felt good")
         XCTAssertEqual(today.readiness?.score?.status, "ready")

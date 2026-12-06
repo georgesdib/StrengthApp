@@ -384,6 +384,8 @@ struct ScheduledDeloadIntent: AppIntent {
             return IntentAnswer.text(info.message)
         case .readinessRequired:
             return IntentAnswer.text("The server requires a readiness decision before issuing this plan. Open StrengthApp.")
+        case .illnessDecisionRequired:
+            return IntentAnswer.text("The server requires an illness decision before issuing this plan. Open StrengthApp.")
         case .confirmationRequired:
             return IntentAnswer.text(model.mutationError ?? "The server requires another decision. Open StrengthApp and review it.")
         case .idle:
@@ -438,7 +440,8 @@ struct PlanSettingsIntent: AppIntent {
             return IntentAnswer.text("Prescription requests are unavailable. Open StrengthApp to check the server connection.")
         }
         switch model.prescriptionState {
-        case .readinessRequired, .confirmationRequired, .generating, .noSessionAvailable:
+        case .readinessRequired, .illnessDecisionRequired, .confirmationRequired,
+             .generating, .noSessionAvailable:
             return IntentAnswer.text("Resolve the current plan request in StrengthApp before changing its settings.")
         case .idle, .issued, .failed:
             break
@@ -500,6 +503,8 @@ struct PlanSettingsIntent: AppIntent {
                 return IntentAnswer.text(info.message)
             case .readinessRequired:
                 return IntentAnswer.text("The server requires a readiness review before issuing this plan. Open StrengthApp.")
+            case .illnessDecisionRequired:
+                return IntentAnswer.text("The server requires an illness decision before issuing this plan. Open StrengthApp.")
             case .confirmationRequired:
                 return IntentAnswer.text(model.mutationError ?? "The server requires another training decision. Open StrengthApp and review it.")
             case .idle:

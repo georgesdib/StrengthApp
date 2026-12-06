@@ -65,6 +65,7 @@ public enum MutationKind: String, Codable, CaseIterable {
     case completeWorkout
     case reconciliation
     case abandonWorkout
+    case illness
 
     public var label: String {
         switch self {
@@ -82,6 +83,7 @@ public enum MutationKind: String, Codable, CaseIterable {
         case .completeWorkout: return "Complete workout"
         case .reconciliation: return "Reconciliation"
         case .abandonWorkout: return "Abandon workout"
+        case .illness: return "Illness"
         }
     }
 }

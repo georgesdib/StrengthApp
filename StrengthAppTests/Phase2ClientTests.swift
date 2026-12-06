@@ -1947,6 +1947,118 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertNil(model.mutationError)
     }
 
+    /// The server's refusal while an episode is active is a decision the athlete must make, not
+    /// an error: it becomes a state the Today alert can present.
+    func testIllnessDecisionBecomesState() async {
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            case "/api/ios/v1/prescriptions":
+                return (409, Data(Fixtures.illnessDecisionRequired.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        await model.issuePrescription(
+            readinessAck: true, idempotencyKey: "illness-decision"
+        )
+        guard case .illnessDecisionRequired(let details) = model.prescriptionState else {
+            return XCTFail("expected illnessDecisionRequired")
+        }
+        XCTAssertEqual(details["illness"]?.objectValue?["active"]?.boolValue, true)
+        XCTAssertEqual(
+            details["illness"]?.objectValue?["started_on"]?.stringValue, "2026-12-04"
+        )
+        XCTAssertEqual(details["can_recover"]?.boolValue, true)
+        XCTAssertNil(model.mutationError)
+    }
+
+    /// The chosen illness decision must reach the server as the flag the contract names, and
+    /// only the chosen flag: the two are mutually exclusive answers to one question.
+    func testIllnessRecoveryChoiceReachesTheServer() async {
+        var issueBodies: [[String: Any]] = []
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            case "/api/ios/v1/prescriptions":
+                let body = request.httpBody.flatMap {
+                    try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+                }
+                issueBodies.append(body ?? [:])
+                return (409, Data(Fixtures.illnessDecisionRequired.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        await model.issuePrescription(
+            readinessAck: true,
+            illnessRecovery: true,
+            idempotencyKey: "illness-recover"
+        )
+        let body = issueBodies.last
+        XCTAssertEqual(body?["illness_recovery"] as? Bool, true)
+        XCTAssertNil(body?["illness_ack"])
+
+        await model.issuePrescription(
+            readinessAck: true,
+            illnessAck: true,
+            idempotencyKey: "illness-train"
+        )
+        let trainingBody = issueBodies.last
+        XCTAssertEqual(trainingBody?["illness_ack"] as? Bool, true)
+        XCTAssertNil(trainingBody?["illness_recovery"])
+    }
+
+    /// A queued illness write is replayed like any other mutation. It used to have no replay
+    /// case, which both broke the build's exhaustive switch and would have stranded the entry,
+    /// blocking every later write.
+    func testQueuedIllnessWriteReplaysAndClearsTheJournal() async {
+        let journalURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("illness-journal-\(UUID().uuidString).json")
+        let journal = MutationJournal(fileURL: journalURL)
+        var offline = true
+        var replayKeys: [String] = []
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/illness":
+                if offline { throw URLError(.notConnectedToInternet) }
+                replayKeys.append(request.value(forHTTPHeaderField: "Idempotency-Key") ?? "")
+                return (200, Data(Fixtures.illnessStarted.utf8))
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport, journal: journal)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        await model.recordIllness("start", idempotencyKey: "illness-offline")
+        XCTAssertEqual(model.pendingMutations.count, 1)
+        XCTAssertEqual(model.pendingMutations.first?.kind, .illness)
+
+        offline = false
+        await model.recoverPendingMutations()
+
+        XCTAssertEqual(replayKeys, ["illness-offline"])
+        XCTAssertTrue(model.pendingMutations.isEmpty)
+    }
+
     func testProgressLoadsIntoModel() async {
         let transport = StubTransport { request in
             switch request.url?.path {

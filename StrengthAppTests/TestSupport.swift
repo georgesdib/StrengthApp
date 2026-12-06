@@ -192,7 +192,8 @@ enum Fixtures {
           "device_suppressed": false
         },
         "override": {"value": 0.9, "reason": "felt good"},
-        "context_flags": ["travel"]
+        "context_flags": ["travel"],
+        "illness": {"active": true, "started_on": "2026-11-05", "day_count": 3}
       },
       "readiness_score": {
         "on_date": "2026-11-07",
@@ -477,6 +478,30 @@ enum Fixtures {
         "score": null,
         "basis": "no readiness entry",
         "can_acknowledge": true
+      }
+    }
+    """#
+
+    /// The illness endpoint's acknowledgement, matching the server's `_ios_illness` body.
+    static let illnessStarted = #"""
+    {
+      "illness": {
+        "active": true,
+        "started_on": "2026-12-04",
+        "day_count": 3
+      }
+    }
+    """#
+
+    /// The prescription refusal the server returns while an episode is active and undecided.
+    static let illnessDecisionRequired = #"""
+    {
+      "error": "an illness episode is active; choose a recovery session or confirm training",
+      "code": "illness_decision_required",
+      "details": {
+        "illness": {"active": true, "started_on": "2026-12-04", "day_count": 3},
+        "can_recover": true,
+        "can_train": true
       }
     }
     """#

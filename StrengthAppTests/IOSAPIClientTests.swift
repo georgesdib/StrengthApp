@@ -404,6 +404,66 @@ final class IOSAPIClientTests: XCTestCase {
         XCTAssertEqual(today.readiness?.override?.reason, "felt good")
         XCTAssertEqual(today.readiness?.score?.status, "ready")
         XCTAssertEqual(today.readiness?.registryVersion, 3)
+        let illness = try XCTUnwrap(today.readiness?.illness)
+        XCTAssertTrue(illness.active)
+        XCTAssertEqual(illness.startedOn, "2026-11-05")
+        XCTAssertEqual(illness.dayCount, 3)
+    }
+
+    /// The inactive shape is what the server returns on every healthy day: no start date and a
+    /// zero day count. Decoding it proves the panel does not treat "no episode" as a failure.
+    func testTodayDecodesAnInactiveIllnessEpisode() async throws {
+        let body = #"""
+        {
+          "date": "2026-12-06",
+          "readiness": {
+            "on_date": "2026-12-06",
+            "known": true,
+            "illness": {"active": false, "started_on": null, "day_count": 0}
+          },
+          "active_workout": null
+        }
+        """#
+        let (client, _) = makeClient { _ in (200, Data(body.utf8)) }
+        let today = try await client.today(session: session)
+
+        let illness = try XCTUnwrap(today.readiness?.illness)
+        XCTAssertFalse(illness.active)
+        XCTAssertNil(illness.startedOn)
+        XCTAssertEqual(illness.dayCount, 0)
+    }
+
+    /// The episode is a server decision: the phone posts only the action and the idempotency key.
+    func testWriteIllnessPostsTheActionAndReturnsTheEpisode() async throws {
+        let (client, transport) = makeClient { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/illness")
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Authorization"),
+                "Bearer token-abc"
+            )
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Idempotency-Key"),
+                "illness-1"
+            )
+            let object = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            XCTAssertEqual(object?.count, 1)
+            XCTAssertEqual(object?["action"] as? String, "start")
+            return (200, Data(Fixtures.illnessStarted.utf8))
+        }
+
+        let response = try await client.writeIllness(
+            IllnessWriteRequest(action: "start"),
+            session: session,
+            idempotencyKey: "illness-1"
+        )
+
+        XCTAssertTrue(response.illness.active)
+        XCTAssertEqual(response.illness.startedOn, "2026-12-04")
+        XCTAssertEqual(response.illness.dayCount, 3)
+        XCTAssertEqual(transport.requests.count, 1)
     }
 
     func testReadinessSchemaFetchesTheRegistryWithBearerAuth() async throws {

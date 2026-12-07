@@ -37,7 +37,7 @@ final class HealthKitBodyweightService: HealthKitBodyweightProviding {
             ) { _, error in
                 if let error {
                     continuation.resume(
-                        throwing: HealthKitBodyweightError.query(error.localizedDescription)
+                        throwing: HealthKitBodyweightError.mapped(error)
                     )
                 } else {
                     continuation.resume()
@@ -74,7 +74,7 @@ final class HealthKitBodyweightService: HealthKitBodyweightProviding {
             ) { _, samples, error in
                 if let error {
                     continuation.resume(
-                        throwing: HealthKitBodyweightError.query(error.localizedDescription)
+                        throwing: HealthKitBodyweightError.mapped(error)
                     )
                     return
                 }
@@ -103,5 +103,15 @@ final class HealthKitBodyweightService: HealthKitBodyweightProviding {
             sourceModel: device?.model,
             sourceManufacturer: device?.manufacturer
         )
+    }
+}
+
+extension HealthKitBodyweightError {
+    /// Map a store failure to the app's error type. A locked store is kept apart from a real
+    /// query failure because it is retried on the next unlock, not reported.
+    static func mapped(_ error: Error) -> HealthKitBodyweightError {
+        HealthKitStoreLock.isLocked(error)
+            ? .databaseInaccessible
+            : .query(error.localizedDescription)
     }
 }

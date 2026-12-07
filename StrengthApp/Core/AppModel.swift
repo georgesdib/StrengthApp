@@ -373,6 +373,12 @@ final class AppModel: ObservableObject {
     private var workoutRefreshGrace = false
     private var healthKitOperation = OperationKey<HealthKitBodyweightRequest>()
     private var healthKitFollowUp = false
+    /// The message the last HealthKit import put in `mutationError`.
+    ///
+    /// It is remembered so that a later sync which completes clears exactly that banner and never
+    /// an error another operation raised. Health failures used to stay on Today until the app was
+    /// force quit, because nothing superseded them.
+    private var healthKitMutationError: String?
     private var networkMonitor: NetworkMonitor?
     private var restDoneCancellable: AnyCancellable?
     private var restActivityCancellable: AnyCancellable?
@@ -639,6 +645,17 @@ final class AppModel: ObservableObject {
         }
         if complete {
             healthKitDefaults.set(stamp, forKey: Self.healthKitSyncStampKey)
+            clearSupersededHealthKitMutationError()
+        }
+    }
+
+    /// A health sync that completes supersedes the failure that stopped the previous one, so the
+    /// banner its failed run left on Today is cleared. Any other mutation error is left alone.
+    private func clearSupersededHealthKitMutationError() {
+        guard let recorded = healthKitMutationError else { return }
+        healthKitMutationError = nil
+        if mutationError == recorded {
+            _ = apply(.mutationErrorCleared)
         }
     }
 
@@ -698,6 +715,11 @@ final class AppModel: ObservableObject {
             // A transport or validation failure is eligible for retry: the coordinator advances
             // each cursor only after its own half was accepted, so a confirmed half is kept.
             refreshActivityQuarantine()
+            if let activity = error as? HealthKitActivityError, activity.isTransientLock {
+                // A locked store is not a cursor or data problem. Leave the warning area as it
+                // was and let the next activation, after the unlock, retry the run.
+                return false
+            }
             activitySyncNeedsAttention = true
             activitySyncMessage = "Sync stopped before all data was confirmed: "
                 + "\(error.localizedDescription) The next sync retries from the last saved cursor."
@@ -2533,8 +2555,15 @@ final class AppModel: ObservableObject {
             }
             return outcome.succeeded
         } catch {
+            if let bodyweight = error as? HealthKitBodyweightError, bodyweight.isTransientLock {
+                // The store cannot be read while the iPhone is locked; the request and the stored
+                // sample are intact. Nothing is reported and the day stays unstamped, so the next
+                // activation, after the unlock, retries it.
+                return false
+            }
             healthKitState = .importError(message(for: error))
             handleMutation(error)
+            healthKitMutationError = mutationError
             return false
         }
     }

@@ -25,6 +25,13 @@ complete is not stamped, so the next activation retries it. **Sync now** in Sett
 Cardio screen forces a run; the automatic run never prompts. An unchanged bodyweight sample is not
 re-posted, because the server already holds it by HealthKit UUID.
 
+A locked iPhone is not a sync failure. HealthKit refuses the read with
+`HKError.errorDatabaseInaccessible` while the store's data is protected, so the run is not stamped
+and nothing is shown on Today: the next activation, after the unlock, retries it. Both halves map
+that one code through `HealthKitStoreLock`, so a locked phone never produces an error banner. The
+sync also owns any banner it does raise: a failed run puts its message on Today, and the next run
+that completes clears exactly that message, so it no longer survives until the app is relaunched.
+
 Because read authorisation cannot be queried per type, the watch requests its full read scope at
 every session start; HealthKit prompts only for types that are still undetermined. That is how a
 newly added scope (active energy) reaches someone who already granted workout access.
@@ -150,8 +157,9 @@ last workout.
 
 ## 7. Behaviour authority and tests
 
-- The Phase 2 suite — bodyweight selection, the bodyweight-only upload shape and the
-  empty-never-denied rule.
+- The Phase 2 suite — bodyweight selection, the bodyweight-only upload shape, the
+  empty-never-denied rule, a locked store retried instead of reported, and a completed sync that
+  clears the error its failed run left.
 - `StrengthAppTests/WatchHealthKitFinalizerTests.swift` — the watch's exactly-once workout save.
 - `StrengthAppTests/FakePhoneHealthKitWorkoutWriter.swift` and the Phase 2 suite — the phone saves
   one workout at finish, and no save happens without write authorisation.

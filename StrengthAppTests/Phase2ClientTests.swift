@@ -494,6 +494,86 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(posts, 2)
     }
 
+    /// A locked iPhone cannot be read, but that is not a sync failure: the raw HealthKit error must
+    /// not reach Today and the run must not be stamped, so the next activation retries it.
+    func testALockedHealthStoreIsRetriedInsteadOfReported() async {
+        let fake = FakeHealthKitBodyweightProvider()
+        fake.selection = healthKitSelection()
+        fake.error = HealthKitBodyweightError.databaseInaccessible
+        var posts = 0
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            case "/api/ios/v1/healthkit/readiness":
+                posts += 1
+                return (200, Data("{}".utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, healthKit: fake, healthKitEnabled: true
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+
+        XCTAssertEqual(posts, 0)
+        XCTAssertNil(model.mutationError, "a locked store is retried, never reported")
+        XCTAssertEqual(model.healthKitState, .enabled)
+
+        // The unlock happens: the same day runs again because the failed run was not stamped.
+        fake.error = nil
+        await model.syncHealthKit()
+
+        XCTAssertEqual(posts, 1)
+        XCTAssertEqual(model.healthKitState, .eligibleSample)
+        XCTAssertNil(model.mutationError)
+    }
+
+    /// An import that fails leaves its message on Today. A later sync that completes supersedes it,
+    /// so the banner disappears without force-quitting the app.
+    func testASuccessfulHealthSyncClearsTheErrorItsFailedRunLeft() async {
+        let fake = FakeHealthKitBodyweightProvider()
+        fake.selection = healthKitSelection()
+        var posts = 0
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            case "/api/ios/v1/healthkit/readiness":
+                posts += 1
+                return (200, Data("{}".utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, healthKit: fake, healthKitEnabled: true
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        XCTAssertEqual(posts, 1)
+
+        fake.error = HealthKitBodyweightError.query("HealthKit could not be read.")
+        await model.syncHealthKit(force: true, authorize: true)
+        XCTAssertEqual(model.mutationError, "HealthKit could not be read.")
+
+        // The same weigh-in is not re-posted, but the run completes, so the stale banner clears.
+        fake.error = nil
+        await model.syncHealthKit(force: true, authorize: true)
+
+        XCTAssertEqual(posts, 1)
+        XCTAssertNil(model.mutationError)
+        XCTAssertEqual(model.healthKitState, .eligibleSample)
+    }
+
     func testLaunchAsksAgainWhenWorkoutWriteAccessIsUndetermined() async {
         // A reinstall clears the HealthKit record while the bodyweight opt-in survives, so the
         // app must re-ask on its own; otherwise the phone silently stops saving workouts.

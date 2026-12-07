@@ -135,6 +135,9 @@ enum HealthKitBodyweightState: Equatable {
 enum HealthKitBodyweightError: LocalizedError {
     case unavailable
     case query(String)
+    /// The store refused the read because its data is protected while the iPhone is locked.
+    /// Nothing is wrong with the request or the stored sample, so this is retried, not reported.
+    case databaseInaccessible
 
     var errorDescription: String? {
         switch self {
@@ -142,7 +145,17 @@ enum HealthKitBodyweightError: LocalizedError {
             return "HealthKit is not available on this device."
         case .query(let message):
             return message
+        case .databaseInaccessible:
+            return "Health data is protected while the iPhone is locked."
+                + " The sync resumes after the next unlock."
         }
+    }
+
+    /// True when the failure says the store was locked, not that the request or the data is
+    /// wrong. The caller retries those instead of showing a message.
+    var isTransientLock: Bool {
+        if case .databaseInaccessible = self { return true }
+        return false
     }
 }
 

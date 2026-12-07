@@ -6,13 +6,33 @@ enum HealthKitActivityError: LocalizedError {
     case unavailable
     case denied
     case query(String)
+    /// The store refused the read because its data is protected while the iPhone is locked.
+    /// Nothing is wrong with the cursor or the stored records, so the sync retries it.
+    case databaseInaccessible
 
     var errorDescription: String? {
         switch self {
         case .unavailable: return "Health data is not available on this device."
         case .denied: return "Health access was not granted for workouts, heart rate, active energy and daily activity."
         case .query(let message): return message
+        case .databaseInaccessible:
+            return "Health data is protected while the iPhone is locked."
         }
+    }
+
+    /// True when the failure says the store was locked, not that the request or the data is
+    /// wrong. The caller retries those instead of showing a message.
+    var isTransientLock: Bool {
+        if case .databaseInaccessible = self { return true }
+        return false
+    }
+
+    /// Map a store failure to the app's error type. A locked store is kept apart from a real
+    /// query failure because it is retried on the next unlock, not reported.
+    static func mapped(_ error: Error) -> HealthKitActivityError {
+        HealthKitStoreLock.isLocked(error)
+            ? .databaseInaccessible
+            : .query(error.localizedDescription)
     }
 }
 
@@ -281,7 +301,7 @@ final class HealthKitActivityService: HealthKitActivityProviding {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             store.requestAuthorization(toShare: [], read: read) { _, error in
                 if let error {
-                    continuation.resume(throwing: HealthKitActivityError.query(error.localizedDescription))
+                    continuation.resume(throwing: HealthKitActivityError.mapped(error))
                 } else {
                     continuation.resume()
                 }
@@ -353,7 +373,7 @@ final class HealthKitActivityService: HealthKitActivityProviding {
                 sortDescriptors: nil
             ) { _, results, error in
                 if let error {
-                    continuation.resume(throwing: HealthKitActivityError.query(error.localizedDescription))
+                    continuation.resume(throwing: HealthKitActivityError.mapped(error))
                 } else {
                     continuation.resume(returning: results as? [HKQuantitySample] ?? [])
                 }
@@ -385,7 +405,7 @@ final class HealthKitActivityService: HealthKitActivityProviding {
                 sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
             ) { _, results, error in
                 if let error {
-                    continuation.resume(throwing: HealthKitActivityError.query(error.localizedDescription))
+                    continuation.resume(throwing: HealthKitActivityError.mapped(error))
                 } else {
                     continuation.resume(returning: results as? [HKWorkout] ?? [])
                 }
@@ -438,7 +458,7 @@ final class HealthKitActivityService: HealthKitActivityProviding {
                 sortDescriptors: [NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)]
             ) { _, results, error in
                 if let error {
-                    continuation.resume(throwing: HealthKitActivityError.query(error.localizedDescription))
+                    continuation.resume(throwing: HealthKitActivityError.mapped(error))
                 } else {
                     continuation.resume(returning: results as? [HKQuantitySample] ?? [])
                 }
@@ -473,7 +493,7 @@ final class HealthKitActivityService: HealthKitActivityProviding {
                 sortDescriptors: nil
             ) { _, results, error in
                 if let error {
-                    continuation.resume(throwing: HealthKitActivityError.query(error.localizedDescription))
+                    continuation.resume(throwing: HealthKitActivityError.mapped(error))
                 } else {
                     continuation.resume(returning: results as? [HKQuantitySample] ?? [])
                 }

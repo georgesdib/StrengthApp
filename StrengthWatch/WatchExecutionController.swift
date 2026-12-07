@@ -67,6 +67,8 @@ final class WatchExecutionController: ObservableObject {
     @Published private(set) var isSyncing = false
     private var syncInFlight = 0
     @Published private(set) var authorization: LivenessAuthorization = .notDetermined
+    /// Workout and effort write separately, for Settings and diagnostics.
+    @Published private(set) var healthKitAuthorization: WatchHealthKitAuthorizationStatus = .unavailable
     @Published private(set) var canUndo = false
     @Published private(set) var activeSet: ActiveSet?
     @Published private(set) var exerciseItemIndex: Int?
@@ -191,6 +193,7 @@ final class WatchExecutionController: ObservableObject {
                 // old gate on authorizationStatus therefore skipped the request at app open and
                 // the first prompt appeared only when a workout was started.
                 authorization = await anchor.requestAuthorization()
+                healthKitAuthorization = anchor.authorizationDetail
             }
             // A finished session must not start a new builder: that builder belongs to this
             // launch, not to the workout being recovered (contract §12.3).
@@ -381,6 +384,7 @@ final class WatchExecutionController: ObservableObject {
             // that are still undetermined.
             let status = await anchor.requestAuthorization()
             authorization = status
+            healthKitAuthorization = anchor.authorizationDetail
             guard status == .authorized else {
                 return failStart("Enable Health access on the watch to log here, or log this workout on the iPhone.")
             }
@@ -1120,6 +1124,7 @@ final class WatchExecutionController: ObservableObject {
         guard !liveness.isRunning else { return }
         let status = await anchor.authorizationStatus()
         authorization = status
+        healthKitAuthorization = anchor.authorizationDetail
         guard status == .authorized else {
             liveness.authorizationUnavailable()
             return

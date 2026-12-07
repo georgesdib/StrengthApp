@@ -33,11 +33,27 @@ asked not to spend time on a simulator acceptance run for this batch.
 - A chosen Home scene asks **Run scene** or **Skip** before it runs, on the phone and the watch, by
   default. The workout start or finish is not delayed; the Shortcut is held until the choice. The
   switch is **Settings → Workout automation → Home scenes → Confirm before running a scene**.
+- HealthKit authorization has one owner per device. The phone's full request runs only from the
+  switch and **Sync now**; the finish path requests workout write only. Launch, foreground and the
+  automatic sync never prompt. The watch requires workout write, treats effort write as optional,
+  and shows both states in Watch Settings.
+
+## Entitlement audit (2026-12-07)
+
+- Bundle identifiers are stable: app `com.georgesdibpersonalteam.StrengthApp`, watch
+  `…StrengthApp.watchkitapp`, widgets `…StrengthApp.widgets`.
+- HealthKit is enabled on the phone and watch entitlements; both targets carry the Health usage
+  strings.
+- The phone entitlement also carries `health-records` access and
+  `healthkit.background-delivery`, which the current code does not use. They were left unchanged:
+  they are a pre-existing scope question, not an identity inconsistency.
+- No identifiers, entitlements or signing settings were changed.
 
 ## Automated
 
-- [x] Focused tests: `WorkoutAutomationTests`, `WatchMirrorTests`, `WatchExecutionEngineTests`,
-      `WatchWorkoutStatusTests`, `RestTimerTests` and the finish flow — 107 tests, 0 failures.
+- [x] Focused tests: `HealthKitAuthorizationCoordinatorTests`, `WorkoutAutomationTests`,
+      `WatchMirrorTests`, `WatchExecutionEngineTests`, `WatchWorkoutStatusTests`, `RestTimerTests`
+      and the finish/Health sync flows — 115 tests, 0 failures.
 - [x] `StrengthApp` and `StrengthWatch` schemes build with zero compiler warnings.
 - [ ] Full `scripts/ci.sh` gate for this tree was not completed; the simulator test runner hung
       before attaching and the owner said a simulator run was not needed.
@@ -75,5 +91,12 @@ asked not to spend time on a simulator acceptance run for this batch.
       or finishes immediately.
 - [ ] Turn **Confirm before running a scene** off: the scene runs directly. Turn it back on and
       repeat on the watch; the watch prompt appears and the choice reaches the wrist.
+- [ ] With workout write undetermined, opening or foregrounding the app does not prompt. **Sync
+      now** shows the full Health sheet; finishing a session asks only for workout write.
+- [ ] Deny effort write but allow workout write on the watch. A session starts and saves its
+      workout; no effort is written; **Watch Settings** shows Workout Allowed / Effort Not allowed.
+- [ ] Deny workout write on the watch. The existing “Enable Health access” start refusal appears.
+- [ ] With a read grant missing, the automatic sync does not prompt; it reports no data rather than
+      claiming a denial.
 
 Owner sign-off: pending.

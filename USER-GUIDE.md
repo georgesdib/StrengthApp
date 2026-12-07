@@ -363,10 +363,11 @@ below).
 HealthKit sync is one opt-in switch in Settings, off by default. Turning it on asks HealthKit for
 bodyweight, the recorded-activity types and permission to save one workout; the sync then runs
 automatically at most once per day when you open the app, and **Sync now** in Settings (or on the
-Cardio screen) forces another run. There is no import button on Today. The finish path asks for
-the workout write on its own when HealthKit has no decision yet, so a session can be saved even if
-the sync switch was never turned on. If the save is refused or fails, the session report and
-**Settings → HealthKit** say why instead of failing silently.
+Cardio screen) forces another run. There is no import button on Today. The full Health access
+request is made only by the switch and **Sync now**; the automatic daily sync never prompts. The
+finish path asks only for the workout write when HealthKit has no decision yet, so a session can
+be saved even if the sync switch was never turned on. If the save is refused or fails, the session
+report and **Settings → HealthKit** say why instead of failing silently.
 
 The bodyweight half sends the newest eligible bodyweight sample, at most 30 days old, to the
 server's existing bodyweight endpoint. The recorded-activity half sends the workouts, workout heart

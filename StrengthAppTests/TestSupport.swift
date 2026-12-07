@@ -1,4 +1,5 @@
 import Foundation
+import HealthKit
 import Security
 import XCTest
 
@@ -135,17 +136,35 @@ final class TestCounter: @unchecked Sendable {
     }
 }
 
+final class FakePhoneHealthKitAuthorizationCoordinator: PhoneHealthKitAuthorizationCoordinating {
+    var isAvailable = true
+    var workoutWriteStatus: HKAuthorizationStatus = .sharingAuthorized
+    var needsWorkoutWriteAuthorization = false
+    private(set) var fullRequests = 0
+    private(set) var workoutWriteRequests = 0
+
+    func requestFullAuthorization() async throws {
+        fullRequests += 1
+    }
+
+    func requestWorkoutWriteAuthorization() async throws {
+        workoutWriteRequests += 1
+    }
+}
+
 final class FakeHealthKitBodyweightProvider: HealthKitBodyweightProviding {
     var isAvailable = true
     var needsWorkoutWriteAuthorization = false
     var authorizationRequests = 0
     var selectionCalls = 0
     var selection = HealthKitBodyweightSelection(bodyweight: nil)
+    /// Selection/query failure; the request path keeps its own error so the two are not conflated.
     var error: Error?
+    var authorizationError: Error?
 
     func requestAuthorization() async throws {
         authorizationRequests += 1
-        if let error { throw error }
+        if let authorizationError { throw authorizationError }
     }
 
     func selectBodyweight(now: Date) async throws -> HealthKitBodyweightSelection {

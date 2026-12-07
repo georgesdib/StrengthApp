@@ -17,10 +17,27 @@ Read this before changing any HealthKit code.
 | iPhone — recorded activity | Workouts, heart rate, active energy, VO₂max, workout effort score, Apple's average METs, step count, standing time | One strength-training workout when a session finishes and the watch was not recording |
 | Watch — workout execution | Heart rate and active energy, during a running workout session | One strength-training workout, one workout effort score; also when the phone finishes a session it recorded |
 
-The two iPhone halves run as **one sync**. The HealthKit switch asks for body weight, the
-recorded-activity read types and workout write in one prompt; the finish writer also asks for
-workout write on its own when HealthKit has no decision yet, so saving the session does not depend
-on that switch. The sync then runs at most once per server day when the app opens: the stamp
+### Authorisation ownership
+
+- **One coordinator per device.** `PhoneHealthKitAuthorizationCoordinator` owns the phone's single
+  full specification and a workout-write-only profile. `WatchHealthKitAuthorizationCoordinator`
+  owns the watch's required and optional write types. Services and the finish writer delegate;
+  none constructs its own type set.
+- **The phone full request** is body mass, workouts, heart rate, active energy, VO₂max, steps,
+  Apple stand time and workout effort score read, plus workout write. HRV SDNN and resting heart
+  rate are deliberately **not** requested: this client does not read them. The request is issued
+  only from the HealthKit switch and **Sync now**.
+- **The phone finish request** is workout write only. Finishing never widens the read consent.
+- **The watch request** is workout and effort write, heart rate and active energy read. Workout
+  write is required to start; effort write is optional and its denial is shown in Watch Settings
+  without blocking a session.
+- Read authorisation cannot be queried per type, so a completed request is not proof of read
+  access. Write authorisation is queryable; only the write paths use
+  `authorizationStatus(for:)`.
+
+The two iPhone halves run as **one sync**. The HealthKit switch asks for the full specification
+above in one prompt; the finish writer also asks for workout write on its own when HealthKit has no
+decision yet, so saving the session does not depend on that switch. The sync then runs at most once per server day when the app opens: the stamp
 is scoped to the backend identity, so re-pairing starts a fresh day, and a run that does not
 complete is not stamped, so the next activation retries it. **Sync now** in Settings or on the
 Cardio screen forces a run; the automatic run never prompts. An unchanged bodyweight sample is not
@@ -33,9 +50,10 @@ that one code through `HealthKitStoreLock`, so a locked phone never produces an 
 sync also owns any banner it does raise: a failed run puts its message on Today, and the next run
 that completes clears exactly that message, so it no longer survives until the app is relaunched.
 
-Because read authorisation cannot be queried per type, the watch requests its full read scope at
-every session start; HealthKit prompts only for types that are still undetermined. That is how a
-newly added scope (active energy) reaches someone who already granted workout access.
+Because read authorisation cannot be queried per type, the watch coordinator requests its full
+scope at app open and at session start; HealthKit prompts only for types that are still
+undetermined. That is how a newly added scope (active energy) reaches someone who already granted
+workout access.
 
 The live builder owns the save. The watch saves its workout whenever it recorded the session, so
 the heart rate and active energy stay on the record. When the phone finishes a session the watch
@@ -53,10 +71,11 @@ The phone writer asks for workout write itself when `authorizationStatus(for: .w
 `notDetermined`, so a person who never turned on the bodyweight/activity switch still gets the
 workout saved. A denial is not deferred; the report and Settings show why the record is missing.
 
-Write authorisation is also the one grant that a bundle replacement clears while the bodyweight
-opt-in (app defaults) survives, which used to leave the phone saving nothing and saying nothing.
-The watch asks when the app opens rather than at session start. HealthKit prompts only for types
-still undetermined, so a granted or denied scope is never re-asked; a denial stays a Settings
+A bundle replacement clears the HealthKit record while the bodyweight opt-in (app defaults)
+survives. The app no longer prompts on launch or foreground: the next explicit HealthKit action
+(the switch or **Sync now**) requests the full specification, and the next finish requests workout
+write, so the silent-save gap is closed without an unprompted sheet. HealthKit prompts only for
+types still undetermined, so a granted or denied scope is never re-asked; a denial stays a Settings
 matter. Both targets carry `NSHealthUpdateUsageDescription` because both request workout write;
 without it HealthKit fails the request instead of showing the sheet.
 

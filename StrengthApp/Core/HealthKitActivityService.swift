@@ -77,6 +77,7 @@ final class HealthKitActivityService: HealthKitActivityProviding {
 
     private let store = HKHealthStore()
     private let defaults: UserDefaults
+    private let authorization: any PhoneHealthKitAuthorizationCoordinating
     private let sampleCursorKey = "healthkit.activity.samplesSyncedAt.v2"
     private let workoutCursorKey = "healthkit.activity.workoutsSyncedAt.v2"
     private let intervalStoreKey = "healthkit.activity.uploadedWorkoutIntervals.v1"
@@ -94,8 +95,12 @@ final class HealthKitActivityService: HealthKitActivityProviding {
     /// Enough to cover the seven-day sample window plus the recovery tail and a late sync.
     private let intervalRetention: TimeInterval = 14 * 24 * 60 * 60
 
-    init(defaults: UserDefaults = .standard) {
+    init(
+        defaults: UserDefaults = .standard,
+        authorization: (any PhoneHealthKitAuthorizationCoordinating)? = nil
+    ) {
         self.defaults = defaults
+        self.authorization = authorization ?? PhoneHealthKitAuthorizationCoordinator()
     }
 
     /// Reset every persisted activity watermark when the destination backend changes.
@@ -280,33 +285,10 @@ final class HealthKitActivityService: HealthKitActivityProviding {
         intervals.first { $0.start <= date && date <= $0.tailEnd }
     }
 
+    /// Delegates to the phone's one authorisation specification. The same opt-in covers the
+    /// activity reads; this service never builds a read set of its own.
     func requestAuthorization() async throws {
-        guard isAvailable else { throw HealthKitActivityError.unavailable }
-        guard let heartRate = HKObjectType.quantityType(forIdentifier: .heartRate) else {
-            throw HealthKitActivityError.unavailable
-        }
-        var read: Set<HKObjectType> = [HKObjectType.workoutType(), heartRate]
-        // Workout statistics for active energy are only returned when the app may read the type.
-        if let activeEnergy = HKObjectType.quantityType(forIdentifier: .activeEnergyBurned) {
-            read.insert(activeEnergy)
-        }
-        if let vo2max = HKObjectType.quantityType(forIdentifier: .vo2Max) { read.insert(vo2max) }
-        // Steps and standing time feed the periodic measurement log. They ride the activity
-        // sync so the same consent switch and the same per-item tolerance cover them.
-        if let steps = HKObjectType.quantityType(forIdentifier: .stepCount) { read.insert(steps) }
-        if let stand = HKObjectType.quantityType(forIdentifier: .appleStandTime) { read.insert(stand) }
-        if let effort = HKObjectType.quantityType(forIdentifier: .workoutEffortScore) {
-            read.insert(effort)
-        }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            store.requestAuthorization(toShare: [], read: read) { _, error in
-                if let error {
-                    continuation.resume(throwing: HealthKitActivityError.mapped(error))
-                } else {
-                    continuation.resume()
-                }
-            }
-        }
+        try await authorization.requestFullAuthorization()
     }
 
     func fetchBatch(now: Date = Date()) async throws -> HealthKitActivityBatch {

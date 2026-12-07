@@ -6,44 +6,30 @@ import StrengthCore
 /// delivery. Query failures are surfaced; an empty result is never interpreted as denied access.
 final class HealthKitBodyweightService: HealthKitBodyweightProviding {
     private let store: HKHealthStore
+    private let authorization: any PhoneHealthKitAuthorizationCoordinating
 
-    init(store: HKHealthStore = HKHealthStore()) {
+    init(
+        store: HKHealthStore = HKHealthStore(),
+        authorization: (any PhoneHealthKitAuthorizationCoordinating)? = nil
+    ) {
         self.store = store
+        self.authorization = authorization
+            ?? PhoneHealthKitAuthorizationCoordinator(store: store)
     }
 
-    var isAvailable: Bool {
-        HKHealthStore.isHealthDataAvailable()
-    }
+    var isAvailable: Bool { authorization.isAvailable }
 
     /// Write authorisation is queryable (read is not). "Not determined" means the store has no
     /// record of a decision: the app may ask again without re-prompting someone who already
     /// answered, and a denial stays a denial that only Settings can change.
     var needsWorkoutWriteAuthorization: Bool {
-        guard isAvailable else { return false }
-        return store.authorizationStatus(for: HKObjectType.workoutType()) == .notDetermined
+        authorization.needsWorkoutWriteAuthorization
     }
 
+    /// Delegates to the phone's one authorisation specification. The opt-in covers bodyweight
+    /// read, the recorded-activity reads and workout write in a single prompt.
     func requestAuthorization() async throws {
-        guard isAvailable else { throw HealthKitBodyweightError.unavailable }
-        guard let bodyMass = HKObjectType.quantityType(forIdentifier: .bodyMass) else {
-            throw HealthKitBodyweightError.unavailable
-        }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            // The same opt-in that enables bodyweight import also grants the phone permission
-            // to save the one HealthKit workout it writes when it finishes a session (D11/C3).
-            store.requestAuthorization(
-                toShare: [HKObjectType.workoutType()],
-                read: [bodyMass]
-            ) { _, error in
-                if let error {
-                    continuation.resume(
-                        throwing: HealthKitBodyweightError.mapped(error)
-                    )
-                } else {
-                    continuation.resume()
-                }
-            }
-        }
+        try await authorization.requestFullAuthorization()
     }
 
     func selectBodyweight(now: Date) async throws -> HealthKitBodyweightSelection {

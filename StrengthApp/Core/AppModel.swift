@@ -426,8 +426,15 @@ final class AppModel: ObservableObject {
     ) {
         let store = store ?? PairedStore()
         store.migrateServerConfigurationIfNeeded()
-        let bodyweight = healthKit ?? HealthKitBodyweightService()
-        let activity = HealthKitActivityService(defaults: healthKitDefaults)
+        // One authorisation owner for the device. The services and the finish writer share it, so
+        // no user-visible request is built from a service-local type set.
+        let healthKitAuthorization = PhoneHealthKitAuthorizationCoordinator()
+        let bodyweight = healthKit
+            ?? HealthKitBodyweightService(authorization: healthKitAuthorization)
+        let activity = HealthKitActivityService(
+            defaults: healthKitDefaults,
+            authorization: healthKitAuthorization
+        )
         let enabled = healthKitDefaults.bool(forKey: Self.healthKitDefaultsKey)
         let captureStore = offlineStore ?? OfflineCaptureStore()
         let resolvedAutomation = automation ?? WorkoutAutomation.shared
@@ -470,7 +477,8 @@ final class AppModel: ObservableObject {
         self.offlineStore = captureStore
         self.exerciseCatalogueCache = exerciseCatalogueCache ?? ExerciseCatalogueCache()
         self.automation = resolvedAutomation
-        self.phoneHealthKitWriter = phoneHealthKitWriter ?? PhoneHealthKitWorkoutWriter()
+        self.phoneHealthKitWriter = phoneHealthKitWriter
+            ?? PhoneHealthKitWorkoutWriter(authorization: healthKitAuthorization)
         self.deepSeekKeyPresent = ((try? self.deepSeekKeyStore.load()) ?? nil)?.isEmpty == false
         self.healthKitEnabled = enabled
         self.healthKitState = enabled
@@ -635,8 +643,8 @@ final class AppModel: ObservableObject {
     /// authorisation: the Settings switch owns that, and an unauthorised read returns nothing.
     /// - Parameters:
     ///   - force: ignore the once-per-server-day stamp (the Settings and Cardio buttons).
-    ///   - authorize: ask HealthKit for the recorded-activity types. Only a user action may prompt,
-    ///     so automatic runs pass false and simply find nothing until the switch has asked.
+    ///   - authorize: issue the one full HealthKit request. Only a user action may prompt, so
+    ///     automatic runs pass false and simply find nothing until the switch has asked.
     func syncHealthKit(force: Bool = false, authorize: Bool = false) async {
         guard healthKitEnabled, let session, let day = today?.date, !isSyncingHealthKit else {
             return
@@ -645,15 +653,21 @@ final class AppModel: ObservableObject {
         if !force, healthKitDefaults.string(forKey: Self.healthKitSyncStampKey) == stamp {
             return
         }
+        if authorize {
+            do {
+                try await healthKit.requestAuthorization()
+            } catch {
+                healthKitState = .importError(message(for: error))
+                return
+            }
+        }
         isSyncingHealthKit = true
         activitySyncMessage = nil
         defer { isSyncingHealthKit = false }
 
         var complete = await importHealthKit()
         if canSyncActivity {
-            let activityComplete = await runRecordedActivitySync(
-                session: session, authorize: authorize
-            )
+            let activityComplete = await runRecordedActivitySync(session: session)
             complete = complete && activityComplete
         }
         if complete {
@@ -683,11 +697,8 @@ final class AppModel: ObservableObject {
 
     /// The recorded-activity half. Returns true when the run completed without an error, including
     /// a partial ingestion: rejected items are quarantined and must not force another run today.
-    private func runRecordedActivitySync(session: IOSSession, authorize: Bool) async -> Bool {
+    private func runRecordedActivitySync(session: IOSSession) async -> Bool {
         do {
-            if authorize {
-                try await healthKitActivity.requestAuthorization()
-            }
             let now = Date()
             let report = try await HealthKitActivitySync(
                 client: client, activity: healthKitActivity
@@ -993,9 +1004,6 @@ final class AppModel: ObservableObject {
         pairedServerURL = baseURL.absoluteString
         pairingLabelText = pairedDevice.label
         phase = .paired
-        // Launch is the earliest point that can re-ask: the sheet is rare (only after the
-        // store lost its decision) and it appears before any workout can need the grant.
-        await reauthorizeHealthKitIfNeeded()
         if let session {
             watchPairing.currentWorkout = { [weak self] in self?.activeWorkout }
             watchPairing.onRelayedWorkout = { [weak self] workout in
@@ -1342,7 +1350,6 @@ final class AppModel: ObservableObject {
         if resumeStoredPairingIfNeeded() {
             await refresh()
         }
-        await reauthorizeHealthKitIfNeeded()
         // At most once per server day; the stamp makes the other activations cheap no-ops.
         await syncHealthKit()
         drainRestActivityChanges()
@@ -2405,26 +2412,6 @@ final class AppModel: ObservableObject {
 
     // MARK: HealthKit bodyweight (Phase 3A)
 
-    /// Ask for workout write access again when the store has no decision on record.
-    ///
-    /// The bodyweight opt-in lives in this app's defaults and survives an upgrade, but HealthKit
-    /// authorisation does not: replacing the bundle clears the grant, and because the toggle was
-    /// already on, nothing used to re-ask. The phone then stopped saving workouts with only a
-    /// log line to show for it. Asking here is safe to repeat: HealthKit prompts only for types
-    /// that are still undetermined, and a denial is left to Settings rather than asked twice.
-    func reauthorizeHealthKitIfNeeded() async {
-        guard healthKitEnabled, healthKit.isAvailable,
-              healthKit.needsWorkoutWriteAuthorization else { return }
-        do {
-            try await healthKit.requestAuthorization()
-            if case .importError = healthKitState {
-                healthKitState = .enabled
-            }
-        } catch {
-            healthKitState = .importError(message(for: error))
-        }
-    }
-
     func setHealthKitEnabled(_ enabled: Bool) async {
         guard enabled != healthKitEnabled else { return }
         if !enabled {
@@ -2450,16 +2437,8 @@ final class AppModel: ObservableObject {
             healthKitState = .importError(message(for: error))
             return
         }
-        // One switch covers both halves, so ask for the recorded-activity types here too. Only a
-        // deliberate action may prompt: the automatic sync never does.
-        if canSyncActivity {
-            do {
-                try await healthKitActivity.requestAuthorization()
-            } catch {
-                activitySyncMessage = error.localizedDescription
-                activitySyncNeedsAttention = true
-            }
-        }
+        // The one full request above already covered the recorded-activity reads; a separate
+        // service-local request would be a second prompt for the same switch.
         await syncHealthKit(force: true)
     }
 

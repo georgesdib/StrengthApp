@@ -24,11 +24,17 @@ protocol PhoneHealthKitWorkoutWriting: AnyObject {
 @MainActor
 final class PhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
     private let store: HKHealthStore
+    private let authorization: any PhoneHealthKitAuthorizationCoordinating
     private let logger = Logger(subsystem: "StrengthApp", category: "healthkit-writer")
     private var savedWorkoutIDs: Set<String> = []
 
-    init(store: HKHealthStore = HKHealthStore()) {
+    init(
+        store: HKHealthStore = HKHealthStore(),
+        authorization: (any PhoneHealthKitAuthorizationCoordinating)? = nil
+    ) {
         self.store = store
+        self.authorization = authorization
+            ?? PhoneHealthKitAuthorizationCoordinator(store: store)
     }
 
     func save(
@@ -44,23 +50,19 @@ final class PhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
         }
         guard !savedWorkoutIDs.contains(workoutID) else { return .saved }
 
-        // Finishing owns this write, so ask for it here rather than depending on the bodyweight
-        // import switch, which was the only place that ever requested workout write. HealthKit
-        // prompts only while the grant is still undetermined; a denial is left to Settings.
-        if store.authorizationStatus(for: HKObjectType.workoutType()) == .notDetermined {
+        // Finishing owns this write, so ask for the workout-write profile here rather than
+        // depending on the import switch. The coordinator owns the type set; HealthKit prompts
+        // only while the grant is undetermined, and a denial is left to Settings.
+        if authorization.needsWorkoutWriteAuthorization {
             do {
-                try await store.requestAuthorization(
-                    toShare: [HKObjectType.workoutType()],
-                    read: []
-                )
+                try await authorization.requestWorkoutWriteAuthorization()
             } catch {
                 logger.notice(
                     "phone HealthKit write authorisation request failed: \(error.localizedDescription, privacy: .public)"
                 )
             }
         }
-        guard store.authorizationStatus(for: HKObjectType.workoutType())
-            == .sharingAuthorized else {
+        guard authorization.workoutWriteStatus == .sharingAuthorized else {
             let reason = "Write access for workouts is not granted. Open Settings → Health → "
                 + "Strength and allow Workouts."
             logger.notice(

@@ -574,9 +574,9 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(model.healthKitState, .eligibleSample)
     }
 
-    func testLaunchAsksAgainWhenWorkoutWriteAccessIsUndetermined() async {
-        // A reinstall clears the HealthKit record while the bodyweight opt-in survives, so the
-        // app must re-ask on its own; otherwise the phone silently stops saving workouts.
+    func testLaunchDoesNotPromptWhenWorkoutWriteAccessIsUndetermined() async {
+        // Automatic launch and foreground paths never prompt. A reinstall is handled by the
+        // explicit HealthKit switch/Sync now, or by the finish writer's workout-write profile.
         let fake = FakeHealthKitBodyweightProvider()
         fake.needsWorkoutWriteAuthorization = true
         let transport = StubTransport { _ in (404, Data()) }
@@ -587,7 +587,7 @@ final class Phase2AppModelTests: XCTestCase {
 
         await model.onLaunch()
 
-        XCTAssertEqual(fake.authorizationRequests, 1)
+        XCTAssertEqual(fake.authorizationRequests, 0)
         XCTAssertTrue(model.healthKitEnabled)
     }
 

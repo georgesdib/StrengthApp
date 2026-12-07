@@ -28,7 +28,7 @@ struct WatchTodayView: View {
             }
         }
         .sheet(isPresented: $showingSettings) {
-            WatchSettingsView()
+            WatchSettingsView(execution: execution)
         }
     }
 

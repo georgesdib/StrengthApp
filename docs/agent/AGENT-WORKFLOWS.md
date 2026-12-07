@@ -17,13 +17,18 @@ The iPhone app, its extensions and the watch app require iOS 27.3 and watchOS 27
 the Siri integration. Use an iOS 27.3 or newer simulator for app tests; do not lower
 the iPhone deployment target to support older SDKs.
 
-Use Xcode 27.3 explicitly for build/test commands:
+Use Xcode 27.3 for build/test commands. When the active `xcode-select` is not 27.3, point
+`DEVELOPER_DIR` at the 27.3 app:
 
     export DEVELOPER_DIR="/path/to/Xcode-27.3.app/Contents/Developer"
     export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
 
-Set `DEVELOPER_DIR` to the installed Xcode 27.3 app on this machine; do not assume
-`/Applications/Xcode.app` or the `xcode-select` result points to 27.3.
+On this MacBook `/Applications/Xcode.app` is the 27.3 release candidate and already the active
+`xcode-select` toolchain, so no export is needed there. Confirm with `xcodebuild -version`.
+
+Simulator runtimes ship separately from Xcode. A newly installed Xcode has none, so every
+simulator device reports unavailable until `xcodebuild -downloadPlatform iOS` (and `watchOS`)
+has run.
 
 The client build, install and simulator scripts validate Xcode 27.3 before using `xcodebuild` or
 `xcrun`. They honor `DEVELOPER_DIR`; when it is unset, they accept the active `xcode-select`

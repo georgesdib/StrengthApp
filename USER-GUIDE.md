@@ -107,9 +107,13 @@ the public Internet.
    load, RIR, any velocity target, rest and any warnings. Plans with multiple target groups show
    each group separately and in order. **Start workout** is on that screen, so the plan is always
    visible before it is consumed. The server issues the plan; the phone never invents plan content.
+   Starting on the phone also opens the same session on the Apple Watch: the watch adopts the
+   running workout instead of offering a second start. This uses the local phone-watch link, so it
+   also works when the home server is unreachable; finishing on the phone stops the watch too.
 4. Open an exercise and tap **Start set** before the set. The first set starts the exercise;
    the exercise stays open until you end it, and starting a set in another exercise leaves the
-   first one open, which is how a superset is recorded.
+   first one open, which is how a superset is recorded. The exercise screen shows this exercise's
+   recent completed sets, so the next load and reps can be judged against real history.
 5. Enter load, reps and RIR. When the plan gives the lift a velocity target, it is shown beside
    RIR on the phone and the watch; optional mean and per-rep velocity are offered, and bodyweight
    work is not asked for them. The rest
@@ -188,8 +192,10 @@ The timer uses the prescription's rest seconds when available.
 
 - It displays prescribed rest and counts down above the tab bar, on Today and every other tab,
   so leaving the workout does not hide it.
-- The countdown starts when you tap **Done** to save the set, so time spent entering the set
-  cannot consume the rest before the bar appears.
+- For a working set, the countdown starts at your **first edit** of the sheet, so the time you
+  spend entering the numbers is rest rather than part of the set. Saving without an edit falls
+  back to when the sheet opened; cancelling the sheet ends a rest it started. Warm-ups (RIR 6)
+  start no rest.
 - **Skip** ends the rest early.
 - **+15 s** extends the timer.
 - Starting the next set also ends the current rest.
@@ -358,7 +364,10 @@ below).
 HealthKit sync is one opt-in switch in Settings, off by default. Turning it on asks HealthKit for
 bodyweight, the recorded-activity types and permission to save one workout; the sync then runs
 automatically at most once per day when you open the app, and **Sync now** in Settings (or on the
-Cardio screen) forces another run. There is no import button on Today.
+Cardio screen) forces another run. There is no import button on Today. The finish path asks for
+the workout write on its own when HealthKit has no decision yet, so a session can be saved even if
+the sync switch was never turned on. If the save is refused or fails, the session report and
+**Settings → HealthKit** say why instead of failing silently.
 
 The bodyweight half sends the newest eligible bodyweight sample, at most 30 days old, to the
 server's existing bodyweight endpoint. The recorded-activity half sends the workouts, workout heart

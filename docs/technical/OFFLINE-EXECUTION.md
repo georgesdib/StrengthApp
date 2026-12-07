@@ -144,6 +144,7 @@ Accepted limitations:
   consume phone-authored additions.
 - Watch execution writes need a reachable phone. The watch starts and logs offline, queues the
   writes, and sends them when the phone returns; the watch token is read-only for execution.
-- The phone HealthKit save requires workout write permission granted through the HealthKit opt-in.
+- The phone HealthKit save asks for workout write when the grant is undetermined. A denied or
+  failed save leaves the server record intact and is shown in the session report and Settings.
 - The phone-committed watch relay cannot run while the watch app is suspended; queued work waits
   for the next active connection.

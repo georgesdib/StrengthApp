@@ -84,6 +84,18 @@ struct WorkoutReportView: View {
                         .font(.footnote)
                         .accessibilityIdentifier("reconciliation-refresh")
                 }
+                if let notice = model.healthKitWorkoutNotice,
+                   notice.workoutID == workoutId {
+                    Label(
+                        "Not saved to Apple Health",
+                        systemImage: "heart.slash"
+                    )
+                    .foregroundStyle(notice.isFailure ? .red : .orange)
+                    .accessibilityIdentifier("healthkit-workout-notice")
+                    Text(notice.message)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             observationSection(summary.observation)

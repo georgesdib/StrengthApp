@@ -615,9 +615,19 @@ public final class WatchExecutionEngine {
 
     /// Applies a phone-pushed execution payload: newer only, idle point only, and never when the
     /// phone owns the session (contract §10.2/§10.5).
+    ///
+    /// A payload for a workout this watch is not running is adopted instead: a workout started on
+    /// the phone must continue on the wrist without a second start, which the server refuses with
+    /// `workout_active`. Adoption never replaces a live session or discards queued work.
     @discardableResult
     public func applyRemote(_ payload: RemoteExecutionPayload, deviceID: String?) -> Bool {
-        guard let workout, payload.workoutId == workout.workoutId else { return false }
+        guard let workout else {
+            return adopt(payload, deviceID: deviceID)
+        }
+        guard payload.workoutId == workout.workoutId else {
+            guard canAdoptOverCurrentRecord else { return false }
+            return adopt(payload, deviceID: deviceID)
+        }
         let executionApplied = applyExecutionIfNeeded(payload.execution)
         guard payload.planRevision > (sessionRecord?.planRevision ?? 0) else {
             return executionApplied
@@ -669,6 +679,71 @@ public final class WatchExecutionEngine {
         nextRetryAt = nil
         lastError = nil
         phase = .ready
+    }
+
+    /// Adoption is only safe when no live work can be lost: never during a start/active/finishing
+    /// session or with queued operations, and never over a preserved record that still has work.
+    private var canAdoptOverCurrentRecord: Bool {
+        guard pending.isEmpty else { return false }
+        // Any retained ledger entry belongs to the previous session; adopting must not strand it.
+        if let capture = try? store.load(), !capture.operations.isEmpty { return false }
+        switch phase {
+        case .ready, .finished, .abandoned:
+            return true
+        case .ended:
+            return true
+        case .starting, .active, .finishing, .readOnly:
+            return false
+        }
+    }
+
+    /// Turns a phone-started workout into this watch's session, so the wrist continues the same
+    /// server workout rather than asking the server to start another one.
+    private func adopt(_ payload: RemoteExecutionPayload, deviceID: String?) -> Bool {
+        guard payload.status == "in_progress", canAdoptOverCurrentRecord else { return false }
+        let receivedAt = now()
+        // The phone's start is in the server clock domain; keep that so elapsed time and the
+        // rest countdown are honest even when the watch clock differs.
+        let clock = payload.startedAt
+            .flatMap { ServerClock(serverTimestamp: $0, receivedAt: receivedAt) }
+            .flatMap { $0.isPlausible ? $0 : nil }
+        let startedAt = clock?.serverNow(from: receivedAt) ?? receivedAt
+        let record = WatchSessionRecord(
+            sessionUUID: UUID().uuidString.lowercased(),
+            deviceId: deviceID,
+            startedAt: startedAt,
+            planRevision: payload.planRevision,
+            clockOffsetSeconds: clock?.offset,
+            execution: payload.execution
+        )
+        let detail = WorkoutDetail(
+            workoutId: payload.workoutId,
+            prescriptionId: nil,
+            forDate: nil,
+            sessionType: nil,
+            status: "in_progress",
+            plan: payload.plan,
+            sets: [],
+            forms: [],
+            elapsedSeconds: 0,
+            sessionRpe: nil,
+            startedAt: payload.startedAt ?? ServerClock.encodedISO(startedAt),
+            ownerDeviceId: payload.ownerDeviceId,
+            planRevision: payload.planRevision
+        )
+        do {
+            try mutate { capture in
+                capture.session = record
+                capture.activeWorkout = detail
+            }
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+        phase = .active
+        lastError = nil
+        nextRetryAt = nil
+        return true
     }
 
     private func apply(
@@ -774,9 +849,33 @@ public final class WatchExecutionEngine {
         }
         if let finish = capture.session?.finish {
             phase = finish.serverAcked ? .finished : .finishing
+        } else if let status = capture.session?.remotelyEndedStatus {
+            phase = .ended(WatchEndedReason(status: status))
         } else {
             phase = .active
         }
+    }
+
+    /// The phone (which may be offline itself) finished or abandoned this workout. End the
+    /// watch's session locally without saving a Health workout: the phone owns that save. The
+    /// marker is persisted so a relaunch does not resume a workout the phone already ended.
+    @discardableResult
+    public func endRemotely(workoutID: String, status: String) -> Bool {
+        guard workout?.workoutId == workoutID, phase == .active else { return false }
+        do {
+            try mutate { capture in
+                guard var record = capture.session else { return }
+                record.remotelyEndedStatus = status
+                capture.session = record
+            }
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+        phase = .ended(WatchEndedReason(status: status))
+        lastError = nil
+        nextRetryAt = nil
+        return true
     }
 
     // MARK: - Start

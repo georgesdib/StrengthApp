@@ -244,6 +244,11 @@ final class WatchExecutionController: ObservableObject {
         defer { isWorking = false }
         let stop = await engine.reconcile(session: session)
         await handle(stop)
+        // The server ended the session elsewhere: do not leave a HealthKit workout session
+        // running for a workout that can no longer be written.
+        if case .ended = engine.phase {
+            await endLiveness()
+        }
         sync()
         if stop == .allSent || stop == .nothingToSend {
             markSyncedNow()
@@ -884,12 +889,47 @@ final class WatchExecutionController: ObservableObject {
     }
 
     /// Applies a plan revision pushed by the phone; older payloads and an active set are handled by
-    /// the engine, so this only decodes and reports.
+    /// the engine, so this only decodes and reports. A payload for a workout this watch is not
+    /// running is a phone-started session: the watch adopts it, starts liveness and fetches the
+    /// sets recorded before the wrist joined.
     func applyRemotePayload(_ userInfo: [String: Any]) {
         guard let json = userInfo["execution"] as? String,
               let payload = RemoteExecutionPayload.decode(json),
               let session = currentSession() else { return }
-        _ = engine.applyRemote(payload, deviceID: session.deviceID)
+        let hadWorkout = engine.workout != nil
+        let applied = engine.applyRemote(payload, deviceID: session.deviceID)
+        sync()
+        guard applied, !hadWorkout, engine.phase == .active else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Reconcile before claiming a HealthKit session: a queued start push can arrive long
+            // after the phone finished the workout. Only a still-running server session may
+            // start liveness, or the watch would save a second, empty Health workout.
+            await self.reconcileNow()
+            if self.engine.phase == .active {
+                await self.beginLivenessIfNeeded()
+            } else if case .ended = self.engine.phase {
+                self.clearAdoptedSessionIfEmpty()
+            }
+        }
+    }
+
+    /// The phone finished or abandoned this workout. End locally without writing a Health
+    /// workout — the phone owns that save — and drop an empty adopted record so the wrist
+    /// returns to Today instead of showing a workout it never really ran.
+    func applyRemoteSessionEnd(workoutID: String, status: String) async {
+        guard engine.endRemotely(workoutID: workoutID, status: status) else { return }
+        await endLiveness()
+        sync()
+        clearAdoptedSessionIfEmpty()
+    }
+
+    /// A delayed start for a session the phone already finished becomes an ended record. When
+    /// the watch recorded nothing for it, drop the record so the wrist returns to Today instead
+    /// of showing a "completed elsewhere" screen for a workout it never ran.
+    private func clearAdoptedSessionIfEmpty() {
+        guard engine.completedSetCount == 0, engine.pending.isEmpty else { return }
+        engine.clearLocal()
         sync()
     }
 

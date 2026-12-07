@@ -22,6 +22,16 @@ enum WorkoutCompletionOutcome {
     case durablyQueued
 }
 
+/// A finished session that did not reach Apple Health. The server record is unaffected; this is
+/// shown beside the report so a missing Health workout is never silent.
+struct HealthKitWorkoutNotice: Equatable, Identifiable {
+    let workoutID: String
+    let message: String
+    let isFailure: Bool
+
+    var id: String { workoutID }
+}
+
 /// Top-level destinations in the iPhone interface.
 enum AppTab: Hashable {
     case today
@@ -244,6 +254,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var exerciseHistoryHasMore = false
     @Published private(set) var isLoadingExerciseHistory = false
     @Published private(set) var exerciseHistoryError: String?
+    /// Why the last finished session was not written to Apple Health, keyed by that workout. The
+    /// session is already committed to the server; this only explains the missing Health record.
+    @Published private(set) var healthKitWorkoutNotice: HealthKitWorkoutNotice?
     @Published private(set) var progress: ProgressResponse?
     @Published private(set) var progressError: String?
     @Published private(set) var hasLoadedProgress = false
@@ -2884,6 +2897,10 @@ final class AppModel: ObservableObject {
             await refresh()
             // The start can race the scene becoming active; this is the first safe retry.
             ensureWorkoutCard()
+            // A workout started here is the pairing's workout: tell the watch to continue it
+            // instead of offering a second start the server would refuse.
+            _ = watchPairing.pushStartedWorkout(activeWorkout ?? workout)
+            healthKitWorkoutNotice = nil
             // The plan is consumed by the start. Clear the ready state after reconciliation so a
             // stale fake/current plan read cannot put the start affordance back on Today.
             prescriptionState = .idle
@@ -3162,6 +3179,10 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Which exercise the shared history slice belongs to, so a second screen never renders
+    /// another exercise's sessions while its own request is in flight.
+    var exerciseHistoryExerciseID: String? { exerciseHistoryExerciseId }
+
     func loadExerciseHistory(exerciseId: String, reset: Bool = false) async {
         guard let session else { return }
         if reset || exerciseHistoryExerciseId != exerciseId {
@@ -3172,7 +3193,10 @@ final class AppModel: ObservableObject {
             exerciseHistoryHasMore = false
             exerciseHistoryError = nil
         }
-        guard !isLoadingExerciseHistory else { return }
+        // A reset may replace a request for a different exercise; only pagination is blocked
+        // while another page is in flight. The response is applied only if this exercise is
+        // still the one on screen, so a slow reply cannot overwrite another screen's history.
+        guard !isLoadingExerciseHistory || reset else { return }
         isLoadingExerciseHistory = true
         if reset {
             exerciseHistoryError = nil
@@ -3186,6 +3210,7 @@ final class AppModel: ObservableObject {
                 offset: offset,
                 session: session
             )
+            guard exerciseHistoryExerciseId == exerciseId else { return }
             if reset {
                 exerciseHistorySessions = response.sessions
             } else {
@@ -3198,6 +3223,7 @@ final class AppModel: ObservableObject {
             exerciseHistoryTotal = response.total
             exerciseHistoryHasMore = response.hasMore
         } catch {
+            guard exerciseHistoryExerciseId == exerciseId else { return }
             exerciseHistoryError = message(for: error)
             if let api = error as? APIError, api.isAuthenticationFailure {
                 forgetLocally(message: api.errorDescription)
@@ -3514,6 +3540,11 @@ final class AppModel: ObservableObject {
             WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
             let queued = queueFinish(body, idempotencyKey: idempotencyKey, workout: workout)
             if queued {
+                // Only stop the watch immediately when it is known to have no unsent sets. If it
+                // might, leave it running so its queue can reach the server inside the window.
+                if body.pendingDevices == nil {
+                    watchPairing.pushEndedWorkout(workout.workoutId, status: "completed")
+                }
                 await savePhoneHealthKit(workout: workout, endedAt: body.endedAt)
                 await automation.handle(.ended, sessionID: workout.workoutId)
             }
@@ -3532,6 +3563,11 @@ final class AppModel: ObservableObject {
                 idempotencyKey: idempotencyKey
             )
             _ = apply(.operationSucceeded(updated))
+            // Stop the watch only when it is known to have nothing left to send; otherwise it
+            // stays active and flushes its sets into the server's reconciliation window.
+            if body.pendingDevices == nil {
+                watchPairing.pushEndedWorkout(workout.workoutId, status: "completed")
+            }
             await savePhoneHealthKit(workout: updated, endedAt: body.endedAt)
             await automation.handle(.ended, sessionID: workout.workoutId)
             recoveryIssue = nil
@@ -3564,16 +3600,40 @@ final class AppModel: ObservableObject {
     /// One phone-side HealthKit workout for a finished session. The watch has its own finaliser;
     /// both may save, and this never deletes, merges or corrects either record.
     private func savePhoneHealthKit(workout: WorkoutDetail, endedAt: String?) async {
-        guard let started = Self.parseISO8601(workout.startedAt) else { return }
+        guard let started = Self.parseISO8601(workout.startedAt) else {
+            healthKitWorkoutNotice = HealthKitWorkoutNotice(
+                workoutID: workout.workoutId,
+                message: "The workout start time is missing, so no Apple Health record was written.",
+                isFailure: true
+            )
+            return
+        }
         let ended = Self.parseISO8601(endedAt) ?? Date()
-        // A grant cleared while the app was already running would otherwise be discovered only
-        // as a skipped save; ask now so this session's workout can still be written.
-        await reauthorizeHealthKitIfNeeded()
-        await phoneHealthKitWriter.save(
+        // The writer asks for the workout write itself, so finishing does not depend on the
+        // bodyweight/activity import opt-in having ever been switched on.
+        let result = await phoneHealthKitWriter.save(
             workoutID: workout.workoutId,
             startedAt: started,
             endedAt: max(ended, started)
         )
+        switch result {
+        case .saved:
+            if healthKitWorkoutNotice?.workoutID == workout.workoutId {
+                healthKitWorkoutNotice = nil
+            }
+        case .skipped(let message):
+            healthKitWorkoutNotice = HealthKitWorkoutNotice(
+                workoutID: workout.workoutId,
+                message: message,
+                isFailure: false
+            )
+        case .failed(let message):
+            healthKitWorkoutNotice = HealthKitWorkoutNotice(
+                workoutID: workout.workoutId,
+                message: message,
+                isFailure: true
+            )
+        }
     }
 
     private static func parseISO8601(_ value: String?) -> Date? {
@@ -3602,6 +3662,7 @@ final class AppModel: ObservableObject {
                 idempotencyKey: idempotencyKey
             )
             _ = apply(.operationSucceeded(updated))
+            watchPairing.pushEndedWorkout(workout.workoutId, status: "abandoned")
             await automation.handle(.ended, sessionID: workout.workoutId)
             clearOfflineCaptureAfterServerCompletion()
             recoveryIssue = nil
@@ -4084,6 +4145,9 @@ final class AppModel: ObservableObject {
             prescriptionState = .idle
             // An offline start still has a local workout; the card needs no server round trip.
             ensureWorkoutCard()
+            // Watch Connectivity is local, so the watch can continue this workout even when the
+            // phone and the watch are both offline and the server has not seen the start yet.
+            _ = watchPairing.pushStartedWorkout(workout)
             await automation.handle(.started, sessionID: executionID)
             return true
         } catch {

@@ -65,6 +65,10 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
     /// The latest server-confirmed execution view. The watch merges it by watermark and never
     /// authors a substitution or addition (DEC-RESOLVER-23).
     public var execution: ExecutionView?
+    /// Set when the phone said this session ended while the watch was running it (possibly
+    /// offline). It keeps a relaunch from resuming a workout the phone already finished; the
+    /// server's status replaces the reason when the watch next reconciles.
+    public var remotelyEndedStatus: String?
 
     public init(
         sessionUUID: String,
@@ -80,7 +84,8 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
         selectedItemIndex: Int? = nil,
         exerciseItemIndex: Int? = nil,
         offPlanNoted: Bool? = nil,
-        execution: ExecutionView? = nil
+        execution: ExecutionView? = nil,
+        remotelyEndedStatus: String? = nil
     ) {
         self.sessionUUID = sessionUUID
         self.deviceId = deviceId
@@ -96,6 +101,7 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
         self.exerciseItemIndex = exerciseItemIndex
         self.offPlanNoted = offPlanNoted
         self.execution = execution
+        self.remotelyEndedStatus = remotelyEndedStatus
     }
 
     public var clock: ServerClock? {

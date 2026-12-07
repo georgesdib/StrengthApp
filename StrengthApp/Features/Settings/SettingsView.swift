@@ -215,6 +215,14 @@ struct SettingsView: View {
                             .foregroundStyle(.orange)
                             .textSelection(.enabled)
                     }
+                    if let notice = model.healthKitWorkoutNotice {
+                        Text("Last finished workout was not saved to Apple Health: "
+                             + notice.message)
+                            .font(.footnote)
+                            .foregroundStyle(notice.isFailure ? .red : .orange)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("healthkit-workout-notice")
+                    }
                     if let bodyweight = model.healthKitSelection?.bodyweight {
                         LabeledContent(
                             "Bodyweight",

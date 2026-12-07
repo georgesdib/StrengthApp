@@ -10,8 +10,15 @@ final class FakePhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
     }
 
     private(set) var saves: [Save] = []
+    /// The result the app would see; tests override it to exercise the failure notice.
+    var result: PhoneHealthKitWorkoutSave = .saved
 
-    func save(workoutID: String, startedAt: Date, endedAt: Date) async {
+    func save(
+        workoutID: String,
+        startedAt: Date,
+        endedAt: Date
+    ) async -> PhoneHealthKitWorkoutSave {
         saves.append(Save(workoutID: workoutID, startedAt: startedAt, endedAt: endedAt))
+        return result
     }
 }

@@ -458,6 +458,47 @@ final class WatchPairingCoordinator: ObservableObject {
         return true
     }
 
+    /// Tells the watch that this phone started a workout, so the wrist continues the same server
+    /// session instead of offering a second start (which the server refuses with
+    /// `workout_active`). A plan revision is not required here: the watch adopts the running
+    /// session and reconciles its sets from the server. Queued like a plan nudge, so an
+    /// unreachable watch still learns about the workout on its next launch.
+    @discardableResult
+    func pushStartedWorkout(_ workout: WorkoutDetail) -> Bool {
+        guard isActive,
+              link?.revoked != true,
+              let connectivity,
+              connectivity.activationState == .activated,
+              connectivity.isWatchAppInstalled,
+              let payload = RemoteExecutionPayload(
+                workout: workout,
+                revision: workout.planRevision ?? 0
+              ),
+              let json = payload.encodedString() else {
+            return false
+        }
+        connectivity.transferUserInfo(["execution": json])
+        return true
+    }
+
+    /// Tells the watch the session is over so it stops a session it adopted, even when the phone
+    /// itself is offline. Watch Connectivity is local: the message does not need the home server.
+    /// The watch ends locally without saving a Health workout; the finishing device owns that.
+    func pushEndedWorkout(_ workoutID: String, status: String) {
+        guard isActive,
+              link?.revoked != true,
+              let connectivity,
+              connectivity.activationState == .activated,
+              connectivity.isWatchAppInstalled else {
+            return
+        }
+        connectivity.transferUserInfo([
+            "kind": "session_end",
+            "workout_id": workoutID,
+            "status": status,
+        ])
+    }
+
     func stop() {
         isActive = false
         cancelRetry()

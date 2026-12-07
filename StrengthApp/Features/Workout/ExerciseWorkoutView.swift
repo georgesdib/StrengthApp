@@ -28,6 +28,9 @@ struct ExerciseWorkoutView: View {
     @State private var activeLocalSetID: String?
     @State private var showingEndExercise = false
     @State private var endError: String?
+    /// The instant the log sheet's first edit marked the end of this set. The rest starts there
+    /// (so the entry itself is rest) and is finalised by the save.
+    @State private var provisionalRestAnchor: Date?
 
     private var workout: WorkoutDetail? { model.activeWorkout }
 
@@ -186,6 +189,8 @@ struct ExerciseWorkoutView: View {
                 }
             }
 
+            historySection
+
             if let warmups = item?.warmup, !warmups.isEmpty {
                 Section("Warm-ups") {
                     ForEach(Array(warmups.enumerated()), id: \.offset) { index, warmup in
@@ -341,6 +346,11 @@ struct ExerciseWorkoutView: View {
                 drafts.drafts[draftKey] = initialDraft
             }
         }
+        .task(id: exerciseId) {
+            // The history is read-only context for the set about to be logged; it is not plan
+            // content and the server remains authoritative for it.
+            await model.loadExerciseHistory(exerciseId: exerciseId, reset: true)
+        }
         .sheet(isPresented: $showingEndExercise) {
             EndExerciseSheet(
                 exerciseLabel: Self.label(exerciseId),
@@ -361,7 +371,13 @@ struct ExerciseWorkoutView: View {
                     && item?.loadBasis != "bodyweight"
                     && item?.loadBasis != "bodyweight_total",
                 isSaving: model.isSaving,
-                error: addError
+                error: addError,
+                onFirstEdit: { anchor in
+                    beginProvisionalRest(at: anchor)
+                },
+                onCancel: {
+                    cancelProvisionalRest()
+                }
             ) { anchor in
                 Task { await saveSet(performedAt: anchor) }
             }
@@ -408,6 +424,88 @@ struct ExerciseWorkoutView: View {
                 secondaryButton: .cancel()
             )
         }
+    }
+
+    /// The athlete's completed working sets for this exercise, newest first, so the target can be
+    /// judged against real history while the next set is logged. Read-only: it never changes the
+    /// prescription or the plan.
+    @ViewBuilder
+    private var historySection: some View {
+        Section {
+            if model.exerciseHistoryExerciseID != exerciseId {
+                HStack {
+                    ProgressView()
+                    Text("Loading history…")
+                        .foregroundStyle(.secondary)
+                }
+            } else if model.exerciseHistoryError != nil {
+                if model.isOffline {
+                    Text("History is unavailable while offline.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(model.exerciseHistoryError ?? "History could not be loaded.")
+                        .foregroundStyle(.red)
+                    Button("Try again") {
+                        Task {
+                            await model.loadExerciseHistory(
+                                exerciseId: exerciseId, reset: true
+                            )
+                        }
+                    }
+                }
+            } else if model.exerciseHistorySessions.isEmpty {
+                if model.isLoadingExerciseHistory {
+                    HStack { Spacer(); ProgressView(); Spacer() }
+                } else {
+                    Text("No completed sets for this exercise yet.")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                ForEach(Array(model.exerciseHistorySessions.prefix(3))) { session in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(session.occurredOn)
+                            Spacer()
+                            Text(
+                                session.sessionType?
+                                    .replacingOccurrences(of: "_", with: " ")
+                                    .capitalized ?? "Session"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                        ForEach(session.sets.prefix(6)) { set in
+                            Text(set.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if session.sets.count > 6 {
+                            Text("+ \(session.sets.count - 6) more sets")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                if model.exerciseHistoryTotal > 3 {
+                    Text("Showing 3 of \(model.exerciseHistoryTotal) sessions. The exercise library has the full history.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if !model.exerciseHistoryIncluded.isEmpty,
+                   model.exerciseHistoryIncluded.contains(where: { $0.id != exerciseId }) {
+                    Text("Includes history equivalents: "
+                         + model.exerciseHistoryIncluded
+                        .filter { $0.id != exerciseId }
+                        .map(\.display)
+                        .joined(separator: ", "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("History")
+        }
+        .accessibilityIdentifier("exercise-history")
     }
 
     private func beginEdit(_ set: WorkoutSet) {
@@ -540,10 +638,30 @@ struct ExerciseWorkoutView: View {
         showingLog = true
     }
 
-    /// `performedAt` is the Done tap: the set ended then, and the rest is anchored there so the
-    /// entry itself is rest rather than part of the set. Anchoring at the first field edit was
-    /// wrong when the person adjusted load or reps before the set, which made the rest already
-    /// elapsed (and the bottom bar vanish) by the time it was saved.
+    /// Starts the rest as soon as the first field edit marks the end of the set. It is provisional
+    /// until the save: Done confirms it, Cancel or a warm-up conversion ends it.
+    private func beginProvisionalRest(at anchor: Date) {
+        guard provisionalRestAnchor == nil else { return }
+        provisionalRestAnchor = anchor
+        model.startRest(
+            seconds: item?.restS ?? 120,
+            planItemIndex: planIdentity,
+            exerciseId: exerciseId,
+            startedAt: anchor
+        )
+    }
+
+    /// Drops the provisional rest when the entry is cancelled or turns out to be a warm-up. The
+    /// start was already recorded, so it is closed as an interruption rather than left open.
+    private func cancelProvisionalRest() {
+        guard provisionalRestAnchor != nil else { return }
+        provisionalRestAnchor = nil
+        model.interruptRest()
+    }
+
+    /// `performedAt` is the first edit of the sheet: the set ended then, and the rest is anchored
+    /// there so the entry itself is rest rather than part of the set. A save without any edit
+    /// falls back to the instant the sheet opened.
     private func saveSet(performedAt anchor: Date) async {
         addError = nil
         let draft = draft.wrappedValue
@@ -610,7 +728,8 @@ struct ExerciseWorkoutView: View {
             ))
             activeLocalSetID = nil
             logWarmupLabel = nil
-            if rir != 6 {
+            if rir != 6, provisionalRestAnchor != anchor {
+                // No first edit: the sheet opened and was saved directly, so start it now.
                 let prescribed = item?.restS ?? 120
                 model.startRest(
                     seconds: prescribed,
@@ -618,7 +737,11 @@ struct ExerciseWorkoutView: View {
                     exerciseId: exerciseId,
                     startedAt: anchor
                 )
+            } else if rir == 6, provisionalRestAnchor != nil {
+                // The lifter turned the entry into a warm-up after the rest had begun.
+                cancelProvisionalRest()
             }
+            provisionalRestAnchor = nil
             showingLog = false
         } else {
             addError = model.mutationError
@@ -729,10 +852,30 @@ private struct LogSetSheet: View {
     let velocityApplicable: Bool
     let isSaving: Bool
     let error: String?
-    /// The set ends when Done is tapped, which is also when the rest should be anchored.
+    /// The first field edit is when the set ended: the rest starts there, and the same instant is
+    /// used for the set's `performed_at`.
+    let onFirstEdit: (Date) -> Void
+    /// Cancel or an interactive dismissal before saving: end the provisional rest.
+    let onCancel: () -> Void
+    /// Done, carrying the first-edit anchor (fallback: when the sheet opened).
     let onSave: (Date) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var anchor: Date?
+    @State private var openedAt = Date()
+
+    /// Stamps the set's end once, and starts the rest as soon as the draft is a working set (RIR
+    /// other than 6). Later edits keep the first timestamp.
+    private func noteEdit() {
+        if anchor == nil { anchor = Date() }
+        guard let anchor, parseInt(draft.rirText) != 6 else { return }
+        onFirstEdit(anchor)
+    }
+
+    private func parseInt(_ text: String) -> Int? {
+        let value = text.trimmingCharacters(in: .whitespaces)
+        return value.isEmpty ? nil : Int(value)
+    }
 
     var body: some View {
         NavigationStack {
@@ -791,12 +934,22 @@ private struct LogSetSheet: View {
                 }
             }
             .navigationTitle("Log set")
+            // The first edit is the End-set moment: reaching for the phone to record the set.
+            .onChange(of: draft.loadText) { noteEdit() }
+            .onChange(of: draft.repsText) { noteEdit() }
+            .onChange(of: draft.rirText) { noteEdit() }
+            .onChange(of: draft.velocityText) { noteEdit() }
+            .onChange(of: draft.repVelocityText) { noteEdit() }
+            .onDisappear { onCancel() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        onCancel()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { onSave(Date()) }
+                    Button("Done") { onSave(anchor ?? openedAt) }
                         .accessibilityIdentifier("save-set")
                         .disabled(isSaving)
                 }

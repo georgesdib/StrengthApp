@@ -1,7 +1,8 @@
 import Foundation
 
-/// The payload the phone pushes over WatchConnectivity after a plan edit. It is a nudge with
-/// content: the watch applies it only when it is newer and only at an idle point (contract §10.2).
+/// The payload the phone pushes over WatchConnectivity after a plan edit or a phone-started
+/// workout. It is a nudge with content: the watch applies it only when it is newer and only at an
+/// idle point (contract §10.2), and adopts it as its own session only when it has none.
 public struct RemoteExecutionPayload: Codable, Sendable {
     public static let schemaVersion = 2
 
@@ -10,6 +11,9 @@ public struct RemoteExecutionPayload: Codable, Sendable {
     public let status: String
     public let planRevision: Int
     public let ownerDeviceId: String?
+    /// The server's start instant, so a watch that adopts a phone-started workout measures
+    /// elapsed time from the real start rather than from the push. Missing on older payloads.
+    public let startedAt: String?
     public let plan: PrescriptionPlan
     /// The server-confirmed execution view at push time. The watch applies it only when the
     /// watermark is at least as new as its own (DEC-RESOLVER-23).
@@ -21,6 +25,7 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         planRevision: Int,
         ownerDeviceId: String?,
         plan: PrescriptionPlan,
+        startedAt: String? = nil,
         execution: ExecutionView? = nil
     ) {
         self.schema = Self.schemaVersion
@@ -29,6 +34,7 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         self.planRevision = planRevision
         self.ownerDeviceId = ownerDeviceId
         self.plan = plan
+        self.startedAt = startedAt
         self.execution = execution
     }
 
@@ -40,6 +46,7 @@ public struct RemoteExecutionPayload: Codable, Sendable {
             planRevision: revision,
             ownerDeviceId: workout.ownerDeviceId,
             plan: plan,
+            startedAt: workout.startedAt,
             execution: execution
         )
     }

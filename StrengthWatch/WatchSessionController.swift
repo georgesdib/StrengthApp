@@ -26,6 +26,9 @@ final class WatchSessionController: NSObject, ObservableObject {
     /// Called when the phone becomes reachable again, so queued execution work can flush
     /// immediately instead of waiting for the retry ladder.
     var onPhoneReachable: (() -> Void)?
+    /// Called when the phone finished or abandoned the workout this watch is running. Watch
+    /// Connectivity is local, so this arrives even when both devices are offline.
+    var onSessionEnd: ((String, String) -> Void)?
 
     private let store: WatchCredentialStore
     private var session: WCSession?
@@ -399,6 +402,12 @@ extension WatchSessionController: WCSessionDelegate {
                 // The phone's scene choice has its own channel, so it lands even when the
                 // credential context has not changed.
                 WatchSceneAutomation.shared.store(start: mapping.start, end: mapping.end)
+                return
+            }
+            if (userInfo["kind"] as? String) == "session_end",
+               let workoutID = userInfo["workout_id"] as? String {
+                let status = userInfo["status"] as? String ?? "completed"
+                self?.onSessionEnd?(workoutID, status)
                 return
             }
             self?.onExecutionPayload?(userInfo)

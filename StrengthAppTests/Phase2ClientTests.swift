@@ -1672,6 +1672,7 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertNotNil(tokens.token)
         XCTAssertEqual(hkWriter.saves.count, 1, "the phone saves one HealthKit workout at finish")
         XCTAssertEqual(hkWriter.saves.first?.workoutID, "workout-1")
+        XCTAssertNil(model.healthKitWorkoutNotice, "a saved workout needs no notice")
     }
 
     func testConcurrentDuplicateAddSetCallsOnlySendOneMutation() async {

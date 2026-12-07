@@ -207,15 +207,15 @@ fi
 echo
 if ((accounts == 0)) && ((phone_ok && watch_ok && widgets_ok)); then
   echo "verdict:  READY until the nearest profile lapses"
-  echo "          sign in to Xcode before then; see docs/SIGNING.md"
+  echo "          sign in to Xcode before then; see docs/operations/SIGNING.md"
   exit 0
 fi
 if [[ -n "$problems" ]]; then
   echo "verdict:  NOT READY"
   printf '%s' "$problems"
-  echo "          see docs/SIGNING.md"
+  echo "          see docs/operations/SIGNING.md"
   exit 1
 fi
 echo "verdict:  READY"
-echo "          build with -allowProvisioningUpdates to renew lapsed profiles; see docs/SIGNING.md"
+echo "          build with -allowProvisioningUpdates to renew lapsed profiles; see docs/operations/SIGNING.md"
 exit 0

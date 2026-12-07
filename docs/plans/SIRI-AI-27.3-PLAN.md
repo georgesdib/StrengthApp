@@ -281,7 +281,7 @@ For a question about overall current training, use the training overview skill. 
   training values are not indexed.
 - The deferred INT-7 Spotlight case (Settings → Siri & Search → StrengthApp → Show Content in
   Search) is covered by the owner-reported Spotlight result recorded in
-  [17-int-9-siri-ai.md](acceptance/device/17-int-9-siri-ai.md) on 2026-12-05; no separate
+  [17-int-9-siri-ai.md](../acceptance/device/17-int-9-siri-ai.md) on 2026-12-05; no separate
   switch-level observation is recorded.
 
 ### 5.5 SiriEvaluations
@@ -298,7 +298,7 @@ For a question about overall current training, use the training overview skill. 
 - The suite asserts tool selection and parameters, not seeded runtime values or an empty-window
   response. Unit tests cover digest-card values against supplied provider envelopes. The full
   physical-device matrix, runtime value grounding and seed discipline remain in
-  [SIRI-EVALUATIONS.md](SIRI-EVALUATIONS.md) and require the disposable server.
+  [SIRI-EVALUATIONS.md](../technical/SIRI-EVALUATIONS.md) and require the disposable server.
 
 ## 6. 9b — write intents
 
@@ -474,7 +474,7 @@ decision 2026-12-01). Bulk import and profile editing stay app-only.
   idempotency headers and the snake_case body for start, log a set, correct, remove, readiness,
   form rating, finish (including the explicit `not_recorded` flag), scheduled deload and plan
   settings. Every route a 9b intent will call is covered before the intent exists.
-- `SiriEvaluations`: the cases in [SIRI-EVALUATIONS.md](SIRI-EVALUATIONS.md), including one write
+- `SiriEvaluations`: the cases in [SIRI-EVALUATIONS.md](../technical/SIRI-EVALUATIONS.md), including one write
   confirmation, one validation-failure case and the scheduled-deload accept/defer/dismiss states.
 - 9c: a fresh model call, no cache/reuse, timeout/no-key/offline returns authoritative-only, the
   label appears in the snippet, and the authoritative values match the plain intent.
@@ -485,8 +485,8 @@ decision 2026-12-01). Bulk import and profile editing stay app-only.
 ## 11. Device acceptance
 
 The owner-reported manual results are recorded in
-[17-int-9-siri-ai.md](acceptance/device/17-int-9-siri-ai.md) and indexed in
-[DEVICE-ACCEPTANCE.md](../DEVICE-ACCEPTANCE.md). Checklist:
+[17-int-9-siri-ai.md](../acceptance/device/17-int-9-siri-ai.md) and indexed in
+[DEVICE-ACCEPTANCE.md](../../DEVICE-ACCEPTANCE.md). Checklist:
 
 - [x] Install the app on the physical iPhone running iOS 27.3 (owner-reported 2026-12-05).
 - [x] Launch and complete the manual device acceptance matrix (owner-reported 2026-12-05).
@@ -563,5 +563,5 @@ phrases and gains the described entity metadata; no watch intent becomes a Siri 
 - [ADR-INT-024](https://github.com/georgesdib/strength-app/blob/development/docs/decisions/TRAINING-INTELLIGENCE-ADR.md)
 - [Server API](https://github.com/georgesdib/strength-training-app/blob/development/docs/API.md)
 - [Training Intelligence contract](https://github.com/georgesdib/strength-app/blob/main/docs/contracts/TRAINING-INTELLIGENCE-CONTRACT.md)
-- [INT-7 Siri acceptance](acceptance/device/05-int-7-siri.md)
-- [Agent contracts](AGENT-CONTRACTS.md) and [Agent workflows](AGENT-WORKFLOWS.md)
+- [INT-7 Siri acceptance](../acceptance/device/05-int-7-siri.md)
+- [Agent contracts](../agent/AGENT-CONTRACTS.md) and [Agent workflows](../agent/AGENT-WORKFLOWS.md)

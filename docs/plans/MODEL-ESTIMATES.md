@@ -3,7 +3,7 @@
 **Status:** **Phase 0 (INT-14)**, merged to `development` 2026-11-30. `ADR-INT-025` is accepted
 2026-11-29. WP-A (server + web) is implemented 2026-11-30; WP-B (this client plan) is implemented
 2026-11-30. Device acceptance was closed by owner decision 2026-12-01 without a run; the record is
-[16-int-14-model-estimates.md](acceptance/device/16-int-14-model-estimates.md).
+[16-int-14-model-estimates.md](../acceptance/device/16-int-14-model-estimates.md).
 This is the client-side plan for the labelled model-estimate channel; the canonical scope, server
 contract and decision are in the portfolio
 [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/TRAINING-INTELLIGENCE.md)

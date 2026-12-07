@@ -252,7 +252,7 @@ xcodebuild test -project StrengthApp.xcodeproj -scheme StrengthApp \
 ./scripts/ci.sh
 ```
 
-Toolchain and pseudo-terminal requirements are in `docs/AGENT-WORKFLOWS.md`; no build surprises
+Toolchain and pseudo-terminal requirements are in `docs/agent/AGENT-WORKFLOWS.md`; no build surprises
 are recorded yet for 6.3.
 
 ## Not changed in 6.3

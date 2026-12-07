@@ -173,7 +173,7 @@ if [[ "$BUILD" == "1" ]]; then
   # the keychain prompt. Say that before the build rather than after it fails in CodeSign.
   if [[ "$(launchctl managername 2>/dev/null)" != "Aqua" ]]; then
     echo "note:   this shell is not in the GUI session; if signing fails with" >&2
-    echo "        errSecInternalComponent, run again from Terminal.app (see docs/SIGNING.md)." >&2
+    echo "        errSecInternalComponent, run again from Terminal.app (see docs/operations/SIGNING.md)." >&2
   fi
   echo "building $CONFIGURATION ($BUILD_DESTINATION)..."
   if ! xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \
@@ -182,7 +182,7 @@ if [[ "$BUILD" == "1" ]]; then
     ${BUILD_SETTINGS[@]+"${BUILD_SETTINGS[@]}"} \
     build; then
     echo "error: the build failed; run ./scripts/signing-status.sh to check the Xcode account," >&2
-    echo "       keychain and profiles (see docs/SIGNING.md)." >&2
+    echo "       keychain and profiles (see docs/operations/SIGNING.md)." >&2
     exit 1
   fi
 else

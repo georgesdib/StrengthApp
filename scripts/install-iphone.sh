@@ -330,7 +330,7 @@ if [[ "$BUILD" == "1" ]]; then
   # the keychain prompt. Say that before the build rather than after it fails in CodeSign.
   if [[ "$(launchctl managername 2>/dev/null)" != "Aqua" ]]; then
     echo "note:   this shell is not in the GUI session; if signing fails with" >&2
-    echo "        errSecInternalComponent, run again from Terminal.app (see docs/SIGNING.md)." >&2
+    echo "        errSecInternalComponent, run again from Terminal.app (see docs/operations/SIGNING.md)." >&2
   fi
   if [[ "$FORCE_RESIGN" == "1" ]]; then
     # Renew the watch profile against the watch itself before the phone build. A watch profile
@@ -367,7 +367,7 @@ if [[ "$BUILD" == "1" ]]; then
       echo "error: the connected iPhone is locked; unlock it to enable development services, then retry." >&2
     else
       echo "error: the device build failed; for an Xcode account, keychain or profile problem, run" >&2
-      echo "       ./scripts/signing-status.sh (see docs/SIGNING.md)." >&2
+      echo "       ./scripts/signing-status.sh (see docs/operations/SIGNING.md)." >&2
     fi
     exit "$build_status"
   fi

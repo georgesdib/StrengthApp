@@ -47,9 +47,9 @@ available.
 ## Agent documentation
 
 - [docs/README.md](docs/README.md) — client documentation index and repository ownership.
-- [docs/AGENT-WORKFLOWS.md](docs/AGENT-WORKFLOWS.md) — build, test, CI and completion procedures.
-- [docs/AGENT-LIVE-TESTS.md](docs/AGENT-LIVE-TESTS.md) — disposable live-server UI acceptance.
-- [docs/AGENT-CONTRACTS.md](docs/AGENT-CONTRACTS.md) — server authority and API contract rules.
+- [docs/agent/AGENT-WORKFLOWS.md](docs/agent/AGENT-WORKFLOWS.md) — build, test, CI and completion procedures.
+- [docs/agent/AGENT-LIVE-TESTS.md](docs/agent/AGENT-LIVE-TESTS.md) — disposable live-server UI acceptance.
+- [docs/agent/AGENT-CONTRACTS.md](docs/agent/AGENT-CONTRACTS.md) — server authority and API contract rules.
 - [Canonical iOS client phase plan](https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md) — phased plan, architecture invariants and rollback gates.
 
 ## User guide
@@ -313,7 +313,7 @@ Four failure modes that are environmental rather than code:
   xcodebuild also reports **"No Accounts"**, sign in under **Xcode → Settings → Accounts** first:
   a profile that has to be created, such as the widget extension's, cannot be issued without it.
   Run `scripts/signing-status.sh` to check the account, certificate, keychain and profiles at once
-  and print the fix; see [`docs/SIGNING.md`](docs/SIGNING.md).
+  and print the fix; see [`docs/operations/SIGNING.md`](docs/operations/SIGNING.md).
 - **A non-interactive shell has no pseudo-terminal**, which `xcodebuild test` needs. Wrap the
   command: `script -q /dev/null xcodebuild test …` (macOS). The build alone does not need it.
 
@@ -328,7 +328,7 @@ and when the nearest one is within 48 hours it rebuilds from clean with
 renewal: when Xcode reuses the profile it already had, the script says the date has not moved. A
 new profile is issued by the developer portal — a lapsed profile, a device or entitlement change,
 or the Xcode account settings — and the next build picks it up. That weekly cycle, the three gates
-that break it and the exact fix are documented in [`docs/SIGNING.md`](docs/SIGNING.md).
+that break it and the exact fix are documented in [`docs/operations/SIGNING.md`](docs/operations/SIGNING.md).
 
 The physical-device Phase 3A checklist and rollback steps are indexed in
 [`DEVICE-ACCEPTANCE.md`](DEVICE-ACCEPTANCE.md). The Phase 6.2 watch credential handshake,

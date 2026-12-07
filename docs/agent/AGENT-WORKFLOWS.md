@@ -173,7 +173,7 @@ the version counter; `scripts/ci.sh` runs it before either scheme is built.
 
 Device signing lapses about weekly: a personal team's development profiles last seven days. Before
 a device build or install, run `scripts/signing-status.sh`; it names the failing gate (Xcode
-account, certificate, keychain/session, lapsed profile) and the fix. See `docs/SIGNING.md`.
+account, certificate, keychain/session, lapsed profile) and the fix. See `docs/operations/SIGNING.md`.
 
 Simulator smoke test (on demand, not a CI gate):
 
@@ -199,7 +199,7 @@ The single allowed notice is not a compiler warning: `appintentsmetadataprocesso
 `private/quirks/app-intents.md`); do not link a framework the target does not use to hide it.
 
 Run only the tests the change requires unless the owner asks for a full run. Do not repeat
-the full suite to watch it. Live UI tests use docs/AGENT-LIVE-TESTS.md.
+the full suite to watch it. Live UI tests use docs/agent/AGENT-LIVE-TESTS.md.
 
 ## 4. Completion checks
 
@@ -238,8 +238,8 @@ matching `private/quirks/` topic file in the same turn. Read the index
 - WATCH-ACCEPTANCE.md — index of owner-run watch acceptance records under `docs/acceptance/watch/`.
 - docs/README.md — client documentation index and repository ownership.
 - https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md — phased client plan, invariants and rollback gates.
-- docs/AGENT-LIVE-TESTS.md — disposable live server/UI acceptance.
-- docs/AGENT-CONTRACTS.md — server authority and additive client/server changes.
+- docs/agent/AGENT-LIVE-TESTS.md — disposable live server/UI acceptance.
+- docs/agent/AGENT-CONTRACTS.md — server authority and additive client/server changes.
 
 Put client-owned documents in this repository and link to server contracts rather than copying them. The portfolio placement policy is
 [`docs/DOCUMENTATION.md`](https://github.com/georgesdib/strength-app/blob/main/docs/DOCUMENTATION.md).

@@ -135,7 +135,7 @@ change is a phone-side view hint.
 ## Status and accepted limitations
 
 **Closed 2026-11-23.** Physical-device user testing was done and owner-confirmed 2026-11-25
-([record](acceptance/device/14-offline-execution.md)).
+([record](../acceptance/device/14-offline-execution.md)).
 The server is deployed at `34e7f29` and the app build is installed and user-tested (owner-confirmed 2026-11-25). Keep old app installs short-lived: they cannot request a new plan or substitute.
 
 Accepted limitations:

@@ -14,8 +14,8 @@ Read this before changing any HealthKit code.
 | Surface | Reads | Writes |
 |---|---|---|
 | iPhone — bodyweight | Body mass | Nothing |
-| iPhone — recorded activity | Workouts, heart rate, active energy, VO₂max, workout effort score, Apple's average METs, step count, standing time | One strength-training workout when a session finishes |
-| Watch — workout execution | Heart rate and active energy, during a running workout session | One strength-training workout, one workout effort score |
+| iPhone — recorded activity | Workouts, heart rate, active energy, VO₂max, workout effort score, Apple's average METs, step count, standing time | One strength-training workout when a session finishes and the watch was not recording |
+| Watch — workout execution | Heart rate and active energy, during a running workout session | One strength-training workout, one workout effort score; also when the phone finishes a session it recorded |
 
 The two iPhone halves run as **one sync**. The HealthKit switch asks for body weight, the
 recorded-activity read types and workout write in one prompt; the finish writer also asks for
@@ -37,12 +37,17 @@ Because read authorisation cannot be queried per type, the watch requests its fu
 every session start; HealthKit prompts only for types that are still undetermined. That is how a
 newly added scope (active energy) reaches someone who already granted workout access.
 
-The phone now saves one workout when it finishes a session, through `PhoneHealthKitWorkoutWriter`;
-the watch keeps its per-device finaliser. Both may save, and neither deletes, merges or corrects a
-HealthKit record. The phone writer asks for workout write itself when
-`authorizationStatus(for: .workoutType())` is `notDetermined`, so a person who never turned on
-the bodyweight/activity switch still gets the workout saved. A denial is not deferred; the report
-and Settings show why the record is missing.
+The live builder owns the save. The watch saves its workout whenever it recorded the session, so
+the heart rate and active energy stay on the record. When the phone finishes a session the watch
+was recording, the phone sends the local session-end message with `ended_at`; the watch finishes
+its live builder at that instant and the phone skips its own, sample-less record. The phone writes
+through `PhoneHealthKitWorkoutWriter` only when the watch was not recording. Both devices may
+still save if both finish independently, and neither deletes, merges or corrects a HealthKit
+record.
+
+The phone writer asks for workout write itself when `authorizationStatus(for: .workoutType())` is
+`notDetermined`, so a person who never turned on the bodyweight/activity switch still gets the
+workout saved. A denial is not deferred; the report and Settings show why the record is missing.
 
 Write authorisation is also the one grant that a bundle replacement clears while the bodyweight
 opt-in (app defaults) survives, which used to leave the phone saving nothing and saying nothing.

@@ -55,6 +55,22 @@ final class WatchWorkoutStatusTests: XCTestCase {
         XCTAssertEqual(decoded.build, "c79a86f")
     }
 
+    func testHealthKitOwnershipTravelsWithTheStatus() {
+        let status = WatchWorkoutStatus(
+            workoutId: "w1",
+            sessionId: "s1",
+            pendingCount: 0,
+            phase: "active",
+            finishAcknowledged: false,
+            healthKitActive: true
+        )
+        guard let message = status.message,
+              let decoded = WatchWorkoutStatus.decode(message) else {
+            return XCTFail("the status did not round-trip through the relay payload")
+        }
+        XCTAssertEqual(decoded.healthKitActive, true)
+    }
+
     func testAStatusFromAWatchWithoutAStampStillDecodes() {
         // A watch built before the stamp existed must not break the phone's relay.
         let legacy = #"{"workoutId":"w1","sessionId":"s1","pendingCount":0,"phase":"active","finishAcknowledged":false,"updatedAt":"2026-11-27T00:00:00Z"}"#

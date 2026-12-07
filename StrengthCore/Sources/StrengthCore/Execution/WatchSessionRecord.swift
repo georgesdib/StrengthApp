@@ -37,6 +37,37 @@ public struct ActiveSet: Codable, Equatable, Sendable {
     }
 }
 
+/// Health finalisation for a session finished on the phone. The watch is the device holding the
+/// heart-rate and energy samples, so it saves the workout even though it did not finish the
+/// session; the record survives a relaunch so a failed save can be retried.
+public struct RemoteHealthFinalization: Codable, Equatable, Sendable {
+    public var endedAt: Date
+    public var sessionRpe: Double?
+    public var hkState: HealthKitSaveState
+    public var hkAttempts: Int?
+    public var effortState: EffortDeliveryState?
+    public var effortAttempts: Int?
+    public var noticeDismissed: Bool?
+
+    public init(
+        endedAt: Date,
+        sessionRpe: Double?,
+        hkState: HealthKitSaveState = .pending,
+        hkAttempts: Int? = 0,
+        effortState: EffortDeliveryState? = nil,
+        effortAttempts: Int? = 0,
+        noticeDismissed: Bool? = false
+    ) {
+        self.endedAt = endedAt
+        self.sessionRpe = sessionRpe
+        self.hkState = hkState
+        self.hkAttempts = hkAttempts
+        self.effortState = effortState
+        self.effortAttempts = effortAttempts
+        self.noticeDismissed = noticeDismissed
+    }
+}
+
 public struct WatchSessionRecord: Codable, Equatable, Sendable {
     public var sessionUUID: String
     /// The server device that owns this execution, as provenance for the ledger. Optional so a
@@ -69,6 +100,9 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
     /// offline). It keeps a relaunch from resuming a workout the phone already finished; the
     /// server's status replaces the reason when the watch next reconciles.
     public var remotelyEndedStatus: String?
+    /// The Health save the watch owns for a phone-finished session. Independent of `finish`,
+    /// which is the watch's own server finish.
+    public var remoteHealth: RemoteHealthFinalization?
 
     public init(
         sessionUUID: String,
@@ -85,7 +119,8 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
         exerciseItemIndex: Int? = nil,
         offPlanNoted: Bool? = nil,
         execution: ExecutionView? = nil,
-        remotelyEndedStatus: String? = nil
+        remotelyEndedStatus: String? = nil,
+        remoteHealth: RemoteHealthFinalization? = nil
     ) {
         self.sessionUUID = sessionUUID
         self.deviceId = deviceId
@@ -102,6 +137,7 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
         self.offPlanNoted = offPlanNoted
         self.execution = execution
         self.remotelyEndedStatus = remotelyEndedStatus
+        self.remoteHealth = remoteHealth
     }
 
     public var clock: ServerClock? {

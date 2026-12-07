@@ -3524,6 +3524,10 @@ final class AppModel: ObservableObject {
             productivity: request.productivity,
             pendingDevices: pendingWatchDevices(for: workout.workoutId)
         )
+        // The watch has the heart-rate and energy samples. When its latest heartbeat says it is
+        // still recording, it owns the Health workout and the phone must not write a second,
+        // sample-less record.
+        let watchOwnsHealth = watchPairing.watchIsRecordingHealth(for: workout.workoutId)
         guard !offlineFinishPending else {
             mutationError = "This workout is already queued for finish."
             return nil
@@ -3540,12 +3544,14 @@ final class AppModel: ObservableObject {
             WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
             let queued = queueFinish(body, idempotencyKey: idempotencyKey, workout: workout)
             if queued {
-                // Only stop the watch immediately when it is known to have no unsent sets. If it
-                // might, leave it running so its queue can reach the server inside the window.
-                if body.pendingDevices == nil {
-                    watchPairing.pushEndedWorkout(workout.workoutId, status: "completed")
-                }
-                await savePhoneHealthKit(workout: workout, endedAt: body.endedAt)
+                let handedOff = notifyWatchOfFinish(
+                    workout.workoutId, body: body, saveHealth: watchOwnsHealth
+                )
+                await savePhoneHealthKit(
+                    workout: workout,
+                    endedAt: body.endedAt,
+                    watchOwnsHealth: watchOwnsHealth && handedOff
+                )
                 await automation.handle(.ended, sessionID: workout.workoutId)
             }
             return queued ? .durablyQueued : nil
@@ -3563,12 +3569,14 @@ final class AppModel: ObservableObject {
                 idempotencyKey: idempotencyKey
             )
             _ = apply(.operationSucceeded(updated))
-            // Stop the watch only when it is known to have nothing left to send; otherwise it
-            // stays active and flushes its sets into the server's reconciliation window.
-            if body.pendingDevices == nil {
-                watchPairing.pushEndedWorkout(workout.workoutId, status: "completed")
-            }
-            await savePhoneHealthKit(workout: updated, endedAt: body.endedAt)
+            let handedOff = notifyWatchOfFinish(
+                workout.workoutId, body: body, saveHealth: watchOwnsHealth
+            )
+            await savePhoneHealthKit(
+                workout: updated,
+                endedAt: body.endedAt,
+                watchOwnsHealth: watchOwnsHealth && handedOff
+            )
             await automation.handle(.ended, sessionID: workout.workoutId)
             recoveryIssue = nil
             workoutRefreshGrace = false
@@ -3584,6 +3592,14 @@ final class AppModel: ObservableObject {
                 client.discardPendingOperation(idempotencyKey)
                 let queued = queueFinish(body, idempotencyKey: idempotencyKey, workout: workout)
                 if queued {
+                    let handedOff = notifyWatchOfFinish(
+                        workout.workoutId, body: body, saveHealth: watchOwnsHealth
+                    )
+                    await savePhoneHealthKit(
+                        workout: workout,
+                        endedAt: body.endedAt,
+                        watchOwnsHealth: watchOwnsHealth && handedOff
+                    )
                     await automation.handle(.ended, sessionID: workout.workoutId)
                 }
                 return queued ? .durablyQueued : nil
@@ -3597,9 +3613,40 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// One phone-side HealthKit workout for a finished session. The watch has its own finaliser;
-    /// both may save, and this never deletes, merges or corrects either record.
-    private func savePhoneHealthKit(workout: WorkoutDetail, endedAt: String?) async {
+    /// Stops the watch and, when it recorded the session, hands the Health save to it. The
+    /// message is local and queued, so it works with the server offline.
+    @discardableResult
+    private func notifyWatchOfFinish(
+        _ workoutID: String,
+        body: CompleteWorkoutRequest,
+        saveHealth: Bool
+    ) -> Bool {
+        // Without Health ownership the watch is stopped only when it cannot still hold unsent
+        // sets; otherwise it stays active so its queue can flush into the reconciliation window.
+        guard saveHealth || body.pendingDevices == nil else { return false }
+        return watchPairing.pushEndedWorkout(WatchSessionEnd(
+            workoutID: workoutID,
+            status: "completed",
+            endedAt: Self.parseISO8601(body.endedAt),
+            sessionRpe: body.sessionRpe,
+            saveHealth: saveHealth
+        ))
+    }
+
+    /// One phone-side HealthKit workout for a finished session. When the watch was recording, it
+    /// owns the save instead: its live builder holds heart rate and energy that a phone-authored
+    /// workout cannot reproduce. Both devices still never delete, merge or correct a record.
+    private func savePhoneHealthKit(
+        workout: WorkoutDetail,
+        endedAt: String?,
+        watchOwnsHealth: Bool
+    ) async {
+        if watchOwnsHealth {
+            if healthKitWorkoutNotice?.workoutID == workout.workoutId {
+                healthKitWorkoutNotice = nil
+            }
+            return
+        }
         guard let started = Self.parseISO8601(workout.startedAt) else {
             healthKitWorkoutNotice = HealthKitWorkoutNotice(
                 workoutID: workout.workoutId,
@@ -3662,7 +3709,10 @@ final class AppModel: ObservableObject {
                 idempotencyKey: idempotencyKey
             )
             _ = apply(.operationSucceeded(updated))
-            watchPairing.pushEndedWorkout(workout.workoutId, status: "abandoned")
+            watchPairing.pushEndedWorkout(WatchSessionEnd(
+                workoutID: workout.workoutId,
+                status: "abandoned"
+            ))
             await automation.handle(.ended, sessionID: workout.workoutId)
             clearOfflineCaptureAfterServerCompletion()
             recoveryIssue = nil

@@ -373,6 +373,7 @@ struct WatchEndedView: View {
                     .foregroundStyle(.secondary)
                 Text("\(execution.completedSetCount) sets were recorded on this watch.")
                     .font(.caption)
+                WatchHealthKitStatus(execution: execution)
                 Button("Clear record") { confirmingClear = true }
                     .font(.footnote)
             }

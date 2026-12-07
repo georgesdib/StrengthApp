@@ -193,6 +193,47 @@ final class WatchMirrorTests: XCTestCase {
         }
     }
 
+    func testTheWatchOwnsTheHealthSaveWhenThePhoneFinishes() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        let ended = clock.addingTimeInterval(1_800)
+
+        XCTAssertTrue(engine.prepareRemoteHealthFinalization(
+            endedAt: ended, sessionRpe: 8
+        ))
+        let input = try XCTUnwrap(engine.healthKitInput())
+        XCTAssertEqual(input.endedAt, ended)
+        XCTAssertEqual(input.effort, 8)
+        XCTAssertEqual(input.state, .pending)
+        XCTAssertTrue(engine.hasPendingHealthKitFinalisation)
+
+        engine.applyHealthKitOutcome(HealthKitFinalizationOutcome(
+            state: .saved,
+            attempts: 1,
+            failure: nil,
+            effortState: .saved,
+            effortAttempts: 1
+        ))
+        XCTAssertFalse(engine.hasPendingHealthKitFinalisation)
+        XCTAssertEqual(engine.sessionRecord?.remoteHealth?.hkState, .saved)
+        XCTAssertNil(
+            engine.sessionRecord?.finish,
+            "a phone finish is not the watch's own server finish"
+        )
+    }
+
+    func testSessionEndMessageRoundTrips() throws {
+        let end = WatchSessionEnd(
+            workoutID: "workout-1",
+            status: "completed",
+            endedAt: clock,
+            sessionRpe: 7.5,
+            saveHealth: true
+        )
+        XCTAssertEqual(WatchSessionEnd.decode(end.message), end)
+        XCTAssertNil(WatchSessionEnd.decode(["kind": "relay"]))
+    }
+
     func testAdoptionNeverReplacesALiveSession() async throws {
         let engine = makeEngine()
         _ = await engine.start(issuedPlanID: "plan-1", session: session())

@@ -200,18 +200,26 @@ final class WatchExecutionController: ObservableObject {
             if needsHealthKitFinalisation {
                 await finalizeHealthKit()
             }
+            await flushRemotelyEndedWorkIfNeeded()
+            if case .ended = engine.phase {
+                // A relaunch of an empty, remotely ended session returns to Today once its
+                // Health save is settled.
+                clearAdoptedSessionIfEmpty()
+            }
         }
     }
 
     func sceneBecameActive() async {
-        guard engine.phase == .active || engine.phase == .finishing else { return }
-        if engine.phase == .active {
-            await beginLivenessIfNeeded()
+        if engine.phase == .active || engine.phase == .finishing {
+            if engine.phase == .active {
+                await beginLivenessIfNeeded()
+            }
+            await reconcileNow()
         }
-        await reconcileNow()
         if needsHealthKitFinalisation {
             await finalizeHealthKit()
         }
+        await flushRemotelyEndedWorkIfNeeded()
     }
 
     private var needsHealthKitFinalisation: Bool {
@@ -464,9 +472,10 @@ final class WatchExecutionController: ObservableObject {
             sync()
             return
         }
-        // Rest belongs to a working set that actually happened: a local storage failure must not
-        // start one, while a network failure still does. RIR 6 is a warm-up and rests nothing.
-        if rir != 6, engine.phase == .active,
+        // Rest belongs to a set that actually happened: a local storage failure must not start
+        // one, while a network failure still does. Warm-ups rest like any other set; RIR 6 stays
+        // the warm-up marker for volume only.
+        if engine.phase == .active,
            let seconds = selectedItemForRow?.restS, seconds > 0 {
             try? engine.startRest(
                 seconds: seconds,
@@ -908,27 +917,65 @@ final class WatchExecutionController: ObservableObject {
             await self.reconcileNow()
             if self.engine.phase == .active {
                 await self.beginLivenessIfNeeded()
+                // Publish the live builder so the phone knows the watch owns the Health save.
+                self.sync()
             } else if case .ended = self.engine.phase {
                 self.clearAdoptedSessionIfEmpty()
             }
         }
     }
 
-    /// The phone finished or abandoned this workout. End locally without writing a Health
-    /// workout — the phone owns that save — and drop an empty adopted record so the wrist
-    /// returns to Today instead of showing a workout it never really ran.
-    func applyRemoteSessionEnd(workoutID: String, status: String) async {
-        guard engine.endRemotely(workoutID: workoutID, status: status) else { return }
-        await endLiveness()
+    /// The phone finished or abandoned this workout. When the watch recorded it, the watch saves
+    /// the Health workout (heart rate and energy are on the wrist) and the phone does not. The
+    /// record then ends; queued sets keep trying to flush into the server's late window.
+    func applyRemoteSessionEnd(_ end: WatchSessionEnd) async {
+        guard engine.workout?.workoutId == end.workoutID, engine.phase == .active else {
+            return
+        }
+        if end.saveHealth, let endedAt = end.endedAt {
+            _ = engine.prepareRemoteHealthFinalization(
+                endedAt: endedAt,
+                sessionRpe: end.sessionRpe
+            )
+            await finalizeHealthKit()
+        }
+        // A pending Health save keeps the live builder alive for its retry; otherwise the
+        // session can end now.
+        if !engine.hasPendingHealthKitFinalisation {
+            await endLiveness()
+        }
+        if end.status == "completed", !engine.pending.isEmpty,
+           let session = currentSession() {
+            // The phone is reachable enough to have sent this; give the queued sets one attempt
+            // before the session becomes terminal. An abandon accepts no late sets.
+            let stop = await engine.flush(session: session)
+            await handle(stop)
+        }
+        guard engine.endRemotely(workoutID: end.workoutID, status: end.status) else { return }
         sync()
         clearAdoptedSessionIfEmpty()
+    }
+
+    /// A remotely ended session can still owe sets. Retry its queue on each activation; the
+    /// server accepts them inside the reconciliation window or refuses them and keeps the local
+    /// copies.
+    private func flushRemotelyEndedWorkIfNeeded() async {
+        guard engine.isRemotelyEnded, !engine.pending.isEmpty,
+              let session = currentSession() else { return }
+        let stop = await engine.flush(session: session)
+        await handle(stop)
+        sync()
     }
 
     /// A delayed start for a session the phone already finished becomes an ended record. When
     /// the watch recorded nothing for it, drop the record so the wrist returns to Today instead
     /// of showing a "completed elsewhere" screen for a workout it never ran.
     private func clearAdoptedSessionIfEmpty() {
-        guard engine.completedSetCount == 0, engine.pending.isEmpty else { return }
+        guard engine.completedSetCount == 0,
+              engine.pending.isEmpty,
+              !engine.hasPendingHealthKitFinalisation else {
+            return
+        }
         engine.clearLocal()
         sync()
     }
@@ -963,6 +1010,10 @@ final class WatchExecutionController: ObservableObject {
     /// retry ladder. reconcileNow flushes first and only fetches the authoritative snapshot after
     /// a clean pass.
     func phoneBecameReachable() async {
+        if engine.isRemotelyEnded {
+            await flushRemotelyEndedWorkIfNeeded()
+            return
+        }
         guard engine.phase == .active || engine.phase == .finishing else { return }
         await reconcileNow()
     }
@@ -991,8 +1042,14 @@ final class WatchExecutionController: ObservableObject {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled else { return }
             self?.retryTask = nil
-            // A successful retry also reconciles; a failed flush stops before the snapshot.
-            await self?.reconcileNow()
+            // A remotely ended session only owes late sets; reconcile would stop at the ended
+            // phase and never retry them.
+            if self?.engine.isRemotelyEnded == true {
+                await self?.flushRemotelyEndedWorkIfNeeded()
+            } else {
+                // A successful retry also reconciles; a failed flush stops before the snapshot.
+                await self?.reconcileNow()
+            }
         }
     }
 
@@ -1023,6 +1080,10 @@ final class WatchExecutionController: ObservableObject {
     }
 
     private func pathBecameAvailable() async {
+        if engine.isRemotelyEnded {
+            await flushRemotelyEndedWorkIfNeeded()
+            return
+        }
         guard engine.phase == .active || engine.phase == .finishing else { return }
         // Reconnect is flush followed by authoritative reconciliation, never a flush alone.
         await reconcileNow()
@@ -1078,10 +1139,10 @@ final class WatchExecutionController: ObservableObject {
         planUpdated = engine.planUpdated
         offPlanNoted = engine.sessionRecord?.offPlanNoted ?? false
         canLeaveExercise = engine.canLeaveExercise
-        healthKitState = engine.sessionRecord?.finish?.hkState
-        healthKitNoticeDismissed = engine.sessionRecord?.finish?.hkNoticeDismissed ?? false
+        healthKitState = engine.healthKitInput()?.state
+        healthKitNoticeDismissed = engine.healthKitInput()?.dismissed ?? false
         healthKitFailure = engine.healthKitFailure
-        effortState = engine.sessionRecord?.finish?.effortState
+        effortState = engine.healthKitInput()?.effortState
         tonnageKg = engine.tonnageKg
         isStale = engine.isStale
         isOffline = engine.network == .offline
@@ -1099,6 +1160,9 @@ final class WatchExecutionController: ObservableObject {
             pendingCount: engine.pendingCount,
             phase: String(describing: engine.phase),
             finishAcknowledged: engine.sessionRecord?.finish?.serverAcked ?? false,
+            // The phone skips its own Health workout only when this watch holds a live builder
+            // that can save the watch's heart rate and energy.
+            healthKitActive: liveness.isRunning,
             // Read from this bundle: on the watch, BuildStamp describes the watch app, so the
             // phone can tell whether an install actually reached the wrist.
             build: BuildStamp.current

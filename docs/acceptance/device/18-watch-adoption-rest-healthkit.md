@@ -1,6 +1,6 @@
 _Part of the device acceptance record. Index: [DEVICE-ACCEPTANCE.md](../../../DEVICE-ACCEPTANCE.md)._
 
-# Watch adoption, entry-time rest, exercise history and phone HealthKit write — pending physical acceptance (2026-12-07)
+# Watch adoption, entry-time rest, exercise history and device-owned HealthKit write — pending physical acceptance (2026-12-07)
 
 **Status:** implemented on the iPhone and watch clients; focused automated checks pass. Physical
 iPhone + Apple Watch acceptance has not been run, so nothing here claims a device result. The owner
@@ -13,20 +13,26 @@ asked not to spend time on a simulator acceptance run for this batch.
   still running, and fetches the sets already recorded. A live session or queued work is never
   replaced.
 - WatchConnectivity is local: the start announcement and the session-end message work when both
-  devices and the home server are offline. A phone finish stops the watch without a second Health
-  workout; the watch stays active instead when the phone cannot rule out unsent watch sets.
+  devices and the home server are offline. The watch stays active instead when the phone cannot
+  rule out unsent watch sets, and retries those sets into the late window.
+- The device holding the live HealthKit builder owns the Health workout. When the phone finishes a
+  session the watch recorded, the phone sends the local end message with `ended_at`; the watch
+  saves its heart-rate/energy workout and the phone skips its sample-less one. The phone writes
+  only when the watch was not recording. Two records remain possible only if both finish
+  independently.
 - The phone rest starts at the first edit of the log sheet (the 2026-11-14 anchor, restored) and is
-  finalised at Done. Cancel ends it; RIR 6 starts no rest.
+  finalised at Done. Cancel ends it. Every logged set rests, warm-ups included; RIR 6 still marks
+  warm-up volume.
 - The in-workout exercise screen shows recent completed sets for that exercise from the existing
   read-only history endpoint.
-- The phone HealthKit writer requests workout write itself when HealthKit has no decision, so the
-  save no longer depends on the bodyweight/activity import switch. A refused or failed save is
-  shown in the session report and **Settings → HealthKit**.
+- The phone HealthKit writer requests workout write itself when HealthKit has no decision, so a
+  phone-owned save no longer depends on the bodyweight/activity import switch. A refused or failed
+  save is shown in the session report and **Settings → HealthKit**.
 
 ## Automated
 
-- [x] Focused tests: `WatchMirrorTests`, `RestTimerTests` and the finish flow — 20 tests,
-      0 failures.
+- [x] Focused tests: `WatchMirrorTests`, `WatchExecutionEngineTests`, `WatchWorkoutStatusTests`,
+      `RestTimerTests` and the finish flow — 87 tests, 0 failures.
 - [x] `StrengthApp` and `StrengthWatch` schemes build with zero compiler warnings.
 - [ ] Full `scripts/ci.sh` gate for this tree was not completed; the simulator test runner hung
       before attaching and the owner said a simulator run was not needed.
@@ -37,16 +43,22 @@ asked not to spend time on a simulator acceptance run for this batch.
       (no second start) and the sets already logged on the phone.
 - [ ] Phone starts with the home server unreachable and the watch reachable only over the local
       link; the watch adopts the same session. Repeat with both offline for the server.
-- [ ] Finish on the phone while the watch runs the adopted session. The watch stops and Apple
-      Health receives one workout. A duplicate is acceptable if both devices finished; under-saving
-      is not.
+- [ ] Finish on the phone while the watch runs the adopted session with Health permission. The
+      watch saves its own workout with heart rate and active energy, and the phone does not add a
+      second, HR-less record.
+- [ ] Finish on the phone while the watch is running but has no live Health builder (denied
+      permission). The phone saves the one record and shows no HealthKit error on the watch.
+- [ ] Finish on the phone while the watch has unsent sets and the server is offline. The watch
+      saves its Health workout and retries the sets on the next activation; they reach the server
+      inside the late window or are kept unsent as the server decides.
 - [ ] Finish on the phone while the watch is unreachable at start and at finish. The phone writes
       one Health workout; a delayed start that reaches the watch later does not create a second,
       empty one.
 - [ ] A delayed start that arrives after the session ended returns the watch to Today when it had
       recorded nothing for that session.
-- [ ] Working set: the rest countdown starts at the first edit of the log sheet, not at Done;
-      cancel ends it; a warm-up (RIR 6) starts no rest.
+- [ ] Working set and warm-up: the rest countdown starts at the first edit of the log sheet, not
+      at Done; cancel ends it. The warm-up's rest appears in the session breakdown as recorded
+      recovery, while the warm-up set stays outside working volume.
 - [ ] The in-workout exercise screen lists recent completed sets for that exercise and shows a
       quiet offline message when the history cannot be loaded.
 - [ ] Workout write permission has never been granted: finishing shows the HealthKit prompt once;

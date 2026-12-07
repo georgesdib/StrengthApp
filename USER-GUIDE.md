@@ -123,7 +123,7 @@ the public Internet.
    at 20 kg, or the first warm-up when that is lighter). Warm-up rows are optional: skipping them
    and logging the working sets is valid. To record one, tap **Start set** on its warm-up row: it
    fills that row's load and reps, and RIR 6 is what records the set as a warm-up.
-   A working set starts the rest timer automatically; logged warm-ups (RIR 6) do not.
+   Every logged set, warm-ups included, starts the rest timer automatically.
 7. A saved set has **Edit**: saving appends one correction and keeps the set's server identity.
    **Remove set** is a separate action; it never resurrects or re-adds a set.
 8. Repeat for the remaining sets and exercises. If the server becomes unreachable after a
@@ -192,10 +192,9 @@ The timer uses the prescription's rest seconds when available.
 
 - It displays prescribed rest and counts down above the tab bar, on Today and every other tab,
   so leaving the workout does not hide it.
-- For a working set, the countdown starts at your **first edit** of the sheet, so the time you
-  spend entering the numbers is rest rather than part of the set. Saving without an edit falls
-  back to when the sheet opened; cancelling the sheet ends a rest it started. Warm-ups (RIR 6)
-  start no rest.
+- For every set, including a warm-up, the countdown starts at your **first edit** of the sheet,
+  so the time you spend entering the numbers is rest rather than part of the set. Saving without
+  an edit falls back to when the sheet opened; cancelling the sheet ends a rest it started.
 - **Skip** ends the rest early.
 - **+15 s** extends the timer.
 - Starting the next set also ends the current rest.
@@ -382,10 +381,12 @@ minus Apple Watch stand time, so it only exists for days a watch was worn — an
 records no sitting value at all, which is missing rather than zero. Neither value changes a load
 or a prescription.
 
-**Workout heart rate is read only on Apple Watch**, for the live session display. The watch saves
-one HealthKit workout for a session it ran; the phone saves one when it finishes a session, so a
-session finished on both can leave two. The app never deletes or merges them, and training data
-still comes from the server's recorded sets.
+**Workout heart rate is read only on Apple Watch**, for the live session display. The device that
+actually recorded the session owns the HealthKit workout: the watch saves its own record with the
+heart rate and active energy, including when you finish on the phone, and the phone then does not
+write a second, sample-less one. The phone writes only when the watch was not recording. If both
+devices finish independently before either knows, two records are possible; the app never deletes
+or merges them, and training data still comes from the server's recorded sets.
 
 ## 9. Settings and maintenance
 
@@ -503,8 +504,8 @@ token.
 
 The watch runs its own session: fetch the pairing's plan, **Start set**, log load/reps/RIR.
 A warm-up is an ordinary set: tap **Use** on a warm-up row to fill its load and reps, then log it
-with RIR 6. RIR 6 is what records it as warm-up work, so it stays out of working-set volume and
-does not open a rest. When the plan supplies a velocity target it appears beside RIR and in the
+with RIR 6. RIR 6 is what records it as warm-up work, so it stays out of working-set volume, but
+it opens the same rest as any other set. When the plan supplies a velocity target it appears beside RIR and in the
 RIR sheet. Mean velocity is available for external-load work even when the plan has no target; the
 watch records the measurement and the server owns calibration. Time-based exercises
 show seconds (“30s”), not repetitions. The rest starts when you tap **End set**, so the RIR and

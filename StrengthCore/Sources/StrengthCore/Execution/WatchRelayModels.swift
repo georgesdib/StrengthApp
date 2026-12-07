@@ -85,6 +85,10 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
     public let pendingCount: Int
     public let phase: String
     public let finishAcknowledged: Bool
+    /// True when this watch has a live HealthKit workout session for the displayed workout, so it
+    /// is the device that can save the watch's heart rate and energy. Optional: a watch built
+    /// before the field existed omits it, and the phone then keeps its own save.
+    public let healthKitActive: Bool?
     /// The watch app's build stamp. The Watch app's install handoff is silent, so without this
     /// the phone has no way to name the build actually installed on the wrist. Optional: a watch
     /// built before the stamp existed simply omits it.
@@ -97,6 +101,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         pendingCount: Int,
         phase: String,
         finishAcknowledged: Bool,
+        healthKitActive: Bool? = nil,
         build: String? = nil,
         updatedAt: String = ExecutionEvent.nowISO()
     ) {
@@ -105,6 +110,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         self.pendingCount = pendingCount
         self.phase = phase
         self.finishAcknowledged = finishAcknowledged
+        self.healthKitActive = healthKitActive
         self.build = build
         self.updatedAt = updatedAt
     }
@@ -134,6 +140,64 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         guard let workoutId, self.workoutId == workoutId else { return false }
         if finishAcknowledged && pendingCount == 0 { return false }
         return pendingCount > 0 || phase == "active" || phase == "finishing"
+    }
+}
+
+/// A local, queued end-of-session message from the phone to the watch. It travels over
+/// WatchConnectivity, so it works with no home server. `saveHealth` asks the watch to finish the
+/// Health workout it owns (heart rate and energy are on the wrist); the phone then skips its own
+/// sample-less save.
+public struct WatchSessionEnd: Equatable, Sendable {
+    public let workoutID: String
+    public let status: String
+    public let endedAt: Date?
+    public let sessionRpe: Double?
+    public let saveHealth: Bool
+
+    public init(
+        workoutID: String,
+        status: String,
+        endedAt: Date? = nil,
+        sessionRpe: Double? = nil,
+        saveHealth: Bool = false
+    ) {
+        self.workoutID = workoutID
+        self.status = status
+        self.endedAt = endedAt
+        self.sessionRpe = sessionRpe
+        self.saveHealth = saveHealth
+    }
+
+    public var message: [String: Any] {
+        var message: [String: Any] = [
+            "kind": "session_end",
+            "workout_id": workoutID,
+            "status": status,
+            "save_health": saveHealth,
+        ]
+        if let endedAt {
+            message["ended_at"] = ServerClock.encodedISO(endedAt)
+        }
+        if let sessionRpe {
+            message["session_rpe"] = sessionRpe
+        }
+        return message
+    }
+
+    public static func decode(_ message: [String: Any]) -> WatchSessionEnd? {
+        guard (message["kind"] as? String) == "session_end",
+              let workoutID = message["workout_id"] as? String,
+              !workoutID.isEmpty else {
+            return nil
+        }
+        let endedAt = (message["ended_at"] as? String).flatMap(ServerClock.parse)
+        return WatchSessionEnd(
+            workoutID: workoutID,
+            status: message["status"] as? String ?? "completed",
+            endedAt: endedAt,
+            sessionRpe: (message["session_rpe"] as? NSNumber)?.doubleValue,
+            saveHealth: message["save_health"] as? Bool ?? false
+        )
     }
 }
 

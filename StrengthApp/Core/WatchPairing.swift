@@ -483,20 +483,36 @@ final class WatchPairingCoordinator: ObservableObject {
 
     /// Tells the watch the session is over so it stops a session it adopted, even when the phone
     /// itself is offline. Watch Connectivity is local: the message does not need the home server.
-    /// The watch ends locally without saving a Health workout; the finishing device owns that.
-    func pushEndedWorkout(_ workoutID: String, status: String) {
+    /// When `saveHealth` is true the watch also finalises the Health workout it owns (heart rate
+    /// and energy are on the wrist), and the phone does not write its own sample-less record.
+    @discardableResult
+    func pushEndedWorkout(_ end: WatchSessionEnd) -> Bool {
         guard isActive,
               link?.revoked != true,
               let connectivity,
               connectivity.activationState == .activated,
               connectivity.isWatchAppInstalled else {
-            return
+            return false
         }
-        connectivity.transferUserInfo([
-            "kind": "session_end",
-            "workout_id": workoutID,
-            "status": status,
-        ])
+        connectivity.transferUserInfo(end.message)
+        return true
+    }
+
+    /// True when the watch's latest heartbeat says it holds a live HealthKit builder for this
+    /// workout. The phone then leaves the Health save to the watch instead of writing a record
+    /// without heart rate or energy.
+    func watchIsRecordingHealth(for workoutID: String) -> Bool {
+        guard let status = watchStatus,
+              status.workoutId == workoutID,
+              status.sessionId != nil,
+              status.healthKitActive == true,
+              let updated = ServerClock.parse(status.updatedAt),
+              abs(updated.timeIntervalSinceNow) < 600 else {
+            return false
+        }
+        // A stale heartbeat is not proof of a live builder. Falling back to the phone's own save
+        // can duplicate a record, but never leaves the session with no Health workout at all.
+        return true
     }
 
     func stop() {

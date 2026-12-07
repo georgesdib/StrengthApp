@@ -403,7 +403,7 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertNotNil(capture.session?.rest?.endedAt, "the rest is closed, not left open")
     }
 
-    func testWarmupIsAnOrdinarySetWithAReservedIndexAndNoRest() async throws {
+    func testWarmupIsAnOrdinarySetWithAReservedIndex() async throws {
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/sets") == true {
                 throw APIError.transport("offline")
@@ -440,7 +440,10 @@ final class WatchExecutionEngineTests: XCTestCase {
             return events.map(\.eventType)
         }
         XCTAssertEqual(types, [.exerciseStarted, .setStarted, .setCompleted])
-        XCTAssertNil(capture.session?.rest, "a warm-up does not open a rest")
+        XCTAssertNil(
+            capture.session?.rest,
+            "the engine opens no rest; the controller starts one for every logged set, warm-ups included"
+        )
         let queuedIndex = capture.operations.compactMap { operation -> Int? in
             guard case .addSet(let body) = operation.body else { return nil }
             return body.setIndex

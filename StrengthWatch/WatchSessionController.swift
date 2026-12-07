@@ -28,7 +28,7 @@ final class WatchSessionController: NSObject, ObservableObject {
     var onPhoneReachable: (() -> Void)?
     /// Called when the phone finished or abandoned the workout this watch is running. Watch
     /// Connectivity is local, so this arrives even when both devices are offline.
-    var onSessionEnd: ((String, String) -> Void)?
+    var onSessionEnd: ((WatchSessionEnd) -> Void)?
 
     private let store: WatchCredentialStore
     private var session: WCSession?
@@ -93,11 +93,12 @@ final class WatchSessionController: NSObject, ObservableObject {
 
     var isPhoneReachable: Bool { session?.isReachable ?? false }
 
-    private var lastSentStatus: (String?, String?, Int, String, Bool)?
+    private var lastSentStatus: (String?, String?, Int, String, Bool, Bool)?
 
     func sendStatus(_ status: WatchWorkoutStatus) {
         let key = (status.workoutId, status.sessionId, status.pendingCount,
-                   status.phase, status.finishAcknowledged)
+                   status.phase, status.finishAcknowledged,
+                   status.healthKitActive ?? false)
         guard lastSentStatus == nil
                 || lastSentStatus! != key else {
             return
@@ -404,10 +405,8 @@ extension WatchSessionController: WCSessionDelegate {
                 WatchSceneAutomation.shared.store(start: mapping.start, end: mapping.end)
                 return
             }
-            if (userInfo["kind"] as? String) == "session_end",
-               let workoutID = userInfo["workout_id"] as? String {
-                let status = userInfo["status"] as? String ?? "completed"
-                self?.onSessionEnd?(workoutID, status)
+            if let end = WatchSessionEnd.decode(userInfo) {
+                self?.onSessionEnd?(end)
                 return
             }
             self?.onExecutionPayload?(userInfo)

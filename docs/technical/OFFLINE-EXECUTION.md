@@ -64,9 +64,11 @@ portfolio repository; this file records only what the app does.
 ## Audit remediation (2026-11-23)
 
 - **HealthKit writer policy (C3/D11).** The watch keeps its per-device finaliser keyed by
-  `sessionUUID`. The phone now saves one HealthKit workout when it finishes a session, through a
-  local writer that never deletes, merges or corrects a record and keeps no pending state. Both
-  devices may save; training data still comes from the server's sets.
+  `sessionUUID`. The phone saves one HealthKit workout when it finishes a session, through a local
+  writer that never deletes, merges or corrects a record. **Updated 2026-12-07:** when the watch
+  was recording, the watch owns the save so its heart rate and energy survive a phone finish; the
+  phone then writes nothing. Both devices may still save after independent finishes; training data
+  still comes from the server's sets.
 - **Execution-change payload.** Substitutions now render the replacement's own `set_groups`,
   `sets`, `top_set` and `vbt_target`/`vbt`; top-set eligibility is shown as
   `not_applicable · substituted`, never inherited from the planned lift.

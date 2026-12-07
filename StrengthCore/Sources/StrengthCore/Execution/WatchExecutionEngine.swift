@@ -1101,31 +1101,105 @@ public final class WatchExecutionEngine {
     }
 
     public func healthKitInput() -> HealthKitInput? {
-        guard let record = sessionRecord, let finish = record.finish else { return nil }
+        guard let record = sessionRecord else { return nil }
+        if let finish = record.finish {
+            return HealthKitInput(
+                sessionUUID: record.sessionUUID,
+                startedAt: record.startedAt,
+                endedAt: finish.endedAt,
+                effort: finish.sessionRpe,
+                state: finish.hkState,
+                attempts: finish.hkAttempts ?? 0,
+                dismissed: finish.hkNoticeDismissed ?? false,
+                effortState: finish.effortState,
+                effortAttempts: finish.effortAttempts
+            )
+        }
+        guard let health = record.remoteHealth else { return nil }
         return HealthKitInput(
             sessionUUID: record.sessionUUID,
             startedAt: record.startedAt,
-            endedAt: finish.endedAt,
-            effort: finish.sessionRpe,
-            state: finish.hkState,
-            attempts: finish.hkAttempts ?? 0,
-            dismissed: finish.hkNoticeDismissed ?? false,
-            effortState: finish.effortState,
-            effortAttempts: finish.effortAttempts
+            endedAt: health.endedAt,
+            effort: health.sessionRpe,
+            state: health.hkState,
+            attempts: health.hkAttempts ?? 0,
+            dismissed: health.noticeDismissed ?? false,
+            effortState: health.effortState,
+            effortAttempts: health.effortAttempts
         )
     }
 
+    /// True while the watch still owes a Health write (workout or effort) for a session the
+    /// phone finished.
+    public var hasPendingHealthKitFinalisation: Bool {
+        guard let input = healthKitInput() else { return false }
+        return input.state == .pending || input.effortState == .pending
+    }
+
+    /// True when the phone ended this session locally, so its queued sets may still be accepted
+    /// into the server's late-reconciliation window.
+    public var isRemotelyEnded: Bool {
+        guard let status = sessionRecord?.remotelyEndedStatus else { return false }
+        if case .ended = phase { return !status.isEmpty }
+        return false
+    }
+
+    /// Creates the Health finalisation the watch owns when the phone finishes the session. The
+    /// watch has the live builder with heart rate and energy, so it saves the workout even though
+    /// the server finish happened elsewhere.
+    @discardableResult
+    public func prepareRemoteHealthFinalization(
+        endedAt: Date,
+        sessionRpe: Double?
+    ) -> Bool {
+        guard var record = sessionRecord, record.finish == nil else { return false }
+        if let current = record.remoteHealth, current.hkState != .pending {
+            return false
+        }
+        let current = record.remoteHealth
+        record.remoteHealth = RemoteHealthFinalization(
+            endedAt: endedAt,
+            sessionRpe: sessionRpe,
+            hkState: .pending,
+            hkAttempts: current?.hkAttempts ?? 0,
+            effortState: current?.effortState,
+            effortAttempts: current?.effortAttempts ?? 0,
+            noticeDismissed: current?.noticeDismissed ?? false
+        )
+        do {
+            apply(try store.setSession(record))
+            return true
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+    }
+
     public func applyHealthKitOutcome(_ outcome: HealthKitFinalizationOutcome) {
-        guard var record = sessionRecord, var finish = record.finish else { return }
-        finish.hkState = outcome.state
-        finish.hkAttempts = outcome.attempts
-        if let effortState = outcome.effortState {
-            finish.effortState = effortState
+        guard var record = sessionRecord else { return }
+        if var finish = record.finish {
+            finish.hkState = outcome.state
+            finish.hkAttempts = outcome.attempts
+            if let effortState = outcome.effortState {
+                finish.effortState = effortState
+            }
+            if let effortAttempts = outcome.effortAttempts {
+                finish.effortAttempts = effortAttempts
+            }
+            record.finish = finish
+        } else if var health = record.remoteHealth {
+            health.hkState = outcome.state
+            health.hkAttempts = outcome.attempts
+            if let effortState = outcome.effortState {
+                health.effortState = effortState
+            }
+            if let effortAttempts = outcome.effortAttempts {
+                health.effortAttempts = effortAttempts
+            }
+            record.remoteHealth = health
+        } else {
+            return
         }
-        if let effortAttempts = outcome.effortAttempts {
-            finish.effortAttempts = effortAttempts
-        }
-        record.finish = finish
         sessionRecord = record
         healthKitFailure = outcome.state == .unsaved ? outcome.failure : nil
         if let updated = try? store.setSession(record) {
@@ -1135,9 +1209,16 @@ public final class WatchExecutionEngine {
 
     /// Stops showing the unsaved notice. The unsaved state itself is kept.
     public func dismissHealthKitNotice() {
-        guard var record = sessionRecord, var finish = record.finish else { return }
-        finish.hkNoticeDismissed = true
-        record.finish = finish
+        guard var record = sessionRecord else { return }
+        if var finish = record.finish {
+            finish.hkNoticeDismissed = true
+            record.finish = finish
+        } else if var health = record.remoteHealth {
+            health.noticeDismissed = true
+            record.remoteHealth = health
+        } else {
+            return
+        }
         sessionRecord = record
         if let updated = try? store.setSession(record) {
             apply(updated)
@@ -1478,7 +1559,9 @@ public final class WatchExecutionEngine {
 
     private func performFlush(session: IOSSession) async -> WatchFlushStop {
         if case .readOnly = phase { return .nothingToSend }
-        if case .ended = phase { return .nothingToSend }
+        // A session the phone ended may still owe sets that belong to its late window. A session
+        // the server ended has nothing to send.
+        if case .ended = phase, !isRemotelyEnded { return .nothingToSend }
         let capture: OfflineCapture
         do {
             capture = try store.load()

@@ -212,7 +212,7 @@ struct ExerciseWorkoutView: View {
                         }
                         .accessibilityIdentifier("warmup-\(index)")
                     }
-                    Text("Optional. A warm-up is an ordinary set logged with RIR 6; it does not start the rest timer.")
+                    Text("Optional. A warm-up is an ordinary set logged with RIR 6; it starts the same rest timer as a working set.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -335,7 +335,7 @@ struct ExerciseWorkoutView: View {
             }
 
             Section {
-                Text("A working set starts the rest timer using this exercise's prescribed rest. Warm-up sets (RIR 6) do not.")
+                Text("Every logged set, warm-ups included, starts the rest timer using this exercise's prescribed rest.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -639,7 +639,7 @@ struct ExerciseWorkoutView: View {
     }
 
     /// Starts the rest as soon as the first field edit marks the end of the set. It is provisional
-    /// until the save: Done confirms it, Cancel or a warm-up conversion ends it.
+    /// until the save: Done confirms it and Cancel ends it. Warm-ups rest like any other set.
     private func beginProvisionalRest(at anchor: Date) {
         guard provisionalRestAnchor == nil else { return }
         provisionalRestAnchor = anchor
@@ -651,8 +651,8 @@ struct ExerciseWorkoutView: View {
         )
     }
 
-    /// Drops the provisional rest when the entry is cancelled or turns out to be a warm-up. The
-    /// start was already recorded, so it is closed as an interruption rather than left open.
+    /// Drops the provisional rest when the entry is cancelled. The start was already recorded, so
+    /// it is closed as an interruption rather than left open.
     private func cancelProvisionalRest() {
         guard provisionalRestAnchor != nil else { return }
         provisionalRestAnchor = nil
@@ -728,7 +728,7 @@ struct ExerciseWorkoutView: View {
             ))
             activeLocalSetID = nil
             logWarmupLabel = nil
-            if rir != 6, provisionalRestAnchor != anchor {
+            if provisionalRestAnchor != anchor {
                 // No first edit: the sheet opened and was saved directly, so start it now.
                 let prescribed = item?.restS ?? 120
                 model.startRest(
@@ -737,9 +737,6 @@ struct ExerciseWorkoutView: View {
                     exerciseId: exerciseId,
                     startedAt: anchor
                 )
-            } else if rir == 6, provisionalRestAnchor != nil {
-                // The lifter turned the entry into a warm-up after the rest had begun.
-                cancelProvisionalRest()
             }
             provisionalRestAnchor = nil
             showingLog = false
@@ -864,17 +861,12 @@ private struct LogSetSheet: View {
     @State private var anchor: Date?
     @State private var openedAt = Date()
 
-    /// Stamps the set's end once, and starts the rest as soon as the draft is a working set (RIR
-    /// other than 6). Later edits keep the first timestamp.
+    /// Stamps the set's end once and starts the rest at that same instant. Later edits keep the
+    /// first timestamp.
     private func noteEdit() {
         if anchor == nil { anchor = Date() }
-        guard let anchor, parseInt(draft.rirText) != 6 else { return }
+        guard let anchor else { return }
         onFirstEdit(anchor)
-    }
-
-    private func parseInt(_ text: String) -> Int? {
-        let value = text.trimmingCharacters(in: .whitespaces)
-        return value.isEmpty ? nil : Int(value)
     }
 
     var body: some View {
@@ -927,7 +919,7 @@ private struct LogSetSheet: View {
                 } header: {
                     Text(exerciseLabel)
                 } footer: {
-                    Text("Warm-up sets use RIR 6 and do not start the rest timer.")
+                    Text("Warm-up sets use RIR 6. Every logged set, warm-ups included, starts the rest timer.")
                 }
                 if let error {
                     Section { Text(error).foregroundStyle(.red) }

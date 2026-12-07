@@ -35,8 +35,8 @@ struct StrengthWatchApp: App {
         session.onExecutionPayload = { [weak execution] in
             execution?.applyRemotePayload($0)
         }
-        session.onSessionEnd = { [weak execution] workoutID, status in
-            Task { await execution?.applyRemoteSessionEnd(workoutID: workoutID, status: status) }
+        session.onSessionEnd = { [weak execution] end in
+            Task { await execution?.applyRemoteSessionEnd(end) }
         }
         session.onPlanCache = { [weak execution, weak today] cache in
             execution?.applyPlanCache(cache)

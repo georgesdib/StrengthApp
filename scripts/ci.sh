@@ -44,6 +44,9 @@ done
 # The watch identity and installed-state checks are pure shell; run them before the builds.
 "$SCRIPT_DIR/test-watch-inputs.sh"
 
+# Documentation must stay on its shelves; the client check is pure shell.
+"$SCRIPT_DIR/check-docs-taxonomy.sh"
+
 echo "Xcode: $(xcodebuild -version | paste -sd ' ' -)"
 echo "Watch simulator: $WATCH_DESTINATION"
 

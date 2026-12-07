@@ -8,6 +8,8 @@ Lean entry point for agents editing the native iPhone client. Read the canonical
 - `docs/agent/AGENT-CONTRACTS.md` — API authority and client/server contract rules.
 - https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md — phased client plan, architecture invariants and rollback gates.
 
+Client documentation lives on the shelves listed in `docs/README.md` (agent, plans, technical, operations, acceptance). Put a new document in its shelf directory; `scripts/check-docs-taxonomy.sh`, run by `scripts/ci.sh`, fails on a stray `docs/*.md` other than the index and the `IOS-CLIENT-PLAN.md` pointer.
+
 `README.md` remains the project overview and build recipe. Client build/test/UI/live-test and device-acceptance docs stay here. Shared phase plans and server/client contracts are canonical in the portfolio docs; server API/data-model implementation docs stay in the sibling strength-training-app repository. Do not duplicate shared plans or contracts.
 
 ## Branch

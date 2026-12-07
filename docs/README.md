@@ -18,6 +18,10 @@ app presents and records that authority.
 Shared plans and contracts stay canonical in the portfolio repository; the client keeps
 implementation detail and acceptance evidence. Do not duplicate a shared plan here.
 
+A new document goes in its shelf directory. [`scripts/check-docs-taxonomy.sh`](../scripts/check-docs-taxonomy.sh)
+(run by `scripts/ci.sh`) fails on a `docs/*.md` outside a shelf; only this index and the
+`IOS-CLIENT-PLAN.md` compatibility pointer may sit at the root.
+
 ## Start here
 
 - [README.md](../README.md) — project overview, requirements, build recipe and screens.

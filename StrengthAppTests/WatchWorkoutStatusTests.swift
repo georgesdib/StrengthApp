@@ -71,6 +71,19 @@ final class WatchWorkoutStatusTests: XCTestCase {
         XCTAssertEqual(decoded.healthKitActive, true)
     }
 
+    func testWatchHealthUnsavedMessageRoundTrips() throws {
+        let report = WatchHealthUnsaved(
+            workoutID: "w1",
+            sessionID: "s1",
+            startedAt: "2026-12-07T10:00:00Z",
+            endedAt: "2026-12-07T11:00:00Z",
+            failure: "HealthKit refused"
+        )
+        let message = try XCTUnwrap(report.message)
+        XCTAssertEqual(WatchHealthUnsaved.decode(message), report)
+        XCTAssertNil(WatchHealthUnsaved.decode(["watch_status": "x"]))
+    }
+
     func testAStatusFromAWatchWithoutAStampStillDecodes() {
         // A watch built before the stamp existed must not break the phone's relay.
         let legacy = #"{"workoutId":"w1","sessionId":"s1","pendingCount":0,"phase":"active","finishAcknowledged":false,"updatedAt":"2026-11-27T00:00:00Z"}"#

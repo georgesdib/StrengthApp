@@ -1175,6 +1175,28 @@ public final class WatchExecutionEngine {
         }
     }
 
+    /// The phone's minimal fallback reached Health. Mark the watch's pending save as satisfied
+    /// so a manual retry does not create a second record; the watch's own HR record was not saved.
+    @discardableResult
+    public func applyRemoteHealthFallbackSaved(workoutID: String) -> Bool {
+        guard workout?.workoutId == workoutID, var record = sessionRecord else { return false }
+        if var finish = record.finish {
+            finish.hkState = .saved
+            record.finish = finish
+        } else if var health = record.remoteHealth {
+            health.hkState = .saved
+            record.remoteHealth = health
+        } else {
+            return false
+        }
+        healthKitFailure = nil
+        sessionRecord = record
+        if let updated = try? store.setSession(record) {
+            apply(updated)
+        }
+        return true
+    }
+
     public func applyHealthKitOutcome(_ outcome: HealthKitFinalizationOutcome) {
         guard var record = sessionRecord else { return }
         if var finish = record.finish {

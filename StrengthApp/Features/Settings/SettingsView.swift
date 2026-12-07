@@ -17,6 +17,7 @@ struct SettingsView: View {
     @State private var isTestingDeepSeek = false
     @AppStorage(WorkoutAutomation.startShortcutKey) private var startShortcutName = ""
     @AppStorage(WorkoutAutomation.endShortcutKey) private var endShortcutName = ""
+    @AppStorage(WorkoutAutomation.confirmScenesKey) private var confirmScenes = true
     @AppStorage(ModelEstimate.toggleKey) private var showModelEstimates = true
     @State private var scenes: [SceneSelection] = []
     @State private var startSceneID = WorkoutAutomation.shared.startScene?.sceneID ?? ""
@@ -491,6 +492,7 @@ struct SettingsView: View {
                         }
                     }
                     .disabled(endSceneID.isEmpty || isTestingAutomation)
+                    Toggle("Confirm before running a scene", isOn: $confirmScenes)
                     automationTestFeedback
                     Button("Reload scenes") {
                         Task { await loadScenes() }
@@ -498,8 +500,10 @@ struct SettingsView: View {
                 } header: {
                     Text("Home scenes")
                 } footer: {
-                    Text("Scene first, then the Shortcut. Home access is requested when scenes load. "
-                         + "A missing home or scene is skipped, and the workout is never blocked.")
+                    Text("Scene first, then the Shortcut. With confirmation on, a scene asks before "
+                         + "running at workout start or end; the workout starts or finishes without "
+                         + "waiting, and the Shortcut runs after your choice. Home access is requested "
+                         + "when scenes load. A missing home or scene is skipped.")
                 }
                 .task { await loadScenes() }
                 .onChange(of: startSceneID) { _, newValue in
@@ -508,6 +512,9 @@ struct SettingsView: View {
                 }
                 .onChange(of: endSceneID) { _, newValue in
                     WorkoutAutomation.shared.endScene = scenes.first { $0.sceneID == newValue }
+                    model.syncSceneMappingToWatch()
+                }
+                .onChange(of: confirmScenes) { _, _ in
                     model.syncSceneMappingToWatch()
                 }
 

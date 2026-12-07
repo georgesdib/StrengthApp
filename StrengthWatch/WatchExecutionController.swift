@@ -42,6 +42,9 @@ final class WatchExecutionController: ObservableObject {
     var onRestChanged: ((WatchRestSnapshot) -> Void)?
     /// A small status heartbeat so the phone can name this watch in `pending_devices`.
     var onStatusChanged: ((WatchWorkoutStatus) -> Void)?
+    /// Fired once when a watch-owned Health save becomes unsaved, so the phone can write a
+    /// minimal fallback instead of leaving the session out of Health altogether.
+    var onHealthUnsaved: ((WatchHealthUnsaved) -> Void)?
     /// Whether WatchConnectivity currently has a reachable phone.
     var phoneReachable: (() -> Bool)? {
         didSet { engine.phoneReachable = phoneReachable }
@@ -867,6 +870,7 @@ final class WatchExecutionController: ObservableObject {
 
     private func performFinalize(manual: Bool) async {
         guard let input = engine.healthKitInput(), let recorder = healthRecorder else { return }
+        let previousState = input.state
         let outcome = await HealthKitFinalizer.finalize(
             externalUUID: input.sessionUUID,
             startedAt: input.startedAt,
@@ -883,6 +887,19 @@ final class WatchExecutionController: ObservableObject {
         if outcome.state != .pending {
             await recorder.endWithoutSaving()
             liveness.reset()
+        }
+        // Report the terminal failure once, so the phone can write a sample-less fallback. A
+        // manual retry after this can still succeed; the phone's fallback is the accepted
+        // over-save when the watch has given up.
+        if outcome.state == .unsaved, previousState != .unsaved,
+           let workoutID = engine.workout?.workoutId {
+            onHealthUnsaved?(WatchHealthUnsaved(
+                workoutID: workoutID,
+                sessionID: input.sessionUUID,
+                startedAt: ServerClock.encodedISO(input.startedAt),
+                endedAt: ServerClock.encodedISO(input.endedAt),
+                failure: outcome.failure
+            ))
         }
         sync()
     }
@@ -954,6 +971,14 @@ final class WatchExecutionController: ObservableObject {
         guard engine.endRemotely(workoutID: end.workoutID, status: end.status) else { return }
         sync()
         clearAdoptedSessionIfEmpty()
+    }
+
+    /// The phone wrote the minimal Health fallback. Stop the pending retry; the watch's own HR
+    /// record was not saved, but the session is no longer missing from Health.
+    func applyRemoteHealthFallbackSaved(workoutID: String) async {
+        guard engine.applyRemoteHealthFallbackSaved(workoutID: workoutID) else { return }
+        await endLiveness()
+        sync()
     }
 
     /// A remotely ended session can still owe sets. Retry its queue on each activation; the

@@ -201,6 +201,43 @@ public struct WatchSessionEnd: Equatable, Sendable {
     }
 }
 
+/// A watch-owned Health save that ended in `unsaved`, sent to the phone once so the phone can
+/// write a minimal fallback record. It travels over WatchConnectivity and needs no home server.
+public struct WatchHealthUnsaved: Codable, Equatable, Sendable {
+    public let workoutID: String
+    public let sessionID: String?
+    public let startedAt: String
+    public let endedAt: String
+    public let failure: String?
+
+    public init(
+        workoutID: String,
+        sessionID: String?,
+        startedAt: String,
+        endedAt: String,
+        failure: String?
+    ) {
+        self.workoutID = workoutID
+        self.sessionID = sessionID
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.failure = failure
+    }
+
+    public var message: [String: Any]? {
+        guard let data = try? JSONEncoder().encode(self) else { return nil }
+        return ["watch_health_unsaved": String(decoding: data, as: UTF8.self)]
+    }
+
+    public static func decode(_ userInfo: [String: Any]) -> WatchHealthUnsaved? {
+        guard let value = userInfo["watch_health_unsaved"] as? String,
+              let data = value.data(using: .utf8) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(WatchHealthUnsaved.self, from: data)
+    }
+}
+
 public protocol WatchRelayTransport: AnyObject {
     func send(_ request: WatchRelayRequest) async throws -> WatchRelayResponse
 }

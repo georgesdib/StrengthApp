@@ -384,9 +384,11 @@ or a prescription.
 **Workout heart rate is read only on Apple Watch**, for the live session display. The device that
 actually recorded the session owns the HealthKit workout: the watch saves its own record with the
 heart rate and active energy, including when you finish on the phone, and the phone then does not
-write a second, sample-less one. The phone writes only when the watch was not recording. If both
-devices finish independently before either knows, two records are possible; the app never deletes
-or merges them, and training data still comes from the server's recorded sets.
+write a second, sample-less one. The phone writes only when the watch was not recording. If the
+watch cannot finish its save, it tells the phone, which writes a minimal record so the session is
+not missing from Health. If both devices finish independently before either knows, two records are
+possible; the app never deletes or merges them, and training data still comes from the server's
+recorded sets.
 
 ## 9. Settings and maintenance
 
@@ -396,6 +398,8 @@ or merges them, and training data still comes from the server's recorded sets.
   the watch's reported build and whether the plan reached the watch, with a fix when the link
   needs attention.
 - **HealthKit** — one opt-in sync for bodyweight and recorded activity, with Sync now.
+- **Workout automation** — start and end Shortcuts and Home scenes, with an option to confirm a
+  scene before it runs.
 - **Daily reminder** — one nudge a day at a time you choose.
 - **Today summary** — the two-part prose block at the top of Today.
 - **Live Activities** — whether the Lock Screen and Dynamic Island workout card can start; when
@@ -541,7 +545,13 @@ Home Server** with the host that was tried. The gear opens **Settings**.
 
 **Home scenes on the watch.** The watch runs the start and end Home scene you chose under
 **Settings → Workout automation** on the iPhone. The choice reaches the watch shortly after you pick
-it. **Watch Settings** (the gear on Today) lists the chosen start and end scene, the result of the
+it.
+
+**Confirming a scene.** A chosen scene asks **Run scene** or **Skip** before it runs, on the phone
+and on the watch, by default. The switch is **Settings → Workout automation → Home scenes →
+Confirm before running a scene**. The workout itself starts or finishes without waiting for the
+answer; the scene, and the Shortcut that follows it, wait for your choice. Turning the switch off
+runs the scene directly. **Watch Settings** (the gear on Today) lists the chosen start and end scene, the result of the
 last run, and a **Test start scene** button. If a scene fails when a session starts, finishes or is
 discarded, the watch names the case on that screen instead of failing silently: **No Home access on
 Apple Watch** (allow Home access when the watch asks, or check the app's HomeKit entitlement),

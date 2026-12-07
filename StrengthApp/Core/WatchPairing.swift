@@ -190,6 +190,9 @@ final class WatchPairingCoordinator: ObservableObject {
     /// Called when the watch reports its pending work, so a synced watch can settle an open
     /// reconciliation window instead of leaving it open for the full seven days.
     var onWatchStatus: ((WatchWorkoutStatus) -> Void)?
+    /// A watch-owned Health save that became terminal. The phone writes a minimal fallback so
+    /// the session is still recorded in Health.
+    var onHealthUnsaved: ((WatchHealthUnsaved) -> Void)?
     @Published private(set) var isMinting = false
     @Published private(set) var isRevoking = false
     @Published private(set) var errorMessage: String?
@@ -498,6 +501,22 @@ final class WatchPairingCoordinator: ObservableObject {
         return true
     }
 
+    /// Tells the watch that the phone's minimal fallback reached Health, so the watch stops
+    /// offering a retry that would duplicate the record.
+    func pushHealthFallbackSaved(_ workoutID: String) {
+        guard isActive,
+              link?.revoked != true,
+              let connectivity,
+              connectivity.activationState == .activated,
+              connectivity.isWatchAppInstalled else {
+            return
+        }
+        connectivity.transferUserInfo([
+            "kind": "health_fallback_saved",
+            "workout_id": workoutID,
+        ])
+    }
+
     /// True when the watch's latest heartbeat says it holds a live HealthKit builder for this
     /// workout. The phone then leaves the Health save to the watch instead of writing a record
     /// without heart rate or energy.
@@ -785,7 +804,11 @@ final class WatchPairingCoordinator: ObservableObject {
         // A reachability change must not queue the same preference again and again.
         if !force, let sent = sentSceneMapping, sent.start == start, sent.end == end { return }
         sentSceneMapping = (start, end)
-        connectivity.transferUserInfo(WatchSceneMapping.message(start: start, end: end))
+        connectivity.transferUserInfo(WatchSceneMapping.message(
+            start: start,
+            end: end,
+            confirm: WorkoutAutomation.shared.confirmScenes
+        ))
     }
 
     private func sendRevokedContext() async {
@@ -1345,6 +1368,10 @@ extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
             watchStatus = status
             recordWatchBuild(status.build)
             onWatchStatus?(status)
+            return
+        }
+        if let report = WatchHealthUnsaved.decode(userInfo) {
+            onHealthUnsaved?(report)
             return
         }
         // Rests are handled by WatchRestReceiver at the session boundary, before the coordinator,

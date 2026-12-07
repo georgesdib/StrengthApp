@@ -44,6 +44,7 @@ struct WorkoutReportView: View {
                 }
             }
         }
+        .sceneConfirmationAlert()
     }
 
     private var unavailable: some View {

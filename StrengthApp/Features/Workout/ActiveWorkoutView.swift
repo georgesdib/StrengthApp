@@ -563,6 +563,7 @@ struct ActiveWorkoutView: View {
             }) { target in
                 WorkoutReportView(model: model, workoutId: target.id)
             }
+            .sceneConfirmationAlert()
     }
 
     private func hideKeyboard() {

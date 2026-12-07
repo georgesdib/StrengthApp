@@ -26,13 +26,18 @@ asked not to spend time on a simulator acceptance run for this batch.
 - The in-workout exercise screen shows recent completed sets for that exercise from the existing
   read-only history endpoint.
 - The phone HealthKit writer requests workout write itself when HealthKit has no decision, so a
-  phone-owned save no longer depends on the bodyweight/activity import switch. A refused or failed
-  save is shown in the session report and **Settings → HealthKit**.
+  phone-owned save no longer depends on the bodyweight/activity import switch. A watch-owned save
+  that ends unsaved reports the interval to the phone once, and the phone writes a minimal fallback
+  so the session is still recorded; the phone then tells the watch, which stops offering a retry.
+  A refused or failed save is shown in the session report and **Settings → HealthKit**.
+- A chosen Home scene asks **Run scene** or **Skip** before it runs, on the phone and the watch, by
+  default. The workout start or finish is not delayed; the Shortcut is held until the choice. The
+  switch is **Settings → Workout automation → Home scenes → Confirm before running a scene**.
 
 ## Automated
 
-- [x] Focused tests: `WatchMirrorTests`, `WatchExecutionEngineTests`, `WatchWorkoutStatusTests`,
-      `RestTimerTests` and the finish flow — 87 tests, 0 failures.
+- [x] Focused tests: `WorkoutAutomationTests`, `WatchMirrorTests`, `WatchExecutionEngineTests`,
+      `WatchWorkoutStatusTests`, `RestTimerTests` and the finish flow — 107 tests, 0 failures.
 - [x] `StrengthApp` and `StrengthWatch` schemes build with zero compiler warnings.
 - [ ] Full `scripts/ci.sh` gate for this tree was not completed; the simulator test runner hung
       before attaching and the owner said a simulator run was not needed.
@@ -63,5 +68,12 @@ asked not to spend time on a simulator acceptance run for this batch.
       quiet offline message when the history cannot be loaded.
 - [ ] Workout write permission has never been granted: finishing shows the HealthKit prompt once;
       granting saves one workout. Denying shows the notice in the report and Settings.
+- [ ] Watch owns the save but its HealthKit finaliser reaches **unsaved**: the phone writes a
+      minimal fallback once and the session appears in Health. The watch still offers **Try again**.
+- [ ] Start and end with a Home scene and confirmation on: **Run scene** runs it and the Shortcut
+      runs after it; **Skip** runs no scene but still runs the Shortcut; the workout itself starts
+      or finishes immediately.
+- [ ] Turn **Confirm before running a scene** off: the scene runs directly. Turn it back on and
+      repeat on the watch; the watch prompt appears and the choice reaches the wrist.
 
 Owner sign-off: pending.

@@ -38,6 +38,11 @@ struct StrengthWatchApp: App {
         session.onSessionEnd = { [weak execution] end in
             Task { await execution?.applyRemoteSessionEnd(end) }
         }
+        session.onHealthFallbackSaved = { [weak execution] workoutID in
+            Task {
+                await execution?.applyRemoteHealthFallbackSaved(workoutID: workoutID)
+            }
+        }
         session.onPlanCache = { [weak execution, weak today] cache in
             execution?.applyPlanCache(cache)
             today?.applyPlanCache(cache)
@@ -50,6 +55,9 @@ struct StrengthWatchApp: App {
         }
         execution.onStatusChanged = { [weak session] status in
             session?.sendStatus(status)
+        }
+        execution.onHealthUnsaved = { [weak session] report in
+            session?.sendHealthUnsaved(report)
         }
         // A rest that starts on the wrist is mirrored on the phone as a Live Activity.
         execution.onRestChanged = { [weak session] snapshot in

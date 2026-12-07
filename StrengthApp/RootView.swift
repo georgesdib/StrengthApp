@@ -41,6 +41,9 @@ struct RootView: View {
             WatchRestReceiver.shared.applicationBecameActive()
             Task { await model.appBecameActive() }
         }
+        // A Home scene asks before it runs, while the workout transition itself is never
+        // delayed. The Shortcut is held until this decision so scene-first ordering is kept.
+        .sceneConfirmationAlert()
     }
 }
 

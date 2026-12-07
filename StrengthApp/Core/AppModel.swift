@@ -1006,6 +1006,11 @@ final class AppModel: ObservableObject {
                     await self?.settleWatchReconciliation(status)
                 }
             }
+            watchPairing.onHealthUnsaved = { [weak self] report in
+                Task { @MainActor in
+                    await self?.saveWatchHealthFallback(report)
+                }
+            }
             watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
         }
         // A workout already running when the app opens gets its card back, even when the
@@ -1318,6 +1323,11 @@ final class AppModel: ObservableObject {
             watchPairing.onWatchStatus = { [weak self] status in
                 Task { @MainActor in
                     await self?.settleWatchReconciliation(status)
+                }
+            }
+            watchPairing.onHealthUnsaved = { [weak self] report in
+                Task { @MainActor in
+                    await self?.saveWatchHealthFallback(report)
                 }
             }
             watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
@@ -3631,6 +3641,34 @@ final class AppModel: ObservableObject {
             sessionRpe: body.sessionRpe,
             saveHealth: saveHealth
         ))
+    }
+
+    /// A watch-owned Health save reached `unsaved`. Write a minimal fallback so the session is
+    /// still in Health; the watch has already shown its failure and will offer a manual retry.
+    private func saveWatchHealthFallback(_ report: WatchHealthUnsaved) async {
+        guard let started = ServerClock.parse(report.startedAt),
+              let ended = ServerClock.parse(report.endedAt),
+              ended > started else {
+            return
+        }
+        let result = await phoneHealthKitWriter.save(
+            workoutID: report.workoutID,
+            startedAt: started,
+            endedAt: ended
+        )
+        switch result {
+        case .saved:
+            if healthKitWorkoutNotice?.workoutID == report.workoutID {
+                healthKitWorkoutNotice = nil
+            }
+            watchPairing.pushHealthFallbackSaved(report.workoutID)
+        case .skipped(let message), .failed(let message):
+            healthKitWorkoutNotice = HealthKitWorkoutNotice(
+                workoutID: report.workoutID,
+                message: message,
+                isFailure: true
+            )
+        }
     }
 
     /// One phone-side HealthKit workout for a finished session. When the watch was recording, it

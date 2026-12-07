@@ -222,6 +222,48 @@ final class WatchMirrorTests: XCTestCase {
         )
     }
 
+    func testAHealthUnsavedReportReachesThePhoneCallback() throws {
+        let suite = "WatchMirrorTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pairedStore = PairedStore(defaults: defaults)
+        let coordinator = WatchPairingCoordinator(
+            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
+            store: pairedStore,
+            connectivity: RecordingConnectivity()
+        )
+        var received: WatchHealthUnsaved?
+        coordinator.onHealthUnsaved = { received = $0 }
+
+        let report = WatchHealthUnsaved(
+            workoutID: "workout-1",
+            sessionID: "session-1",
+            startedAt: "2026-12-07T10:00:00Z",
+            endedAt: "2026-12-07T11:00:00Z",
+            failure: "HealthKit refused"
+        )
+        coordinator.watchConnectivityDidReceiveUserInfo(
+            try XCTUnwrap(report.message)
+        )
+        XCTAssertEqual(received, report)
+    }
+
+    func testThePhoneFallbackMarksTheWatchHealthSaved() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(engine.prepareRemoteHealthFinalization(
+            endedAt: clock.addingTimeInterval(1_800), sessionRpe: 8
+        ))
+        engine.applyHealthKitOutcome(HealthKitFinalizationOutcome(
+            state: .unsaved, attempts: 5, failure: "HealthKit refused"
+        ))
+        XCTAssertTrue(engine.hasPendingHealthKitFinalisation == false)
+
+        XCTAssertTrue(engine.applyRemoteHealthFallbackSaved(workoutID: "workout-1"))
+        XCTAssertEqual(engine.sessionRecord?.remoteHealth?.hkState, .saved)
+        XCTAssertNil(engine.healthKitFailure)
+    }
+
     func testSessionEndMessageRoundTrips() throws {
         let end = WatchSessionEnd(
             workoutID: "workout-1",

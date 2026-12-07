@@ -29,6 +29,9 @@ final class WatchSessionController: NSObject, ObservableObject {
     /// Called when the phone finished or abandoned the workout this watch is running. Watch
     /// Connectivity is local, so this arrives even when both devices are offline.
     var onSessionEnd: ((WatchSessionEnd) -> Void)?
+    /// Called when the phone's minimal Health fallback saved the session, so the watch stops
+    /// offering a retry that would duplicate it.
+    var onHealthFallbackSaved: ((String) -> Void)?
 
     private let store: WatchCredentialStore
     private var session: WCSession?
@@ -38,6 +41,9 @@ final class WatchSessionController: NSObject, ObservableObject {
     /// The latest rest the phone has not been told about yet, kept while WatchConnectivity is
     /// still activating.
     private var pendingRest: WatchRestSnapshot?
+    /// A terminal Health failure that must reach the phone so it can write a fallback, kept while
+    /// WatchConnectivity is still activating.
+    private var pendingHealthUnsaved: WatchHealthUnsaved?
     /// The first status of a launch is published before activation completes; dropping it left
     /// the phone without the watch's build until a workout happened to publish another.
     private var pendingStatus: WatchWorkoutStatus?
@@ -71,6 +77,7 @@ final class WatchSessionController: NSObject, ObservableObject {
         retryDeferredConfig()
         flushPendingRest()
         flushPendingStatus()
+        flushPendingHealthUnsaved()
     }
 
     /// Sends the open rest to the phone, which mirrors it as a Live Activity. A queued user-info
@@ -118,6 +125,26 @@ final class WatchSessionController: NSObject, ObservableObject {
         guard let status = pendingStatus else { return }
         pendingStatus = nil
         sendStatus(status)
+    }
+
+    /// Reports a terminal Health failure once. Queued rather than messaged: the phone may be
+    /// asleep, and the fallback is still valid when it next opens.
+    func sendHealthUnsaved(_ report: WatchHealthUnsaved) {
+        guard let session, session.activationState == .activated,
+              let message = report.message else {
+            pendingHealthUnsaved = report
+            return
+        }
+        pendingHealthUnsaved = nil
+        session.transferUserInfo(message)
+    }
+
+    private func flushPendingHealthUnsaved() {
+        guard let report = pendingHealthUnsaved, let session,
+              session.activationState == .activated,
+              let message = report.message else { return }
+        pendingHealthUnsaved = nil
+        session.transferUserInfo(message)
     }
 
     func sendRest(_ snapshot: WatchRestSnapshot) {
@@ -193,7 +220,11 @@ final class WatchSessionController: NSObject, ObservableObject {
         }
         // The scene mapping is independent of the credential policy: it must land even while a
         // home-server change is deferred until the running session is finished and synced.
-        WatchSceneAutomation.shared.store(start: credential.startScene, end: credential.endScene)
+        WatchSceneAutomation.shared.store(
+            start: credential.startScene,
+            end: credential.endScene,
+            confirm: nil
+        )
         // Defer a home-server change while this watch has a session to finish and sync.
         if let stored = store.stored,
            stored.homeBaseURL != credential.homeBaseURL,
@@ -379,6 +410,7 @@ extension WatchSessionController: WCSessionDelegate {
                 self.sendAcknowledgement()
                 self.flushPendingRest()
                 self.flushPendingStatus()
+                self.flushPendingHealthUnsaved()
             }
             self.refreshState()
         }
@@ -402,7 +434,16 @@ extension WatchSessionController: WCSessionDelegate {
             if let mapping = WatchSceneMapping.decode(userInfo) {
                 // The phone's scene choice has its own channel, so it lands even when the
                 // credential context has not changed.
-                WatchSceneAutomation.shared.store(start: mapping.start, end: mapping.end)
+                WatchSceneAutomation.shared.store(
+                    start: mapping.start,
+                    end: mapping.end,
+                    confirm: mapping.confirm
+                )
+                return
+            }
+            if (userInfo["kind"] as? String) == "health_fallback_saved",
+               let workoutID = userInfo["workout_id"] as? String {
+                self?.onHealthFallbackSaved?(workoutID)
                 return
             }
             if let end = WatchSessionEnd.decode(userInfo) {

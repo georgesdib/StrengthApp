@@ -7,6 +7,7 @@ struct WatchRootView: View {
     @ObservedObject var session: WatchSessionController
     @ObservedObject var today: WatchTodayController
     @ObservedObject var execution: WatchExecutionController
+    @ObservedObject private var scenes = WatchSceneAutomation.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -49,6 +50,24 @@ struct WatchRootView: View {
             default:
                 break
             }
+        }
+        // A Home scene asks before it runs; the session start or finish itself is never held.
+        .alert(
+            "Home scene",
+            isPresented: Binding(
+                get: { scenes.pending.first != nil },
+                set: { _ in }
+            ),
+            presenting: scenes.pending.first
+        ) { request in
+            Button("Run") {
+                Task { await scenes.confirm(request) }
+            }
+            Button("Skip", role: .cancel) {
+                scenes.skip(request)
+            }
+        } message: { request in
+            Text(request.prompt)
         }
     }
 }

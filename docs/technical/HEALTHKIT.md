@@ -45,6 +45,10 @@ through `PhoneHealthKitWorkoutWriter` only when the watch was not recording. Bot
 still save if both finish independently, and neither deletes, merges or corrects a HealthKit
 record.
 
+If the watch's live builder reaches `unsaved`, it reports the interval to the phone once. The
+phone writes a minimal fallback (no HR samples) and tells the watch, which marks its pending save
+satisfied so a manual retry does not duplicate the record.
+
 The phone writer asks for workout write itself when `authorizationStatus(for: .workoutType())` is
 `notDetermined`, so a person who never turned on the bodyweight/activity switch still gets the
 workout saved. A denial is not deferred; the report and Settings show why the record is missing.

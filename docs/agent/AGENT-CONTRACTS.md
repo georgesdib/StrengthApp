@@ -23,7 +23,7 @@ Shared iOS phase contracts are canonical in the portfolio repository: https://gi
 - [watchOS Phase 6 contract](https://github.com/georgesdib/strength-app/blob/main/docs/contracts/IOS-WATCH-CONTRACT.md)
 - [Training Intelligence contract](https://github.com/georgesdib/strength-app/blob/main/docs/contracts/TRAINING-INTELLIGENCE-CONTRACT.md) — proposed; the intelligence envelopes are additive read-only payloads, and the client must not compute any metric, gate, evidence id or comparison from them.
 
-The backend API reference and data-model implementation details remain in this repository: [`docs/API.md`](https://github.com/georgesdib/strength-training-app/blob/development/docs/API.md) and [`docs/DATA-MODEL.md`](https://github.com/georgesdib/strength-training-app/blob/development/docs/DATA-MODEL.md). The shared phase plan is [canonical in the portfolio](https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md); it does not replace these implementation references.
+The backend API reference and data-model implementation details remain in this repository: [`docs/API.md`](https://github.com/georgesdib/strength-training-app/blob/development/docs/technical/reference/API.md) and [`docs/DATA-MODEL.md`](https://github.com/georgesdib/strength-training-app/blob/development/docs/technical/architecture/DATA-MODEL.md). The shared phase plan is [canonical in the portfolio](https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md); it does not replace these implementation references.
 
 Read the relevant portfolio contract before editing. Do not infer a contract from Swift models alone.
 

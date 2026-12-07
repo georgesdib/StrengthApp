@@ -561,7 +561,7 @@ phrases and gains the described entity metadata; no watch intent becomes a Siri 
 
 - [Training Intelligence plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/TRAINING-INTELLIGENCE.md) §INT-9
 - [ADR-INT-024](https://github.com/georgesdib/strength-app/blob/development/docs/decisions/TRAINING-INTELLIGENCE-ADR.md)
-- [Server API](https://github.com/georgesdib/strength-training-app/blob/development/docs/API.md)
+- [Server API](https://github.com/georgesdib/strength-training-app/blob/development/docs/technical/reference/API.md)
 - [Training Intelligence contract](https://github.com/georgesdib/strength-app/blob/main/docs/contracts/TRAINING-INTELLIGENCE-CONTRACT.md)
 - [INT-7 Siri acceptance](../acceptance/device/05-int-7-siri.md)
 - [Agent contracts](../agent/AGENT-CONTRACTS.md) and [Agent workflows](../agent/AGENT-WORKFLOWS.md)

@@ -89,7 +89,7 @@ implementation detail and acceptance evidence. Do not duplicate a shared plan he
   [R8](https://github.com/georgesdib/strength-app/blob/main/docs/contracts/IOS-R8-CONTRACT.md),
   [watchOS Phase 6](https://github.com/georgesdib/strength-app/blob/main/docs/contracts/IOS-WATCH-CONTRACT.md).
   The server API contract is
-  [`strength-training-app/docs/API.md`](https://github.com/georgesdib/strength-training-app/blob/development/docs/API.md).
+  [`strength-training-app/docs/API.md`](https://github.com/georgesdib/strength-training-app/blob/development/docs/technical/reference/API.md).
 
 ## Operations
 

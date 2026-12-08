@@ -404,9 +404,15 @@ struct WatchHealthKitStatus: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             case .saved:
-                Text("Saved to Health")
-                    .font(.caption2)
-                    .foregroundStyle(.green)
+                if execution.healthKitSavedByPhone {
+                    Text("Saved on iPhone without heart rate")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Saved to Health")
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                }
                 if execution.effortState == .unavailable {
                     Text("Effort was not saved.")
                         .font(.caption2)

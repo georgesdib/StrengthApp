@@ -78,6 +78,8 @@ final class WatchExecutionController: ObservableObject {
     @Published private(set) var canLeaveExercise = true
     @Published private(set) var heartRate: Int?
     @Published private(set) var healthKitState: HealthKitSaveState?
+    /// True when the session is in Health only through the phone's minimal fallback.
+    @Published private(set) var healthKitSavedByPhone = false
     @Published private(set) var healthKitNoticeDismissed = false
     @Published private(set) var healthKitFailure: String?
     @Published private(set) var effortState: EffortDeliveryState?
@@ -1177,6 +1179,9 @@ final class WatchExecutionController: ObservableObject {
         offPlanNoted = engine.sessionRecord?.offPlanNoted ?? false
         canLeaveExercise = engine.canLeaveExercise
         healthKitState = engine.healthKitInput()?.state
+        healthKitSavedByPhone = engine.sessionRecord?.finish?.savedByPhone
+            ?? engine.sessionRecord?.remoteHealth?.savedByPhone
+            ?? false
         healthKitNoticeDismissed = engine.healthKitInput()?.dismissed ?? false
         healthKitFailure = engine.healthKitFailure
         effortState = engine.healthKitInput()?.effortState

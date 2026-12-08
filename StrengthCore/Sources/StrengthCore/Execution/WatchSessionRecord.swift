@@ -48,6 +48,8 @@ public struct RemoteHealthFinalization: Codable, Equatable, Sendable {
     public var effortState: EffortDeliveryState?
     public var effortAttempts: Int?
     public var noticeDismissed: Bool?
+    /// The phone wrote its minimal fallback; the session is in Health without the watch's HR.
+    public var savedByPhone: Bool?
 
     public init(
         endedAt: Date,
@@ -56,7 +58,8 @@ public struct RemoteHealthFinalization: Codable, Equatable, Sendable {
         hkAttempts: Int? = 0,
         effortState: EffortDeliveryState? = nil,
         effortAttempts: Int? = 0,
-        noticeDismissed: Bool? = false
+        noticeDismissed: Bool? = false,
+        savedByPhone: Bool? = nil
     ) {
         self.endedAt = endedAt
         self.sessionRpe = sessionRpe
@@ -65,6 +68,7 @@ public struct RemoteHealthFinalization: Codable, Equatable, Sendable {
         self.effortState = effortState
         self.effortAttempts = effortAttempts
         self.noticeDismissed = noticeDismissed
+        self.savedByPhone = savedByPhone
     }
 }
 

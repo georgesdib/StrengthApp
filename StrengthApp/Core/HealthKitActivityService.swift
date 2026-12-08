@@ -40,7 +40,6 @@ protocol HealthKitActivityProviding {
     var isAvailable: Bool { get }
     var lastSyncedAt: Date { get }
     var lastWorkoutAt: Date { get }
-    func requestAuthorization() async throws
     /// Discards persisted synchronization state when the destination backend database changes.
     /// A missing stored identity (fresh install or upgrade) counts as a change.
     func prepare(for serverIdentity: String)
@@ -77,7 +76,6 @@ final class HealthKitActivityService: HealthKitActivityProviding {
 
     private let store = HKHealthStore()
     private let defaults: UserDefaults
-    private let authorization: any PhoneHealthKitAuthorizationCoordinating
     private let sampleCursorKey = "healthkit.activity.samplesSyncedAt.v2"
     private let workoutCursorKey = "healthkit.activity.workoutsSyncedAt.v2"
     private let intervalStoreKey = "healthkit.activity.uploadedWorkoutIntervals.v1"
@@ -95,12 +93,8 @@ final class HealthKitActivityService: HealthKitActivityProviding {
     /// Enough to cover the seven-day sample window plus the recovery tail and a late sync.
     private let intervalRetention: TimeInterval = 14 * 24 * 60 * 60
 
-    init(
-        defaults: UserDefaults = .standard,
-        authorization: (any PhoneHealthKitAuthorizationCoordinating)? = nil
-    ) {
+    init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        self.authorization = authorization ?? PhoneHealthKitAuthorizationCoordinator()
     }
 
     /// Reset every persisted activity watermark when the destination backend changes.
@@ -283,12 +277,6 @@ final class HealthKitActivityService: HealthKitActivityProviding {
         in intervals: [HealthKitActivityInterval]
     ) -> HealthKitActivityInterval? {
         intervals.first { $0.start <= date && date <= $0.tailEnd }
-    }
-
-    /// Delegates to the phone's one authorisation specification. The same opt-in covers the
-    /// activity reads; this service never builds a read set of its own.
-    func requestAuthorization() async throws {
-        try await authorization.requestFullAuthorization()
     }
 
     func fetchBatch(now: Date = Date()) async throws -> HealthKitActivityBatch {

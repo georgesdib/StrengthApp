@@ -431,10 +431,7 @@ final class AppModel: ObservableObject {
         let healthKitAuthorization = PhoneHealthKitAuthorizationCoordinator()
         let bodyweight = healthKit
             ?? HealthKitBodyweightService(authorization: healthKitAuthorization)
-        let activity = HealthKitActivityService(
-            defaults: healthKitDefaults,
-            authorization: healthKitAuthorization
-        )
+        let activity = HealthKitActivityService(defaults: healthKitDefaults)
         let enabled = healthKitDefaults.bool(forKey: Self.healthKitDefaultsKey)
         let captureStore = offlineStore ?? OfflineCaptureStore()
         let resolvedAutomation = automation ?? WorkoutAutomation.shared
@@ -1804,7 +1801,7 @@ final class AppModel: ObservableObject {
             scheduleNudgeRefresh()
             if !healthKitEnabled {
                 healthKitState = .featureDisabled
-            } else if !canUseHealthKit {
+            } else if !canUseHealthKit && !canSyncActivity {
                 healthKitState = .unavailable
             } else if healthKitState == .featureDisabled || healthKitState == .unavailable {
                 healthKitState = .enabled
@@ -2423,7 +2420,7 @@ final class AppModel: ObservableObject {
             healthKitFollowUp = false
             return
         }
-        guard canUseHealthKit else {
+        guard canUseHealthKit || canSyncActivity else {
             healthKitState = .unavailable
             return
         }
@@ -2460,7 +2457,9 @@ final class AppModel: ObservableObject {
             return true
         }
         guard canUseHealthKit else {
-            healthKitState = .unavailable
+            // A server that offers only recorded-activity sync is still a working HealthKit
+            // opt-in; there is simply no bodyweight half to import.
+            healthKitState = canSyncActivity ? .enabled : .unavailable
             return true
         }
         guard let session, let date = today?.date else {

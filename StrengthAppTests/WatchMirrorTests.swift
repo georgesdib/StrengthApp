@@ -261,6 +261,7 @@ final class WatchMirrorTests: XCTestCase {
 
         XCTAssertTrue(engine.applyRemoteHealthFallbackSaved(workoutID: "workout-1"))
         XCTAssertEqual(engine.sessionRecord?.remoteHealth?.hkState, .saved)
+        XCTAssertEqual(engine.sessionRecord?.remoteHealth?.savedByPhone, true)
         XCTAssertNil(engine.healthKitFailure)
     }
 

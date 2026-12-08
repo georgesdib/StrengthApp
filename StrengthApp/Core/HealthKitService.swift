@@ -20,13 +20,6 @@ final class HealthKitBodyweightService: HealthKitBodyweightProviding {
 
     var isAvailable: Bool { authorization.isAvailable }
 
-    /// Write authorisation is queryable (read is not). "Not determined" means the store has no
-    /// record of a decision: the app may ask again without re-prompting someone who already
-    /// answered, and a denial stays a denial that only Settings can change.
-    var needsWorkoutWriteAuthorization: Bool {
-        authorization.needsWorkoutWriteAuthorization
-    }
-
     /// Delegates to the phone's one authorisation specification. The opt-in covers bodyweight
     /// read, the recorded-activity reads and workout write in a single prompt.
     func requestAuthorization() async throws {

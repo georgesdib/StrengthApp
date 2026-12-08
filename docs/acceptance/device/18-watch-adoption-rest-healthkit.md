@@ -44,16 +44,17 @@ asked not to spend time on a simulator acceptance run for this batch.
   `…StrengthApp.watchkitapp`, widgets `…StrengthApp.widgets`.
 - HealthKit is enabled on the phone and watch entitlements; both targets carry the Health usage
   strings.
-- The phone entitlement also carries `health-records` access and
-  `healthkit.background-delivery`, which the current code does not use. They were left unchanged:
-  they are a pre-existing scope question, not an identity inconsistency.
-- No identifiers, entitlements or signing settings were changed.
+- The phone entitlement carried unused `health-records` access and
+  `healthkit.background-delivery`. Both were removed on 2026-12-07 so the entitlement matches the
+  code and `HEALTHKIT.md`.
+- No identifiers or signing settings were changed.
 
 ## Automated
 
-- [x] Focused tests: `HealthKitAuthorizationCoordinatorTests`, `WorkoutAutomationTests`,
-      `WatchMirrorTests`, `WatchExecutionEngineTests`, `WatchWorkoutStatusTests`, `RestTimerTests`
-      and the finish/Health sync flows — 115 tests, 0 failures.
+- [x] Focused tests: `HealthKitAuthorizationCoordinatorTests`, `HealthKitActivityTests`,
+      `WorkoutAutomationTests`, `WatchMirrorTests`, `WatchExecutionEngineTests`,
+      `WatchWorkoutStatusTests`, `RestTimerTests` and the finish/Health sync flows — 114 tests,
+      0 failures.
 - [x] `StrengthApp` and `StrengthWatch` schemes build with zero compiler warnings.
 - [ ] Full `scripts/ci.sh` gate for this tree was not completed; the simulator test runner hung
       before attaching and the owner said a simulator run was not needed.
@@ -85,7 +86,8 @@ asked not to spend time on a simulator acceptance run for this batch.
 - [ ] Workout write permission has never been granted: finishing shows the HealthKit prompt once;
       granting saves one workout. Denying shows the notice in the report and Settings.
 - [ ] Watch owns the save but its HealthKit finaliser reaches **unsaved**: the phone writes a
-      minimal fallback once and the session appears in Health. The watch still offers **Try again**.
+      minimal fallback once and the session appears in Health. The watch says **Saved on iPhone
+      without heart rate**; **Try again** would duplicate the record and is no longer offered.
 - [ ] Start and end with a Home scene and confirmation on: **Run scene** runs it and the Shortcut
       runs after it; **Skip** runs no scene but still runs the Shortcut; the workout itself starts
       or finishes immediately.
@@ -98,5 +100,8 @@ asked not to spend time on a simulator acceptance run for this batch.
 - [ ] Deny workout write on the watch. The existing “Enable Health access” start refusal appears.
 - [ ] With a read grant missing, the automatic sync does not prompt; it reports no data rather than
       claiming a denial.
+- [ ] If the server advertises recorded activity without bodyweight, the HealthKit switch enables
+      and the activity sync runs; the bodyweight half is skipped without reporting HealthKit
+      unavailable.
 
 Owner sign-off: pending.

@@ -154,7 +154,6 @@ final class FakePhoneHealthKitAuthorizationCoordinator: PhoneHealthKitAuthorizat
 
 final class FakeHealthKitBodyweightProvider: HealthKitBodyweightProviding {
     var isAvailable = true
-    var needsWorkoutWriteAuthorization = false
     var authorizationRequests = 0
     var selectionCalls = 0
     var selection = HealthKitBodyweightSelection(bodyweight: nil)

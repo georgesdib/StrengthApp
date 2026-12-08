@@ -9,27 +9,13 @@ import XCTest
 final class HealthKitAuthorizationCoordinatorTests: XCTestCase {
     func testBodyweightServiceDelegatesToThePhoneCoordinator() async throws {
         let fake = FakePhoneHealthKitAuthorizationCoordinator()
-        fake.needsWorkoutWriteAuthorization = true
         let service = HealthKitBodyweightService(authorization: fake)
 
         XCTAssertTrue(service.isAvailable)
-        XCTAssertTrue(service.needsWorkoutWriteAuthorization)
         try await service.requestAuthorization()
 
         XCTAssertEqual(fake.fullRequests, 1)
         XCTAssertEqual(fake.workoutWriteRequests, 0)
-    }
-
-    func testActivityServiceDelegatesToThePhoneCoordinator() async throws {
-        let suite = "healthkit-auth-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let fake = FakePhoneHealthKitAuthorizationCoordinator()
-        let service = HealthKitActivityService(defaults: defaults, authorization: fake)
-
-        try await service.requestAuthorization()
-
-        XCTAssertEqual(fake.fullRequests, 1)
     }
 
     func testTheFullAndFinishProfilesAreSeparate() async throws {

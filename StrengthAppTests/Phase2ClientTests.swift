@@ -578,7 +578,6 @@ final class Phase2AppModelTests: XCTestCase {
         // Automatic launch and foreground paths never prompt. A reinstall is handled by the
         // explicit HealthKit switch/Sync now, or by the finish writer's workout-write profile.
         let fake = FakeHealthKitBodyweightProvider()
-        fake.needsWorkoutWriteAuthorization = true
         let transport = StubTransport { _ in (404, Data()) }
         let (model, defaults, suite, _) = pairedModel(
             transport: transport, healthKit: fake, healthKitEnabled: true
@@ -593,7 +592,6 @@ final class Phase2AppModelTests: XCTestCase {
 
     func testWriteAccessIsNotAskedForWhenTheOptInIsOff() async {
         let fake = FakeHealthKitBodyweightProvider()
-        fake.needsWorkoutWriteAuthorization = true
         let transport = StubTransport { _ in (404, Data()) }
         let (model, defaults, suite, _) = pairedModel(transport: transport, healthKit: fake)
         defer { defaults.removePersistentDomain(forName: suite) }

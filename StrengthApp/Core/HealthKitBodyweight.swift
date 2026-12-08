@@ -161,15 +161,6 @@ enum HealthKitBodyweightError: LocalizedError {
 
 protocol HealthKitBodyweightProviding {
     var isAvailable: Bool { get }
-    /// Whether the store still has to ask for workout write access. A reinstall replaces the
-    /// app's HealthKit record, so this is true again afterwards even though the bodyweight opt-in
-    /// survives in the app container.
-    var needsWorkoutWriteAuthorization: Bool { get }
     func requestAuthorization() async throws
     func selectBodyweight(now: Date) async throws -> HealthKitBodyweightSelection
-}
-
-extension HealthKitBodyweightProviding {
-    /// A double that does not model the store reports nothing to re-ask for.
-    var needsWorkoutWriteAuthorization: Bool { false }
 }

@@ -1182,9 +1182,11 @@ public final class WatchExecutionEngine {
         guard workout?.workoutId == workoutID, var record = sessionRecord else { return false }
         if var finish = record.finish {
             finish.hkState = .saved
+            finish.savedByPhone = true
             record.finish = finish
         } else if var health = record.remoteHealth {
             health.hkState = .saved
+            health.savedByPhone = true
             record.remoteHealth = health
         } else {
             return false

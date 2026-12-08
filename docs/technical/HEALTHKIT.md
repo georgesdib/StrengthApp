@@ -21,8 +21,8 @@ Read this before changing any HealthKit code.
 
 - **One coordinator per device.** `PhoneHealthKitAuthorizationCoordinator` owns the phone's single
   full specification and a workout-write-only profile. `WatchHealthKitAuthorizationCoordinator`
-  owns the watch's required and optional write types. Services and the finish writer delegate;
-  none constructs its own type set.
+  owns the watch's required and optional write types. The bodyweight service and finish writer
+  delegate; the activity service only reads under the same grant and never builds a request.
 - **The phone full request** is body mass, workouts, heart rate, active energy, VO₂max, steps,
   Apple stand time and workout effort score read, plus workout write. HRV SDNN and resting heart
   rate are deliberately **not** requested: this client does not read them. The request is issued
@@ -37,7 +37,9 @@ Read this before changing any HealthKit code.
 
 The two iPhone halves run as **one sync**. The HealthKit switch asks for the full specification
 above in one prompt; the finish writer also asks for workout write on its own when HealthKit has no
-decision yet, so saving the session does not depend on that switch. The sync then runs at most once per server day when the app opens: the stamp
+decision yet, so saving the session does not depend on that switch. The switch can be enabled when
+either the bodyweight/readiness or the recorded-activity capability is present; an activity-only
+server simply skips the bodyweight half. The sync then runs at most once per server day when the app opens: the stamp
 is scoped to the backend identity, so re-pairing starts a fresh day, and a run that does not
 complete is not stamped, so the next activation retries it. **Sync now** in Settings or on the
 Cardio screen forces a run; the automatic run never prompts. An unchanged bodyweight sample is not
@@ -65,7 +67,8 @@ independently, and neither deletes, merges or corrects a HealthKit record.
 
 If the watch's live builder reaches `unsaved`, it reports the interval to the phone once. The
 phone writes a minimal fallback (no HR samples) and tells the watch, which marks its pending save
-satisfied so a manual retry does not duplicate the record.
+satisfied so a manual retry does not duplicate the record. The watch then says **Saved on iPhone
+without heart rate**, not **Saved to Health**.
 
 The phone writer asks for workout write itself when `authorizationStatus(for: .workoutType())` is
 `notDetermined`, so a person who never turned on the bodyweight/activity switch still gets the
@@ -161,14 +164,15 @@ last workout.
 
 ## 5. Entitlements and usage strings
 
-- `StrengthApp.entitlements`: `com.apple.developer.healthkit`,
-  `com.apple.developer.healthkit.background-delivery`, `healthkit.access = health-records`.
-- `StrengthWatch.entitlements`: `com.apple.developer.healthkit` only.
-- Both extra capabilities are owner-confirmed as intentional; no code uses background delivery or
-  clinical records yet. Verify both still validate at submission when something depends on them.
+- `StrengthApp.entitlements`: `com.apple.developer.healthkit` for HealthKit, plus
+  `com.apple.developer.homekit` for the scene automation.
+- `StrengthWatch.entitlements`: `com.apple.developer.healthkit` for HealthKit, plus
+  `com.apple.developer.homekit` for the scene automation.
+- The unused `healthkit.background-delivery` and `healthkit.access = health-records` entitlements
+  were removed on 2026-12-07: no code performs background delivery or reads clinical records.
 - `NSHealthShareUsageDescription` covers the full read scope (bodyweight, workouts, heart rate,
-  active energy, VO₂max, steps and standing time). The watch string covers heart rate and active energy during a
-  workout, and one saved workout.
+  active energy, VO₂max, steps, standing time and workout effort). The watch string covers heart
+  rate and active energy during a workout.
 - `NSHealthUpdateUsageDescription` is required on **both** targets: the phone saves one workout at
   finish and the watch saves its own. The phone's key was missing until 2026-11-27, which made its
   authorisation request fail before the sheet, so the write grant could never be established.

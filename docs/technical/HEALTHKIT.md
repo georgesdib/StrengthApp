@@ -15,7 +15,7 @@ Read this before changing any HealthKit code.
 |---|---|---|
 | iPhone — bodyweight | Body mass | Nothing |
 | iPhone — recorded activity | Workouts, heart rate, active energy, VO₂max, workout effort score, Apple's average METs, step count, standing time | One strength-training workout when a session finishes and the watch was not recording |
-| Watch — workout execution | Heart rate and active energy, during a running workout session | One strength-training workout, one workout effort score; also when the phone finishes a session it recorded |
+| Watch — workout execution | Workouts (duplicate check), heart rate and active energy during a running workout session | One strength-training workout, one workout effort score; also when the phone finishes a session it recorded |
 
 ### Authorisation ownership
 
@@ -28,9 +28,10 @@ Read this before changing any HealthKit code.
   rate are deliberately **not** requested: this client does not read them. The request is issued
   only from the HealthKit switch and **Sync now**.
 - **The phone finish request** is workout write only. Finishing never widens the read consent.
-- **The watch request** is workout and effort write, heart rate and active energy read. Workout
-  write is required to start; effort write is optional and its denial is shown in Watch Settings
-  without blocking a session.
+- **The watch request** is workout and effort write, and workouts, heart rate and active energy
+  read. The workout read is required for the finaliser's existence check; write access alone does
+  not permit that query. Workout write is required to start; effort write is optional and its
+  denial is shown in Watch Settings without blocking a session.
 - Read authorisation cannot be queried per type, so a completed request is not proof of read
   access. Write authorisation is queryable; only the write paths use
   `authorizationStatus(for:)`.
@@ -173,8 +174,8 @@ last workout.
 - The unused `healthkit.background-delivery` and `healthkit.access = health-records` entitlements
   were removed on 2026-12-07: no code performs background delivery or reads clinical records.
 - `NSHealthShareUsageDescription` covers the full read scope (bodyweight, workouts, heart rate,
-  active energy, VO₂max, steps, standing time and workout effort). The watch string covers heart
-  rate and active energy during a workout.
+  active energy, VO₂max, steps, standing time and workout effort). The watch string covers
+  workouts, heart rate and active energy during a workout, including the duplicate-workout check.
 - `NSHealthUpdateUsageDescription` is required on **both** targets: the phone saves one workout at
   finish and the watch saves its own. The phone's key was missing until 2026-11-27, which made its
   authorisation request fail before the sheet, so the write grant could never be established.

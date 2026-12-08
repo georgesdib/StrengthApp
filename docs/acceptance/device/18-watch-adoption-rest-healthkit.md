@@ -96,6 +96,9 @@ asked not to spend time on a simulator acceptance run for this batch.
       repeat on the watch; the watch prompt appears and the choice reaches the wrist.
 - [ ] With workout write undetermined, opening or foregrounding the app does not prompt. **Sync
       now** shows the full Health sheet; finishing a session asks only for workout write.
+- [ ] The watch Health sheet asks for workouts read and write, heart rate and active energy read,
+      and effort write. Workout read is present; without it the finaliser cannot see an existing
+      record.
 - [ ] Deny effort write but allow workout write on the watch. A session starts and saves its
       workout; no effort is written; **Watch Settings** shows Workout Allowed / Effort Not allowed.
 - [ ] Deny workout write on the watch. The existing “Enable Health access” start refusal appears.

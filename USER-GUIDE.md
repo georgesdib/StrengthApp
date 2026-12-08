@@ -382,17 +382,17 @@ minus Apple Watch stand time, so it only exists for days a watch was worn — an
 records no sitting value at all, which is missing rather than zero. Neither value changes a load
 or a prescription.
 
-**Workout heart rate is read only on Apple Watch**, for the live session display. The device that
-actually recorded the session owns the HealthKit workout: the watch saves its own record with the
-heart rate and active energy, including when you finish on the phone, and the phone then does not
-write a second, sample-less one. The phone writes only when the watch was not recording, or when
-it cannot hand the save to the watch. If the watch cannot finish its save, it tells the phone,
-which writes a minimal record so the session is not missing from Health. The watch briefly holds
-**Try again** while the phone's save is acknowledged, then says **Saved on iPhone without heart
-rate** rather than
-**Saved to Health**. If both devices finish independently before either knows, two records are
-possible; the app never deletes or merges them, and training data still comes from the server's
-recorded sets.
+**Workout heart rate is read only on Apple Watch**, for the live session display. The watch also
+reads your workouts, only to check whether this session's Health record already exists before
+saving a second one. The device that actually recorded the session owns the HealthKit workout:
+the watch saves its own record with the heart rate and active energy, including when you finish on
+the phone, and the phone then does not write a second, sample-less one. The phone writes only when
+the watch was not recording, or when it cannot hand the save to the watch. If the watch cannot
+finish its save, it tells the phone, which writes a minimal record so the session is not missing
+from Health. The watch briefly holds **Try again** while the phone's save is acknowledged, then
+says **Saved on iPhone without heart rate** rather than **Saved to Health**. If both devices finish
+independently before either knows, two records are possible; the app never deletes or merges them,
+and training data still comes from the server's recorded sets.
 
 ## 9. Settings and maintenance
 

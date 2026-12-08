@@ -40,8 +40,10 @@ protocol WatchHealthKitAuthorizationCoordinating: AnyObject {
     func requestFullAuthorization() async -> WatchHealthKitAuthorizationStatus
 }
 
-/// Requests only what the watch uses: heart rate and active energy read, workout and effort
-/// write. No body mass, HRV or resting heart rate is requested here.
+/// Requests only what the watch uses: workouts, heart rate and active energy read; workout and
+/// effort write. The workout read is what lets the finaliser's existence check see an existing
+/// record; write access alone does not authorise the query. No body mass, HRV or resting heart
+/// rate is requested here.
 @MainActor
 final class WatchHealthKitAuthorizationCoordinator: WatchHealthKitAuthorizationCoordinating {
     private let store: HKHealthStore
@@ -63,7 +65,9 @@ final class WatchHealthKitAuthorizationCoordinator: WatchHealthKitAuthorizationC
         guard HKHealthStore.isHealthDataAvailable() else { return .unavailable }
         var share: Set<HKSampleType> = [HKObjectType.workoutType()]
         if let effort = effortType { share.insert(effort) }
-        var read: Set<HKObjectType> = []
+        // The finaliser's existence check queries workouts, which is a read. Write access to
+        // workouts does not authorise that query, and a denied read otherwise looks empty.
+        var read: Set<HKObjectType> = [HKObjectType.workoutType()]
         if let heartRate = HKQuantityType.quantityType(forIdentifier: .heartRate) {
             read.insert(heartRate)
         }

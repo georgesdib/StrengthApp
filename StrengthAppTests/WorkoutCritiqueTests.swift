@@ -426,8 +426,7 @@ final class SessionReviewExtrasTests: XCTestCase {
         },
         "symptoms": {
           "value": [{"region": "core", "level": 1, "timing": "post_session",
-                     "settled_within_48h": true, "side": "central",
-                     "note": "mild tightness"}],
+                     "side": "central", "note": "mild tightness"}],
           "basis": "observed", "method": "strength_coach.history.detail", "n": 1
         }
       },
@@ -455,7 +454,7 @@ final class SessionReviewExtrasTests: XCTestCase {
         XCTAssertEqual(extras.formRatings, ["Trap Bar Deadlift: rated 4 of 5 — “felt clean”"])
         XCTAssertEqual(
             extras.symptoms,
-            ["core: level 1, side central, post session, settled within 48 h, note “mild tightness”"]
+            ["core: level 1, side central, post session, note “mild tightness”"]
         )
         XCTAssertFalse(extras.isEmpty)
     }

@@ -116,9 +116,6 @@ public struct SessionReviewExtras: Sendable, Equatable {
             if let timing = trimmed(object["timing"]) {
                 parts.append(timing.replacingOccurrences(of: "_", with: " "))
             }
-            if let settled = object["settled_within_48h"]?.boolValue {
-                parts.append(settled ? "settled within 48 h" : "not settled within 48 h")
-            }
             if let onset = trimmed(object["onset_on"]) { parts.append("onset \(onset)") }
             if let note = trimmed(object["note"]) {
                 parts.append("note “\(note)”")

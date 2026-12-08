@@ -1118,6 +1118,13 @@ final class WatchExecutionController: ObservableObject {
         await reconcileNow()
     }
 
+    /// Re-reads the watch's Health access without starting a session, so Settings shows the
+    /// current required/optional split rather than the value from the last session.
+    func refreshAuthorizationStatus() async {
+        authorization = await anchor.authorizationStatus()
+        healthKitAuthorization = anchor.authorizationDetail
+    }
+
     /// A restored or recovered session asks HealthKit again, but claims liveness only when the
     /// anchor actually started. Otherwise the app is foreground-only and says so (contract §11.2).
     private func beginLivenessIfNeeded() async {

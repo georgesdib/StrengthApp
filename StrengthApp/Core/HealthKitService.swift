@@ -2,8 +2,9 @@ import Foundation
 import HealthKit
 import StrengthCore
 
-/// Read-only HealthKit adapter for bodyweight. It performs no observer queries and no background
-/// delivery. Query failures are surfaced; an empty result is never interpreted as denied access.
+/// Read-only HealthKit adapter for bodyweight. Its authorisation is delegated to the phone
+/// coordinator; it performs no observer queries and no background delivery. Query failures are
+/// surfaced; an empty result is never interpreted as denied access.
 final class HealthKitBodyweightService: HealthKitBodyweightProviding {
     private let store: HKHealthStore
     private let authorization: any PhoneHealthKitAuthorizationCoordinating

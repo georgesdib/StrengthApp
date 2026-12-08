@@ -59,9 +59,9 @@ The live builder owns the save. The watch saves its workout whenever it recorded
 the heart rate and active energy stay on the record. When the phone finishes a session the watch
 was recording, the phone sends the local session-end message with `ended_at`; the watch finishes
 its live builder at that instant and the phone skips its own, sample-less record. The phone writes
-through `PhoneHealthKitWorkoutWriter` only when the watch was not recording. Both devices may
-still save if both finish independently, and neither deletes, merges or corrects a HealthKit
-record.
+through `PhoneHealthKitWorkoutWriter` only when the watch was not recording, or when the handoff
+could not be queued or its heartbeat is stale. Both devices may still save if both finish
+independently, and neither deletes, merges or corrects a HealthKit record.
 
 If the watch's live builder reaches `unsaved`, it reports the interval to the phone once. The
 phone writes a minimal fallback (no HR samples) and tells the watch, which marks its pending save

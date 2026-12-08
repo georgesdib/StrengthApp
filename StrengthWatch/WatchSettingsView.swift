@@ -96,6 +96,7 @@ struct WatchSettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task {
+            await execution.refreshAuthorizationStatus()
             await scenes.preload()
             scenes.refresh()
         }

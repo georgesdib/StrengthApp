@@ -80,6 +80,13 @@ final class WatchExecutionController: ObservableObject {
     @Published private(set) var healthKitState: HealthKitSaveState?
     /// True when the session is in Health only through the phone's minimal fallback.
     @Published private(set) var healthKitSavedByPhone = false
+    /// True while the watch waits for the phone to acknowledge a fallback save. The manual retry
+    /// is held during this window so it cannot race the phone's record.
+    @Published private(set) var healthFallbackPending = false
+    private var healthFallbackGuardTask: Task<Void, Never>?
+    /// How long the watch holds Try again after reporting an unsaved save. The ack usually
+    /// arrives in a second; the bound keeps a lost message from blocking the athlete forever.
+    private static let healthFallbackGrace: TimeInterval = 30
     @Published private(set) var healthKitNoticeDismissed = false
     @Published private(set) var healthKitFailure: String?
     @Published private(set) var effortState: EffortDeliveryState?
@@ -274,6 +281,7 @@ final class WatchExecutionController: ObservableObject {
     /// Clears the local record without abandoning the server session (used when the phone owns it
     /// or the workout ended elsewhere).
     func clearLocal() {
+        clearHealthFallbackGuard()
         engine.clearLocal()
         sync()
     }
@@ -363,6 +371,7 @@ final class WatchExecutionController: ObservableObject {
         if engine.phase == .active || engine.phase == .finishing {
             return .alreadyRunning
         }
+        clearHealthFallbackGuard()
         // Set the guard before the first suspension point below. The UI also disables the button
         // while isWorking, but Siri and a second press can race the same async call.
         guard !startInFlight else { return .startInProgress }
@@ -899,6 +908,7 @@ final class WatchExecutionController: ObservableObject {
         // over-save when the watch has given up.
         if outcome.state == .unsaved, previousState != .unsaved,
            let workoutID = engine.workout?.workoutId {
+            beginHealthFallbackGuard()
             onHealthUnsaved?(WatchHealthUnsaved(
                 workoutID: workoutID,
                 sessionID: input.sessionUUID,
@@ -911,8 +921,29 @@ final class WatchExecutionController: ObservableObject {
     }
 
     /// Try again on the unsaved notice: one immediate attempt, reusing the same external UUID.
+    /// The retry is held briefly after reporting unsaved so the phone's fallback can land first.
     func retryHealthKit() async {
+        guard !healthFallbackPending else { return }
         await finalizeHealthKit(manual: true)
+    }
+
+    private func beginHealthFallbackGuard() {
+        healthFallbackPending = true
+        healthFallbackGuardTask?.cancel()
+        healthFallbackGuardTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(
+                nanoseconds: UInt64(Self.healthFallbackGrace * 1_000_000_000)
+            )
+            guard !Task.isCancelled else { return }
+            self?.healthFallbackGuardTask = nil
+            self?.healthFallbackPending = false
+        }
+    }
+
+    private func clearHealthFallbackGuard() {
+        healthFallbackGuardTask?.cancel()
+        healthFallbackGuardTask = nil
+        healthFallbackPending = false
     }
 
     func dismissHealthKitNotice() {
@@ -983,6 +1014,7 @@ final class WatchExecutionController: ObservableObject {
     /// record was not saved, but the session is no longer missing from Health.
     func applyRemoteHealthFallbackSaved(workoutID: String) async {
         guard engine.applyRemoteHealthFallbackSaved(workoutID: workoutID) else { return }
+        clearHealthFallbackGuard()
         await endLiveness()
         sync()
     }

@@ -5,6 +5,7 @@ import Foundation
 final class FakePhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
     struct Save: Equatable {
         let workoutID: String
+        let externalUUID: String
         let startedAt: Date
         let endedAt: Date
     }
@@ -15,10 +16,16 @@ final class FakePhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
 
     func save(
         workoutID: String,
+        externalUUID: String,
         startedAt: Date,
         endedAt: Date
     ) async -> PhoneHealthKitWorkoutSave {
-        saves.append(Save(workoutID: workoutID, startedAt: startedAt, endedAt: endedAt))
+        saves.append(Save(
+            workoutID: workoutID,
+            externalUUID: externalUUID,
+            startedAt: startedAt,
+            endedAt: endedAt
+        ))
         return result
     }
 }

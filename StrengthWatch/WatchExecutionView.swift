@@ -419,7 +419,11 @@ struct WatchHealthKitStatus: View {
                         .foregroundStyle(.orange)
                 }
             case .unsaved:
-                if !execution.healthKitNoticeDismissed {
+                if execution.healthFallbackPending {
+                    Text("Saving on iPhone without heart rate…")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else if !execution.healthKitNoticeDismissed {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("The HealthKit workout was not saved.")
                             .font(.caption2)

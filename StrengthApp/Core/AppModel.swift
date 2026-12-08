@@ -3631,6 +3631,7 @@ final class AppModel: ObservableObject {
         }
         let result = await phoneHealthKitWriter.save(
             workoutID: report.workoutID,
+            externalUUID: report.healthKitExternalUUID,
             startedAt: started,
             endedAt: ended
         )

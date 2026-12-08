@@ -12,7 +12,30 @@ enum PhoneHealthKitWorkoutSave: Equatable, Sendable {
 
 @MainActor
 protocol PhoneHealthKitWorkoutWriting: AnyObject {
-    func save(workoutID: String, startedAt: Date, endedAt: Date) async -> PhoneHealthKitWorkoutSave
+    /// `externalUUID` is the HealthKit identity. A watch-owned fallback passes the watch's
+    /// session UUID so the watch's own existence check recognises it; a phone-owned save uses
+    /// the workout id.
+    func save(
+        workoutID: String,
+        externalUUID: String,
+        startedAt: Date,
+        endedAt: Date
+    ) async -> PhoneHealthKitWorkoutSave
+}
+
+extension PhoneHealthKitWorkoutWriting {
+    func save(
+        workoutID: String,
+        startedAt: Date,
+        endedAt: Date
+    ) async -> PhoneHealthKitWorkoutSave {
+        await save(
+            workoutID: workoutID,
+            externalUUID: workoutID,
+            startedAt: startedAt,
+            endedAt: endedAt
+        )
+    }
 }
 
 /// The phone's one HealthKit writer for a finished session (D11/C3).
@@ -39,6 +62,7 @@ final class PhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
 
     func save(
         workoutID: String,
+        externalUUID: String,
         startedAt: Date,
         endedAt: Date
     ) async -> PhoneHealthKitWorkoutSave {
@@ -48,7 +72,7 @@ final class PhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
         guard endedAt > startedAt else {
             return .skipped("The workout has no positive duration.")
         }
-        guard !savedWorkoutIDs.contains(workoutID) else { return .saved }
+        guard !savedWorkoutIDs.contains(externalUUID) else { return .saved }
 
         // Finishing owns this write, so ask for the workout-write profile here rather than
         // depending on the import switch. The coordinator owns the type set; HealthKit prompts
@@ -66,7 +90,7 @@ final class PhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
             let reason = "Write access for workouts is not granted. Open Settings → Health → "
                 + "Strength and allow Workouts."
             logger.notice(
-                "phone HealthKit workout not saved: write access is not granted for \(workoutID, privacy: .public)"
+                "phone HealthKit workout not saved: write access is not granted for \(externalUUID, privacy: .public)"
             )
             return .skipped(reason)
         }
@@ -81,17 +105,17 @@ final class PhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
                 device: .local()
             )
             try await builder.beginCollection(at: startedAt)
-            try await builder.addMetadata([HKMetadataKeyExternalUUID: workoutID])
+            try await builder.addMetadata([HKMetadataKeyExternalUUID: externalUUID])
             try await builder.endCollection(at: endedAt)
             guard try await builder.finishWorkout() != nil else {
                 throw PhoneHealthKitWriteError.noWorkout
             }
-            savedWorkoutIDs.insert(workoutID)
+            savedWorkoutIDs.insert(externalUUID)
             return .saved
         } catch {
             // No retry loop, no pending marker: the server record is the training data.
             logger.notice(
-                "phone HealthKit workout not saved for \(workoutID, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                "phone HealthKit workout not saved for \(externalUUID, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
             return .failed(error.localizedDescription)
         }

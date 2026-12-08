@@ -265,6 +265,27 @@ final class WatchMirrorTests: XCTestCase {
         XCTAssertNil(engine.healthKitFailure)
     }
 
+    func testThePhoneFallbackUsesTheWatchSessionUUID() {
+        let report = WatchHealthUnsaved(
+            workoutID: "workout-1",
+            sessionID: "session-1",
+            startedAt: "2026-12-07T10:00:00Z",
+            endedAt: "2026-12-07T11:00:00Z",
+            failure: nil
+        )
+        XCTAssertEqual(report.healthKitExternalUUID, "session-1")
+        XCTAssertEqual(report.workoutID, "workout-1")
+
+        let legacy = WatchHealthUnsaved(
+            workoutID: "workout-2",
+            sessionID: nil,
+            startedAt: "2026-12-07T10:00:00Z",
+            endedAt: "2026-12-07T11:00:00Z",
+            failure: nil
+        )
+        XCTAssertEqual(legacy.healthKitExternalUUID, "workout-2")
+    }
+
     func testSessionEndMessageRoundTrips() throws {
         let end = WatchSessionEnd(
             workoutID: "workout-1",

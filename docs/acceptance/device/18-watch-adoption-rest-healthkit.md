@@ -51,10 +51,10 @@ asked not to spend time on a simulator acceptance run for this batch.
 
 ## Automated
 
-- [x] Focused tests: `HealthKitAuthorizationCoordinatorTests`, `HealthKitActivityTests`,
-      `WorkoutAutomationTests`, `WatchMirrorTests`, `WatchExecutionEngineTests`,
-      `WatchWorkoutStatusTests`, `RestTimerTests` and the finish/Health sync flows — 114 tests,
-      0 failures.
+- [x] Focused tests: `WatchHealthKitFinalizerTests`, `HealthKitAuthorizationCoordinatorTests`,
+      `HealthKitActivityTests`, `WorkoutAutomationTests`, `WatchMirrorTests`,
+      `WatchExecutionEngineTests`, `WatchWorkoutStatusTests`, `RestTimerTests` and the
+      finish/Health sync flows — 133 tests, 0 failures.
 - [x] `StrengthApp` and `StrengthWatch` schemes build with zero compiler warnings.
 - [ ] Full `scripts/ci.sh` gate for this tree was not completed; the simulator test runner hung
       before attaching and the owner said a simulator run was not needed.
@@ -86,8 +86,9 @@ asked not to spend time on a simulator acceptance run for this batch.
 - [ ] Workout write permission has never been granted: finishing shows the HealthKit prompt once;
       granting saves one workout. Denying shows the notice in the report and Settings.
 - [ ] Watch owns the save but its HealthKit finaliser reaches **unsaved**: the phone writes a
-      minimal fallback once and the session appears in Health. The watch says **Saved on iPhone
-      without heart rate**; **Try again** would duplicate the record and is no longer offered.
+      minimal fallback using the watch session UUID; the watch briefly holds **Try again** until
+      the acknowledgement, then says **Saved on iPhone without heart rate**. Tapping **Try again**
+      after that does not create another workout.
 - [ ] Start and end with a Home scene and confirmation on: **Run scene** runs it and the Shortcut
       runs after it; **Skip** runs no scene but still runs the Shortcut; the workout itself starts
       or finishes immediately.

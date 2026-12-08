@@ -387,8 +387,9 @@ actually recorded the session owns the HealthKit workout: the watch saves its ow
 heart rate and active energy, including when you finish on the phone, and the phone then does not
 write a second, sample-less one. The phone writes only when the watch was not recording, or when
 it cannot hand the save to the watch. If the watch cannot finish its save, it tells the phone,
-which writes a minimal record so the session is not missing from Health; the watch then says
-**Saved on iPhone without heart rate** rather than
+which writes a minimal record so the session is not missing from Health. The watch briefly holds
+**Try again** while the phone's save is acknowledged, then says **Saved on iPhone without heart
+rate** rather than
 **Saved to Health**. If both devices finish independently before either knows, two records are
 possible; the app never deletes or merges them, and training data still comes from the server's
 recorded sets.

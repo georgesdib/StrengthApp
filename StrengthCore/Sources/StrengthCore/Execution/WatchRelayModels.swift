@@ -224,6 +224,14 @@ public struct WatchHealthUnsaved: Codable, Equatable, Sendable {
         self.failure = failure
     }
 
+    /// The HealthKit external UUID this report's fallback must use. It is the watch session's
+    /// UUID so the watch's own existence check can recognise the phone's record; the server
+    /// workout id is the fallback only for a report without a session id.
+    public var healthKitExternalUUID: String {
+        if let sessionID, !sessionID.isEmpty { return sessionID }
+        return workoutID
+    }
+
     public var message: [String: Any]? {
         guard let data = try? JSONEncoder().encode(self) else { return nil }
         return ["watch_health_unsaved": String(decoding: data, as: UTF8.self)]

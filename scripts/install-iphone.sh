@@ -311,10 +311,6 @@ if [[ "$BUILD" == "1" ]]; then
   WATCH_BUILD_NUMBER="$(scripts/watch-build-number.sh "$BUILD_ROOT")"
   BUILD_SETTINGS=("STRENGTH_BUILD_STAMP=$STAMP" "STRENGTH_WATCH_STAMP=$WATCH_STAMP"
     "CURRENT_PROJECT_VERSION=$WATCH_BUILD_NUMBER")
-  if [[ "$CONFIGURATION" == "Release" ]]; then
-    # Make the optimised build explicit rather than relying on an inherited default.
-    BUILD_SETTINGS+=(SWIFT_OPTIMIZATION_LEVEL=-O GCC_OPTIMIZATION_LEVEL=3)
-  fi
   echo "stamp:  $STAMP"
   echo "watch:  $WATCH_STAMP (embedded)"
   echo "build:  $WATCH_BUILD_NUMBER"

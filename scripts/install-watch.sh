@@ -175,9 +175,6 @@ WATCH_BUILD_NUMBER="$(scripts/watch-build-number.sh "$PWD")"
 if [[ "$BUILD" == "1" ]]; then
   BUILD_SETTINGS=(STRENGTH_WATCH_STAMP="$WATCH_STAMP"
     CURRENT_PROJECT_VERSION="$WATCH_BUILD_NUMBER")
-  if [[ "$CONFIGURATION" == "Release" ]]; then
-    BUILD_SETTINGS+=(SWIFT_OPTIMIZATION_LEVEL=-O GCC_OPTIMIZATION_LEVEL=3)
-  fi
   # A generic destination builds the phone app and its embedded watch app without needing the
   # watch awake; a connected iPhone is a better destination when there is one.
   if [[ -n "${IPHONE_UDID:-}" ]]; then

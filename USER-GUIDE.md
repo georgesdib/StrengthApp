@@ -99,9 +99,11 @@ the public Internet.
    startable. **Technique throttle (main work)** asks the server to lighten main-work loads for
    this session only; the issued plan marks the affected exercises and explains why. The server
    owns eligibility and every load. If the server asks about a scheduled deload, choose **Accept**,
-   **Defer one prescription**, or **Dismiss for this block**. Acceptance takes the deload from
-   this plan for the rest of that deload week. Deferral skips the current plan and asks again at
-   the next eligible prescription; dismissal closes only that scheduled block. Reactive deloads
+   **Defer one prescription**, **Dismiss for this block**, or **Postpone to this date**. Acceptance
+   takes the deload from this plan for the rest of that deload week. Deferral skips the current
+   plan and asks again at the next eligible prescription; dismissal closes only that scheduled
+   block. Postponement moves the deload week to the date you pick and re-anchors the cycle to it,
+   so it is the choice that neither takes the deload nor spends a prescription. Reactive deloads
    remain automatic and take precedence.
 3. When the plan is ready, open **Review workout** to see every exercise, target set, rep range,
    load, RIR, any velocity target, rest and any warnings. Plans with multiple target groups show

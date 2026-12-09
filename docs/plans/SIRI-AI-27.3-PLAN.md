@@ -319,7 +319,7 @@ shown below, and symptom logging is out of scope.
 | Remove a set | `RemoveSetIntent` | `POST .../remove-set` | Always confirm; never infer the set from a vague phrase |
 | Record readiness | `RecordReadinessIntent` | `POST /api/ios/v1/readiness` | Readiness values are grouped in a generable App Entity and validated against the effective registry; if a required field is missing, open the form rather than guess |
 | Form rating | `RecordFormIntent` | `POST .../form` | 1–5 plus an optional note only when the athlete dictates it; confirm the lift, rating and note |
-| Scheduled deload | `ScheduledDeloadIntent` | `POST /api/ios/v1/prescriptions` with `scheduled_deload_decision: {event_id, decision, expected_decision_id}` | Accept/defer/dismiss; the current contract has **no defer date** (date-based postponement retired); the idempotency header is the operation identity; handle 409 `confirmation_required`, `decision_changed`, `decision_already_final`, `idempotency_conflict`, `deload_event_changed` without inventing a state. |
+| Scheduled deload | `ScheduledDeloadIntent` | `POST /api/ios/v1/prescriptions` with `scheduled_deload_decision: {event_id, decision, expected_decision_id}` | Accept/defer/dismiss; the intent carries no date, because date-based postponement is a separate route (`/api/ios/v1/deload/postpone`) rather than a field here; the idempotency header is the operation identity; handle 409 `confirmation_required`, `decision_changed`, `decision_already_final`, `idempotency_conflict`, `deload_event_changed` without inventing a state. |
 
 **Verified contract note (2026-11-29).** The scheduled-deload field is implemented: the backend
 `POST /api/ios/v1/prescriptions` accepts `scheduled_deload_decision: {event_id, decision,

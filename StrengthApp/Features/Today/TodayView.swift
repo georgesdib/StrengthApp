@@ -1101,7 +1101,9 @@ private struct ProgrammeHeaderSection: View {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
+        // The picker returns a local midnight; formatting it in UTC would shift the day in
+        // summer time. The server wants the calendar day the athlete chose.
+        formatter.timeZone = .current
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter
     }()

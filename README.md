@@ -286,7 +286,7 @@ embedded profiles, and installs only the side whose identity changed. Do not ins
 Run — the project defaults produce version 1 and stamp `dev`, a downgrade the phone's Watch app
 ignores. After installing, check Settings → Apple Watch (Installed, Reachable, Watch build `w…`,
 Plan push), the watch app's Settings → Build, and Today → Server. See `docs/SIGNING.md` for the
-companion-registry rule and the repair script.
+companion-registry rule, the free-profile limit on Watch-app installs, and the uninstall flag.
 
 The script picks the paired physical iPhone from `xcrun devicectl list devices` (simulators are
 ignored) and builds with its hardware UDID, the identifier `xcodebuild` matches; set
@@ -298,12 +298,15 @@ paired watch.
 
 Four failure modes that are environmental rather than code:
 
-- **The iPhone's Watch app spins and returns to "Install"** for the watch app, with no error. The
-  bundle is fine: a `devicectl` install bypasses the phone's companion registry, and the Watch app
-  installs or registers the app only when the phone embeds a **strictly newer** version than the
-  wrist (or the wrist has no copy). Run `./scripts/repair-watch-link.sh`; it prints both versions
-  and the next action, and `--uninstall-watch-app` removes the wrist copy for a clean first
-  install. An Xcode Run installs version 1 / stamp `dev`, which the registry ignores.
+- **The iPhone's Watch app will not install the watch app.** On a personal team the watch refuses
+  the bundle as free-profile-signed (`MIInstallerErrorDomain` 111) and the phone shows only
+  "Unable to Install … / Please try again later"; the upload still completes, so retrying looks
+  plausible and never works. Use `./scripts/install-watch.sh` — `devicectl` accepts the
+  free-profile bundle — and expect the Watch app to keep listing it as not installed. With a paid
+  team the companion does install, but only when the phone embeds a **strictly newer** version
+  than the wrist (or the wrist has no copy), and an Xcode Run (version 1 / stamp `dev`) is a
+  downgrade that registry ignores. `./scripts/install-watch.sh --uninstall` removes the wrist
+  copy.
 - **"Test crashed with signal kill before establishing connection"** means the simulator session
   is wedged, usually after a test run was killed. `xcrun simctl shutdown all` then boot the device
   again, or run on a different simulator. A clean device always works.

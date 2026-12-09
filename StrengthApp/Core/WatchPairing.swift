@@ -299,7 +299,8 @@ final class WatchPairingCoordinator: ObservableObject {
     ///
     /// "Installed" is the system's companion registry, which a direct install bypasses, so it is
     /// named separately from the credential state: the app can be on the wrist and still be
-    /// unregistered until the Watch app installs it.
+    /// unregistered. A personal team cannot register it through the Watch app at all — the watch
+    /// refuses free-profile bundles — so the fix is a push from the Mac.
     var healthGuidance: String? {
         guard let connectivity, connectivity.isSupported else {
             return "This iPhone does not support Apple Watch connectivity."
@@ -314,9 +315,9 @@ final class WatchPairingCoordinator: ObservableObject {
             return "This watch credential was revoked. Pair Apple Watch again to replace it."
         }
         if !isWatchAppInstalled {
-            return "The watch app is on the wrist but iOS has not registered it. Open the Watch "
-                + "app and tap Install for Strength; if it will not install, run "
-                + "scripts/repair-watch-link.sh on the Mac."
+            return "The watch app is on the wrist but iOS has not registered it. A personal-team "
+                + "build cannot be installed from the Watch app; push it from the Mac with "
+                + "scripts/install-watch.sh."
         }
         if link.ackEpoch < link.epoch {
             return "Waiting for the watch to acknowledge the new credential. Open the watch app "

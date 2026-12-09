@@ -59,6 +59,24 @@ once the old one lapses or is pruned. The scripts say so when the date has not m
 
 ## Repairing the companion link
 
+**On a personal team this path cannot work.** The watch validates the bundle without the
+free-profile allowance that Xcode and `devicectl` request
+(`allowingFreeProfileValidation: NO`), so `installd` refuses anything authorised by a seven-day
+profile, whatever its version:
+
+    IXUserPresentableErrorDomain Code=1 "Unable to Install “Strength”"
+    NSLocalizedFailureReason=Please try again later.
+    MIInstallerErrorDomain Code=111 "…is authorized by a free provisioning profile, but apps
+    validated by those are not allowed to be installed from this source."
+
+The phone records that under process `appconduitd` once the upload completes (observed
+2026-12-09). "Please try again later" is misleading: the refusal is a policy decision, and
+retrying cannot succeed. On a personal team, put the watch app on the wrist with
+`scripts/install-watch.sh` instead — `devicectl` allows free-profile validation — and accept that
+the Watch app then shows it as not installed.
+
+Everything below applies only with a paid Apple Developer Program membership.
+
 The iPhone's Watch app — not `devicectl` — is what registers the watch app. It installs or updates
 it only when the watch app embedded in the **installed phone bundle** is strictly newer than the
 one on the wrist, or when the wrist has no copy. Two things break that:
@@ -78,23 +96,28 @@ installs only the side whose identity changed. Afterwards check, in order: phone
 Apple Watch (Installed Yes, Reachable Yes, Watch build `w…`, recent Plan push); the watch app's
 Settings → Build for the same stamp; Today → Server for the route, last refresh and sync line.
 
-Diagnose with:
+See what is actually on the wrist without building anything:
 
-    scripts/repair-watch-link.sh
+    BUILD=0 DRY_RUN=1 ./scripts/install-watch.sh
 
-It prints both installed versions and the exact next action. The version must be strictly newer;
+It asks CoreDevice what is installed, prints the bundle, build and stamp, and stops before any
+install. For the Watch app to offer an update the version must be strictly newer;
 `1.196 == 1.196` leaves the Watch app with nothing to install, even though the phone carries the
 right bundle.
 
-Repair, in order:
+Repair, in order (paid team only):
 
 1. If the phone is behind the watch (`phone < watch`, the Xcode-Run symptom), install the scripted
    build: `scripts/install-iphone.sh`.
 2. If there is no delta, remove the wrist copy so the companion performs a first install:
-   `scripts/repair-watch-link.sh --uninstall-watch-app`, then tap **Install** in the Watch app.
+   `./scripts/install-watch.sh --uninstall`, then tap **Install** in the Watch app.
 3. With a delta, open the Watch app and install/update Strength.
 4. Keep the watch on the charger, unlocked, near the phone, with the phone unlocked — the handoff
    silently gives up otherwise.
+
+On a personal team steps 2–4 cannot work: the Watch app rejects the install whatever its version,
+and no amount of retrying changes that. `scripts/install-watch.sh` is then the only way onto the
+wrist; it replaces the app on every run, so the watch asks for HealthKit authorisation again.
 
 After the install the phone's Settings shows `Watch build: w…` (not `dev`) and the watch app
 reports the same build. Removing the wrist copy can clear its stored credential; the phone re-sends

@@ -64,7 +64,7 @@ watch_files = [
 prune = {".build", ".swiftpm", "xcuserdata", "DerivedData", ".git"}
 
 # Files that are compiled only for iOS, or whose phone-only models no watch target
-# references. Editing them must not change the watch bundle identity: the companion would
+# references. Editing them must not change the watch bundle identity: the installers would
 # otherwise replace the watch app for a phone-only fix, and a replacement clears the watch's
 # HealthKit authorization. Keep this list narrow and explicit; anything watch code can reach
 # belongs in the hash.

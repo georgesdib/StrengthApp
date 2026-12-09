@@ -2,10 +2,12 @@
 # Build StrengthApp for the paired iPhone and install its embedded watch app on the paired
 # Apple Watch.
 #
-# Why this exists: the iPhone's Watch app hands the embedded bundle over silently. When the
-# watch is asleep, off its charger or briefly unreachable, the spinner simply returns to
-# "Install" with no reason. This pushes the same embedded bundle directly and prints the real
-# result, which is what the phase 6 acceptance run needs.
+# Why this exists: this is the only install path that works on a personal team. The iPhone's
+# Watch app hands the bundle over, the watch's installd refuses it as free-profile-signed
+# (MIInstallerErrorDomain 111) and the phone reports only "Please try again later". Even with
+# a paid team that handoff gives up silently when the watch is asleep or unreachable. This
+# pushes the same embedded bundle with devicectl, which requests the free-profile validation
+# the Watch app does not, and prints the real result.
 #
 # It builds by default, like install-iphone.sh. It used to install whatever bundle was already
 # on disk, so on 2026-11-17 it pushed a build that predated the current sources, reported
@@ -22,6 +24,7 @@
 # Usage:
 #   ./scripts/install-watch.sh              # Release build + install
 #   ./scripts/install-watch.sh --launch     # ... and open it on the watch
+#   ./scripts/install-watch.sh --uninstall  # remove the watch app from the wrist and stop
 #   BUILD=0 ./scripts/install-watch.sh      # install the existing bundle, staleness checked
 #   DRY_RUN=1 ./scripts/install-watch.sh    # resolve and print, build and install nothing
 #
@@ -44,17 +47,21 @@ source "$SCRIPT_DIR/derived-data.sh"
 
 cd "$(dirname "$0")/.."
 
+WATCH_BUNDLE="com.georgesdibpersonalteam.StrengthApp.watchkitapp"
+
 CONFIGURATION="${CONFIGURATION:-Release}"
 BUILD="${BUILD:-1}"
 FORCE="${FORCE:-0}"
 LAUNCH="${LAUNCH:-0}"
 DRY_RUN="${DRY_RUN:-0}"
+UNINSTALL="${UNINSTALL:-0}"
 
 for argument in "$@"; do
   case "$argument" in
     --launch) LAUNCH=1 ;;
     --dry-run) DRY_RUN=1 ;;
     --no-build) BUILD=0 ;;
+    --uninstall | --uninstall-watch-app) UNINSTALL=1 ;;
     -h|--help)
       # Print the header and stop at the first non-comment line; a fixed range drifted when the
       # environment list grew.
@@ -98,6 +105,15 @@ PY
     echo "       (or set WATCH_UDID to the watch's hardware UDID)" >&2
     exit 1
   fi
+fi
+
+if [[ "$UNINSTALL" == "1" ]]; then
+  # Removing the wrist copy is the one operation the Watch app used to own; keep it here so
+  # there is a single watch install/remove entry point.
+  echo "uninstalling $WATCH_BUNDLE from the watch..."
+  xcrun devicectl device uninstall app --device "$WATCH_UDID" "$WATCH_BUNDLE"
+  echo "done: $WATCH_BUNDLE removed from the watch"
+  exit 0
 fi
 
 # The phone is only the build destination here; the watch install never uses it. Pick it by its

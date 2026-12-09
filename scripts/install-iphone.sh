@@ -306,8 +306,8 @@ if [[ "$BUILD" == "1" ]]; then
   STAMP="$(build_stamp)"
   WATCH_STAMP="$(watch_stamp)"
   STATE_BEFORE="$(tree_state)"
-  # The watch app version changes only when watch sources change, so the companion install
-  # pushes exactly then and leaves the watch's HealthKit authorisation alone otherwise.
+  # The watch app version changes only when watch sources change, so a phone-only rebuild keeps
+  # the wrist copy current and leaves its HealthKit authorisation alone.
   WATCH_BUILD_NUMBER="$(scripts/watch-build-number.sh "$BUILD_ROOT")"
   BUILD_SETTINGS=("STRENGTH_BUILD_STAMP=$STAMP" "STRENGTH_WATCH_STAMP=$WATCH_STAMP"
     "CURRENT_PROJECT_VERSION=$WATCH_BUILD_NUMBER")
@@ -452,10 +452,11 @@ if [[ "$BUILD" != "1" && -n "$earliest_after" ]] &&
 fi
 
 # --- Watch profile preflight ------------------------------------------------------------------
-# The embedded watch app is what the iPhone's Watch app and devicectl push to the wrist. A
-# profile regenerated from an iPhone-only build lists the phone, not the watch, and the watch
-# rejects it with IXUserPresentableErrorDomain 14 / 0xe8008012 ("This provisioning profile
-# cannot be installed on this device"). Check before installing rather than on the wrist.
+# The embedded watch app is what devicectl pushes to the wrist; the iPhone's Watch app cannot
+# install a personal-team build (see docs/operations/SIGNING.md). A profile regenerated from
+# an iPhone-only build lists the phone, not the watch, and the watch rejects it with
+# IXUserPresentableErrorDomain 14 / 0xe8008012 ("This provisioning profile cannot be
+# installed on this device"). Check before installing rather than on the wrist.
 WATCH_PROFILE="$APP_PATH/Watch/StrengthWatch.app/embedded.mobileprovision"
 if [[ -f "$WATCH_PROFILE" ]]; then
   watch_expiry="$(profile_expiry "$WATCH_PROFILE")"
@@ -530,11 +531,13 @@ echo "done: StrengthApp ${built_stamp:-unknown} is installed on the iPhone${done
 # Observed on 2026-11-28, reproduced with the watch app fully uninstalled first: after a
 # CoreDevice install the iPhone's Watch app can spin and drop back to "Install" for the embedded
 # watch app, with no error on either side. The phone bundle itself is fine — the same embedded
-# StrengthWatch.app installs in seconds over `devicectl device install app`. Printing this here
-# so the next person does not debug the watch bundle for an hour.
+# StrengthWatch.app installs in seconds over `devicectl device install app`. The cause, found on
+# 2026-12-09, is that the watch refuses free-profile bundles from that handoff at all
+# (MIInstallerErrorDomain 111), so on a personal team it never succeeds.
 echo
 echo "note: this installs the phone through CoreDevice, which can leave the iPhone's Watch app"
 echo "      spinning and returning to \"Install\" for the embedded watch app with no error."
 echo "      That is the watch handoff, not the bundle: push it directly with"
 echo "        ./scripts/install-watch.sh"
-echo "      or run StrengthApp once from Xcode (Product > Run), which registers the companion."
+echo "      An Xcode Run is not a workaround: it installs version 1 / stamp dev over the"
+echo "      scripted build, and the personal-team Watch app refuses the install anyway."

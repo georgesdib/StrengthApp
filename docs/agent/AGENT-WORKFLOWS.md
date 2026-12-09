@@ -102,12 +102,14 @@ Verify after installing, in this order:
 2. The watch app's own Settings → Build matches the same `w…` stamp.
 3. Today → Server: route, last refresh and sync line look right.
 
-If the Watch app shows "not installed", or spins and returns to Install, do not reinstall
-blindly — run `scripts/repair-watch-link.sh`. The companion installs or registers the watch app
-only when the phone bundle embeds a **strictly newer** version than the wrist, or the wrist has no
-copy. A `devicectl` install (including `install-watch.sh`) bypasses that registry, which is why
-the app can be on the wrist and still unregistered. The script prints both versions and the next
-action; `docs/SIGNING.md` has the full rule.
+**The Watch app cannot install a personal-team build.** It hands the bundle to the watch, which
+refuses anything signed by a seven-day profile (`MIInstallerErrorDomain` 111, surfaced as
+"Unable to Install … / Please try again later"), so "not installed" or a spinner returning to
+Install is expected here and is not a version, registry or reachability problem. Install the
+watch app with `scripts/install-watch.sh`: it is the only path that works on a personal team,
+because `devicectl` requests the free-profile validation the Watch app does not. On a paid team
+the Watch app does register the app, but only when the embedded phone bundle is **strictly
+newer** than the wrist copy or the wrist has no copy; `docs/SIGNING.md` has the full rule.
 
 The iPhone must be unlocked during a device-targeted build so Xcode can enable development
 services. If it is locked, unlock it and retry; this is a device-availability issue, not a signing
@@ -119,20 +121,18 @@ The combined script records the installed iPhone commit in
 change the watch identity, so the watch is left alone. Use `--force` when the phone app was
 uninstalled outside these scripts.
 
-It builds the phone app and its embedded Watch/StrengthWatch.app, then pushes that bundle straight to the watch with devicectl. Use it when the iPhone's Watch app spins and silently returns to "Install": that handoff gives up quietly when the watch is asleep or off its charger, while this prints the actual result. Override with WATCH_UDID, IPHONE_UDID or APP_PATH.
+It builds the phone app and its embedded Watch/StrengthWatch.app, then pushes that bundle straight to the watch with devicectl. Use it when the Watch app's install does not reach the wrist: on a personal team it never can, and with a paid team the handoff also gives up quietly when the watch is asleep or off its charger. This prints the actual result. Override with WATCH_UDID, IPHONE_UDID or APP_PATH.
 
-**A phone installed through `install-iphone.sh` can break that handoff.** Reproduced on
-2026-11-28, with the watch app fully uninstalled first so the version, arch, provisioning and
-existing-install explanations could all be excluded: after a CoreDevice install, the iPhone's
-Watch app spins and returns to "Install" for the embedded watch app, with no error on either
-side. The bundle is not the problem — the same embedded `StrengthWatch.app` installs in seconds
-with `xcrun devicectl device install app` and launches cleanly. Installing the phone through
-Xcode (Product > Run) does not produce the symptom, which points at the companion registration
-CoreDevice installs skip. Recovery is not "push it again": run
-`scripts/repair-watch-link.sh`, which reports whether the phone is ahead of the wrist (the
-companion has an update to install) or whether the wrist copy must be removed for a clean first
-install. `install-watch.sh` restores a working app but does not register it, and an Xcode Run
-installs version 1 / stamp `dev`, which is a downgrade the registry ignores.
+**A phone installed through `install-iphone.sh` does not gain a working Watch-app handoff.**
+Reproduced on 2026-11-28, with the watch app fully uninstalled first so the version, arch,
+provisioning and existing-install explanations could all be excluded: after a CoreDevice install
+the iPhone's Watch app spins and returns to "Install" for the embedded watch app, with no error
+on either side, while the same embedded `StrengthWatch.app` installs in seconds with
+`xcrun devicectl device install app`. The cause found on 2026-12-09 is the free-profile refusal
+above: the handoff is not something to repair on a personal team, and the wrist copy does not
+need removing for it. Push the watch app with `scripts/install-watch.sh` and expect the Watch app
+to keep listing it as not installed. An Xcode Run is still worth avoiding: it installs version 1
+/ stamp `dev`, a downgrade a paid-team registry ignores.
 
 It refuses to install a bundle older than the watch sources (StrengthWatch, StrengthCore,
 WatchInfo.plist, the project) unless FORCE=1 is set: an install that silently pushed a stale bundle looks exactly like "the fix did not work".
@@ -142,8 +142,8 @@ watch app, and a replacement clears its HealthKit authorisation, so re-pushing u
 a re-grant for nothing. The bundle carries a build stamp — the commit, not the clock, so the same
 tree produces the same bundle — which the watch's Settings screen shows and which the watch sends to
 the phone with its status heartbeat. That answers "did the install actually reach the wrist?", which
-the iPhone's Watch app handoff does not: installing the phone alone can still push the embedded watch
-app, silently, whenever the watch is reachable.
+the iPhone's Watch app handoff cannot: on a personal team it always refuses, and with a paid team it
+pushes silently whenever the watch is reachable.
 
 Both installers pass the same `CFBundleVersion` (`scripts/watch-build-number.sh`) to the app and its
 embedded watch app: `1.<commits touching watch-relevant paths>`, excluding the explicit phone-only

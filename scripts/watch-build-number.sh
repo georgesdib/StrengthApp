@@ -2,8 +2,10 @@
 # The watch app's CFBundleVersion, shared by the installers so the phone and its embedded watch
 # app always agree.
 #
-# A companion install pushes a new watch app only when its version differs, and a replacement
-# clears the watch's HealthKit authorisation. The number therefore has to change when watch code
+# The installers compare it against what CoreDevice reports to decide whether the wrist already
+# has the current build, and a replacement clears the watch's HealthKit authorisation. (The
+# companion install that once consumed the same rule cannot run on a personal team; see
+# docs/operations/SIGNING.md.) The number therefore has to change when watch code
 # changes and stay put for phone-only work. It counts commits that touched watch-relevant source
 # and support files, which gives the monotonic property: committing watch code raises it, and
 # phone-only work does not. The authoritative content identity is scripts/watch-build-identity.sh;
@@ -23,7 +25,7 @@ set -eu
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 watch_paths="StrengthWatch StrengthCore/Sources StrengthCore/Package.swift Support/WatchInfo.plist Support/StrengthWatch.entitlements"
 # Phone-only files that are not watch inputs. A commit that touches only these must not raise
-# CFBundleVersion: the companion would replace the watch app and clear its HealthKit
+# CFBundleVersion: an install would replace the watch app and clear its HealthKit
 # authorization for a change the watch cannot use. Keep in step with watch-build-identity.sh.
 watch_excludes=":(exclude)StrengthCore/Sources/StrengthCore/Execution/RestActivityIntents.swift :(exclude)StrengthCore/Sources/StrengthCore/Execution/WorkoutActivityAttributes.swift :(exclude)StrengthCore/Sources/StrengthCore/Intelligence/TodaySummary.swift :(exclude)StrengthCore/Sources/StrengthCore/Intelligence/TodaySummaryGenerators.swift"
 

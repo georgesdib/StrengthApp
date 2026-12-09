@@ -1570,6 +1570,9 @@ final class Phase2AppModelTests: XCTestCase {
         let offlineURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("app-model-offline-\(UUID().uuidString).json")
         let captureStore = offlineStore ?? OfflineCaptureStore(fileURL: offlineURL)
+        // Never the live writer: its save path asks HealthKit for workout-write authorisation,
+        // which presents a sheet in the simulator that nothing can dismiss. The HealthKit client
+        // queue then blocks forever and every later HealthKit call in the suite hangs.
         let model = AppModel(
             client: IOSAPIClient(transport: transport, journal: journal),
             tokens: tokens,
@@ -1577,7 +1580,7 @@ final class Phase2AppModelTests: XCTestCase {
             healthKit: healthKit,
             healthKitDefaults: defaults,
             offlineStore: captureStore,
-            phoneHealthKitWriter: phoneHealthKitWriter
+            phoneHealthKitWriter: phoneHealthKitWriter ?? FakePhoneHealthKitWorkoutWriter()
         )
         return (model, defaults, suite, tokens)
     }

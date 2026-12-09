@@ -60,11 +60,12 @@ It builds StrengthWatch on the first available Apple Watch simulator, builds Str
 simulator. Override the watch with WATCH_DESTINATION. It refuses to run if LiveConfig.swift is
 filled. UI tests are excluded because they need a live server and pairing data.
 
-The unit suite can stall without failing: on 2026-12-09 it stopped mid-run in
-`Phase2AppModelTests` with `xcodebuild` at 0% CPU after 293 passing tests, and XCTest's timeout
-flags did not fire. That is the runner, not the code under test — keep the build result, get a test
-signal from a focused `-only-testing:StrengthAppTests/<Class>` run, and say in the report that the
-full suite did not complete.
+Tests must never reach live HealthKit. A model built with the live
+`PhoneHealthKitWorkoutWriter` asks for workout-write authorisation when a workout finishes; the
+simulator shows a sheet nothing dismisses, the HealthKit client queue blocks, and every later
+HealthKit call in the suite hangs with `xcodebuild` at 0% CPU and no failure line. `pairedModel`
+injects `FakePhoneHealthKitWorkoutWriter` for that reason — keep a writer fake when you add a
+model helper. If the suite stalls anyway, `sample` the test host before changing tests.
 
 Focused unit run:
 

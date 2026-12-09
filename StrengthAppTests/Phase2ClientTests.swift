@@ -1399,10 +1399,18 @@ final class Phase2AppModelTests: XCTestCase {
               "main_scheme": "maximal", "accessory_scheme": "accessory"
             },
             "deload": {
-              "calendar_week": 3, "status": "none",
-              "trigger": null, "reason": null,
+              "calendar_week": 3, "status": "suggested",
+              "trigger": "scheduled window", "reason": "scheduled deload due",
               "event_id": "scheduled:2026-01-01:2026-02-05",
-              "decision": "deferred"
+              "decision": "deferred",
+              "scheduled": {
+                "event_id": "scheduled:2026-01-01:2026-02-05",
+                "window_starts_on": "2026-01-01",
+                "window_ends_on": "2026-02-05",
+                "decision": null,
+                "decision_id": 7,
+                "pending": true
+              }
             },
             "competition": {
               "date": "2027-01-16", "days_until": 58, "window": "peak"
@@ -1422,6 +1430,39 @@ final class Phase2AppModelTests: XCTestCase {
         )
         XCTAssertEqual(today.programmeHeader?.deload?.decision, "deferred")
         XCTAssertEqual(today.programmeHeader?.competition?.daysUntil, 58)
+
+        // The buttons read the nested block: a flat `pending` is never sent by the server.
+        let deload = try XCTUnwrap(today.programmeHeader?.deload)
+        XCTAssertEqual(deload.scheduled?.windowStartsOn, "2026-01-01")
+        XCTAssertEqual(deload.scheduled?.pending, true)
+        XCTAssertTrue(deload.isPendingDecision)
+        XCTAssertEqual(deload.expectedDecisionId, 7)
+        XCTAssertEqual(deload.scheduledEventId, "scheduled:2026-01-01:2026-02-05")
+    }
+
+    func testProgrammeHeaderDeloadAcceptsTheFlatFallback() throws {
+        // An older payload carries the actionable fields at the top level; keep it decodable.
+        let json = """
+        {
+          "date": "2026-11-20",
+          "programme_header": {
+            "deload": {
+              "status": "suggested",
+              "event_id": "scheduled:2026-01-01:2026-02-05",
+              "decision_id": 9,
+              "pending": true
+            }
+          }
+        }
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let today = try decoder.decode(TodayResponse.self, from: Data(json.utf8))
+        let deload = try XCTUnwrap(today.programmeHeader?.deload)
+        XCTAssertNil(deload.scheduled)
+        XCTAssertTrue(deload.isPendingDecision)
+        XCTAssertEqual(deload.expectedDecisionId, 9)
+        XCTAssertEqual(deload.scheduledEventId, "scheduled:2026-01-01:2026-02-05")
     }
 
     func testFrozenTopSetStatusDecodes() throws {

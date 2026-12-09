@@ -2413,7 +2413,7 @@ final class AppModel: ObservableObject {
     func decideScheduledDeload(_ decision: String, idempotencyKey: String) async {
         guard !isSaving, let session else { return }
         guard let deload = today?.programmeHeader?.deload,
-              let eventId = deload.eventId else { return }
+              let eventId = deload.scheduledEventId else { return }
         isSaving = true
         defer { isSaving = false }
         do {
@@ -2421,7 +2421,7 @@ final class AppModel: ObservableObject {
                 ScheduledDeloadDecisionRequest(
                     eventId: eventId,
                     decision: decision,
-                    expectedDecisionId: deload.decisionId
+                    expectedDecisionId: deload.expectedDecisionId
                 ),
                 session: session,
                 idempotencyKey: idempotencyKey
@@ -2436,7 +2436,7 @@ final class AppModel: ObservableObject {
     /// Move the scheduled deload week from Today, re-anchoring the cycle (DEC-PROGRAMME-19).
     func postponeScheduledDeload(_ until: String, idempotencyKey: String) async {
         guard !isSaving, let session else { return }
-        guard let eventId = today?.programmeHeader?.deload?.eventId else { return }
+        guard let eventId = today?.programmeHeader?.deload?.scheduledEventId else { return }
         isSaving = true
         defer { isSaving = false }
         do {

@@ -99,11 +99,37 @@ public struct ProgrammeHeaderDeload: Decodable, Equatable, Sendable {
     public let status: String?
     public let trigger: String?
     public let reason: String?
+    /// Top-level event id, kept for readers that only look here; the actionable copy is in
+    /// `scheduled`.
     public let eventId: String?
     public let decision: String?
-    /// Latest persisted decision id, needed to decide an event that is still open.
+    /// Flat copies of the fields the server also nests under `scheduled`. They are never sent
+    /// today; they keep an older payload decodable.
     public let decisionId: Int?
-    /// True while no decision exists and the event is still open.
+    public let pending: Bool?
+    /// The open scheduled event. The server puts `pending` and `decision_id` here, so this is
+    /// what the decision buttons must read (DEC-PROGRAMME-18/19).
+    public let scheduled: ProgrammeHeaderScheduledDeload?
+
+    /// Whether the open event still needs a decision. The flat copy is a fallback for payloads
+    /// written before the server nested the block.
+    public var isPendingDecision: Bool { (scheduled?.pending ?? pending) == true }
+
+    /// The event id a decision or postponement addresses.
+    public var scheduledEventId: String? { scheduled?.eventId ?? eventId }
+
+    /// The decision id the server expects for optimistic concurrency.
+    public var expectedDecisionId: Int? { scheduled?.decisionId ?? decisionId }
+}
+
+/// The scheduled deload event behind `ProgrammeHeaderDeload.scheduled`.
+public struct ProgrammeHeaderScheduledDeload: Decodable, Equatable, Sendable {
+    public let eventId: String?
+    public let windowStartsOn: String?
+    public let windowEndsOn: String?
+    public let decision: String?
+    public let decisionId: Int?
+    /// True while the event is open and no decision exists.
     public let pending: Bool?
 }
 

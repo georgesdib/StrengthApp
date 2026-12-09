@@ -1143,7 +1143,7 @@ private struct ProgrammeHeaderSection: View {
                         value: scheduledDecisionLabel(decision)
                     )
                 }
-                if let deload = header.deload, deload.pending {
+                if let deload = header.deload, deload.pending == true {
                     HStack {
                         Button("Accept deload") { onDecide("accept") }
                         Button("Defer one prescription") { onDecide("defer") }

@@ -2433,6 +2433,28 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Move the scheduled deload week from Today, re-anchoring the cycle (DEC-PROGRAMME-19).
+    func postponeScheduledDeload(_ until: String, idempotencyKey: String) async {
+        guard !isSaving, let session else { return }
+        guard let eventId = today?.programmeHeader?.deload?.eventId else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            _ = try await client.postponeScheduledDeload(
+                ScheduledDeloadPostponeRequest(
+                    eventId: eventId,
+                    postponedUntil: until
+                ),
+                session: session,
+                idempotencyKey: idempotencyKey
+            )
+            mutationError = nil
+            await refresh()
+        } catch {
+            handleMutation(error)
+        }
+    }
+
     // MARK: HealthKit bodyweight (Phase 3A)
 
     func setHealthKitEnabled(_ enabled: Bool) async {

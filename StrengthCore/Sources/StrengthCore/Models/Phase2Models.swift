@@ -1009,6 +1009,34 @@ public struct ScheduledDeloadDecisionAck: Decodable, Equatable, Sendable {
     }
 }
 
+/// Move the scheduled deload week to a chosen date (re-anchors the cycle).
+public struct ScheduledDeloadPostponeRequest: Encodable, Equatable, Sendable {
+    public let eventId: String
+    public let postponedUntil: String
+
+    public init(eventId: String, postponedUntil: String) {
+        self.eventId = eventId
+        self.postponedUntil = postponedUntil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case eventId = "event_id"
+        case postponedUntil = "postponed_until"
+    }
+}
+
+public struct ScheduledDeloadPostponeAck: Decodable, Equatable, Sendable {
+    public let ok: Bool?
+    public let eventId: String?
+    public let postponedUntil: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case ok
+        case eventId = "event_id"
+        case postponedUntil = "postponed_until"
+    }
+}
+
 public struct ScheduledDeloadDecisionRequest: Encodable, Equatable, Sendable {
     public let eventId: String
     public let decision: String

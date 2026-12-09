@@ -33,14 +33,25 @@ struct TodayView: View {
                         .id(model.chatModelChoice)
                 }
                 if let header = model.today?.programmeHeader {
-                    ProgrammeHeaderSection(header: header) { decision in
-                        Task {
-                            await model.decideScheduledDeload(
-                                decision,
-                                idempotencyKey: UUID().uuidString.lowercased()
-                            )
+                    ProgrammeHeaderSection(
+                        header: header,
+                        onDecide: { decision in
+                            Task {
+                                await model.decideScheduledDeload(
+                                    decision,
+                                    idempotencyKey: UUID().uuidString.lowercased()
+                                )
+                            }
+                        },
+                        onPostpone: { until in
+                            Task {
+                                await model.postponeScheduledDeload(
+                                    until,
+                                    idempotencyKey: UUID().uuidString.lowercased()
+                                )
+                            }
                         }
-                    }
+                    )
                 }
                 if !model.reviewNudges.isEmpty {
                     Section {
@@ -1081,6 +1092,19 @@ struct PlanSettingsView: View {
 private struct ProgrammeHeaderSection: View {
     let header: ProgrammeHeader
     var onDecide: (String) -> Void = { _ in }
+    var onPostpone: (String) -> Void = { _ in }
+    @State private var postponeDate = Calendar.current.date(
+        byAdding: .day, value: 7, to: Date()
+    ) ?? Date()
+
+    private static let isoDay: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
 
     private var hasContent: Bool {
         header.trainedWeek != nil
@@ -1124,6 +1148,14 @@ private struct ProgrammeHeaderSection: View {
                         Button("Dismiss for this block") { onDecide("dismiss") }
                     }
                     .buttonStyle(.borderless)
+                    DatePicker(
+                        "Postpone to",
+                        selection: $postponeDate,
+                        displayedComponents: .date
+                    )
+                    Button("Postpone to this date") {
+                        onPostpone(Self.isoDay.string(from: postponeDate))
+                    }
                 }
                 if let competition = header.competition {
                     LabeledContent("Competition", value: competitionLabel(competition))

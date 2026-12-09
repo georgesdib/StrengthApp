@@ -705,6 +705,23 @@ public final class IOSAPIClient {
         )
     }
 
+    /// Move the scheduled deload week from Today; the cycle re-anchors to the chosen date.
+    public func postponeScheduledDeload(
+        _ body: ScheduledDeloadPostponeRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> ScheduledDeloadPostponeAck {
+        try await post(
+            path: "api/ios/v1/deload/postpone",
+            body: body,
+            kind: .prescription,
+            targetId: nil,
+            session: session,
+            idempotencyKey: idempotencyKey,
+            journaling: false
+        )
+    }
+
     /// The authoritative plan-request state. Read-only: no idempotency key, no retries beyond
     /// the bounded GET policy.
     public func planState(session: IOSSession) async throws -> PlansStateResponse {

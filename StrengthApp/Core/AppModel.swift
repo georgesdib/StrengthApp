@@ -2407,6 +2407,32 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Record a scheduled-deload decision from Today, without requesting a plan
+    /// (DEC-PROGRAMME-19). The server stores it as "unissued"; the next prescription spends a
+    /// deferral, and an acceptance applies to it.
+    func decideScheduledDeload(_ decision: String, idempotencyKey: String) async {
+        guard !isSaving, let session else { return }
+        guard let deload = today?.programmeHeader?.deload,
+              let eventId = deload.eventId else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            _ = try await client.decideScheduledDeload(
+                ScheduledDeloadDecisionRequest(
+                    eventId: eventId,
+                    decision: decision,
+                    expectedDecisionId: deload.decisionId
+                ),
+                session: session,
+                idempotencyKey: idempotencyKey
+            )
+            mutationError = nil
+            await refresh()
+        } catch {
+            handleMutation(error)
+        }
+    }
+
     // MARK: HealthKit bodyweight (Phase 3A)
 
     func setHealthKitEnabled(_ enabled: Bool) async {

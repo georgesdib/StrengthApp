@@ -994,6 +994,21 @@ public struct IllnessResponse: Decodable {
     public let illness: IllnessState
 }
 
+/// Acknowledgement for a decision recorded from Today, outside a plan request.
+public struct ScheduledDeloadDecisionAck: Decodable, Equatable, Sendable {
+    public let ok: Bool?
+    public let decisionId: Int?
+    public let eventId: String?
+    public let decision: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case ok
+        case decisionId = "decision_id"
+        case eventId = "event_id"
+        case decision
+    }
+}
+
 public struct ScheduledDeloadDecisionRequest: Encodable, Equatable, Sendable {
     public let eventId: String
     public let decision: String

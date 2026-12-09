@@ -687,6 +687,24 @@ public final class IOSAPIClient {
         )
     }
 
+    /// Decide a scheduled deload from Today, before any preset request exists. The server
+    /// records it as "unissued"; the next prescription spends a deferral (DEC-PROGRAMME-19).
+    public func decideScheduledDeload(
+        _ body: ScheduledDeloadDecisionRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> ScheduledDeloadDecisionAck {
+        try await post(
+            path: "api/ios/v1/deload/decision",
+            body: body,
+            kind: .prescription,
+            targetId: nil,
+            session: session,
+            idempotencyKey: idempotencyKey,
+            journaling: false
+        )
+    }
+
     /// The authoritative plan-request state. Read-only: no idempotency key, no retries beyond
     /// the bounded GET policy.
     public func planState(session: IOSSession) async throws -> PlansStateResponse {

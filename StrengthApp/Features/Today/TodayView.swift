@@ -33,7 +33,14 @@ struct TodayView: View {
                         .id(model.chatModelChoice)
                 }
                 if let header = model.today?.programmeHeader {
-                    ProgrammeHeaderSection(header: header)
+                    ProgrammeHeaderSection(header: header) { decision in
+                        Task {
+                            await model.decideScheduledDeload(
+                                decision,
+                                idempotencyKey: UUID().uuidString.lowercased()
+                            )
+                        }
+                    }
                 }
                 if !model.reviewNudges.isEmpty {
                     Section {
@@ -1073,6 +1080,7 @@ struct PlanSettingsView: View {
 
 private struct ProgrammeHeaderSection: View {
     let header: ProgrammeHeader
+    var onDecide: (String) -> Void = { _ in }
 
     private var hasContent: Bool {
         header.trainedWeek != nil
@@ -1108,6 +1116,14 @@ private struct ProgrammeHeaderSection: View {
                         "Scheduled deload decision",
                         value: scheduledDecisionLabel(decision)
                     )
+                }
+                if let deload = header.deload, deload.pending {
+                    HStack {
+                        Button("Accept deload") { onDecide("accept") }
+                        Button("Defer one prescription") { onDecide("defer") }
+                        Button("Dismiss for this block") { onDecide("dismiss") }
+                    }
+                    .buttonStyle(.borderless)
                 }
                 if let competition = header.competition {
                     LabeledContent("Competition", value: competitionLabel(competition))

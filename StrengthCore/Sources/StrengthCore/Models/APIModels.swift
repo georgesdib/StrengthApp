@@ -101,6 +101,10 @@ public struct ProgrammeHeaderDeload: Decodable, Equatable, Sendable {
     public let reason: String?
     public let eventId: String?
     public let decision: String?
+    /// Latest persisted decision id, needed to decide an event that is still open.
+    public let decisionId: Int?
+    /// True while no decision exists and the event is still open.
+    public let pending: Bool?
 }
 
 public struct ProgrammeHeaderCompetition: Decodable, Equatable, Sendable {

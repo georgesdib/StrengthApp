@@ -25,6 +25,9 @@ public struct RemoteExecutionPayload: Codable, Sendable {
     /// The shared exercise-visit ledger. The watch uses it to suppress a start or end the phone
     /// already recorded for the same visit. Missing on older payloads.
     public let visits: [ExerciseVisit]?
+    /// The shared form ratings. The watch uses them to suppress a second rating for the same
+    /// exercise and to name the value recorded on the phone. Missing on older payloads.
+    public let ratings: [ExerciseFormRating]?
 
     public init(
         workoutId: String,
@@ -35,7 +38,8 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         startedAt: String? = nil,
         execution: ExecutionView? = nil,
         sets: [WorkoutSet]? = nil,
-        visits: [ExerciseVisit]? = nil
+        visits: [ExerciseVisit]? = nil,
+        ratings: [ExerciseFormRating]? = nil
     ) {
         self.schema = Self.schemaVersion
         self.workoutId = workoutId
@@ -47,13 +51,15 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         self.execution = execution
         self.sets = sets
         self.visits = visits
+        self.ratings = ratings
     }
 
     public init?(
         workout: WorkoutDetail,
         revision: Int,
         execution: ExecutionView? = nil,
-        visits: [ExerciseVisit]? = nil
+        visits: [ExerciseVisit]? = nil,
+        ratings: [ExerciseFormRating]? = nil
     ) {
         guard let plan = workout.plan else { return nil }
         self.init(
@@ -67,7 +73,8 @@ public struct RemoteExecutionPayload: Codable, Sendable {
             // Local-only rows have no server identity yet; the watch must never treat one as
             // recorded work.
             sets: workout.sets?.filter { !$0.isPendingLocal },
-            visits: visits
+            visits: visits,
+            ratings: ratings
         )
     }
 

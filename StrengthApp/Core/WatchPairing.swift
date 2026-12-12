@@ -193,6 +193,8 @@ final class WatchPairingCoordinator: ObservableObject {
     /// A watch-owned Health save that became terminal. The phone writes a minimal fallback so
     /// the session is still recorded in Health.
     var onHealthUnsaved: ((WatchHealthUnsaved) -> Void)?
+    /// A form rating the watch relayed, so the phone keeps it as the exercise's one value.
+    var onRelayedFormRating: ((String, Int) -> Void)?
     @Published private(set) var isMinting = false
     @Published private(set) var isRevoking = false
     @Published private(set) var errorMessage: String?
@@ -445,7 +447,8 @@ final class WatchPairingCoordinator: ObservableObject {
     func pushExecution(
         _ workout: WorkoutDetail,
         execution: ExecutionView? = nil,
-        visits: [ExerciseVisit]? = nil
+        visits: [ExerciseVisit]? = nil,
+        ratings: [ExerciseFormRating]? = nil
     ) -> Bool {
         // A mutation response may omit the plan revision. The recorded sets must still reach the
         // watch, and a zero revision can never move its plan backwards because only a newer
@@ -460,7 +463,8 @@ final class WatchPairingCoordinator: ObservableObject {
                 workout: workout,
                 revision: revision,
                 execution: execution,
-                visits: visits
+                visits: visits,
+                ratings: ratings
               ),
               let json = payload.encodedString() else {
             return false
@@ -1234,13 +1238,15 @@ final class WatchPairingCoordinator: ObservableObject {
                 guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
                     throw APIError.http(status: 400, message: "form relay is incomplete", fields: [:])
                 }
+                let body = try payload(FormRatingRequest.self)
                 let value = try await client.rateForm(
                     workoutId: workoutId,
-                    body: try payload(FormRatingRequest.self),
+                    body: body,
                     session: commitSession,
                     idempotencyKey: key,
                     journaling: false
                 )
+                onRelayedFormRating?(body.exerciseId, body.rating)
                 return WatchRelayResponse(
                     requestId: request.requestId, ok: true, payload: encode(value)
                 )

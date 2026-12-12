@@ -109,3 +109,10 @@ Physical device — not run:
 
 - [ ] Open and end the same exercise on both devices: the report shows one exercise window.
 - [ ] End on the phone, then log a set on the watch: the report shows a second, later window.
+Form ratings implemented the same day: the first rating of an exercise wins, the other device shows
+the value instead of asking again, and only the recorder can revise it. One device's rating means
+one row; a deliberate same-device revision still appends.
+
+- [x] `ExerciseFormRatingTests` (5 cases), engine suppression and phone suppression/send tests.
+- [ ] Physical: rate 5 on the watch at **End exercise**, then end on the phone — the phone shows
+      "Rated 5 / 5 on Apple Watch" and the server gains one `workout_form_rating` row.

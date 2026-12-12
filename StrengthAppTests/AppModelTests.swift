@@ -702,6 +702,87 @@ final class AppModelTests: XCTestCase {
         }
     }
 
+
+    func testAWatchRatingSuppressesThePhonesOwnRating() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        var rateFormPosts = 0
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            default:
+                if request.url?.path.contains("form") == true { rateFormPosts += 1 }
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        let status = WatchWorkoutStatus(
+            workoutId: "workout-1",
+            sessionId: "session-1",
+            pendingCount: 0,
+            phase: "active",
+            finishAcknowledged: false,
+            ratings: [ExerciseFormRating(
+                exerciseId: "competition_squat", rating: 4, source: .watch
+            )]
+        )
+        connectivity.delegate?.watchConnectivityDidReceiveUserInfo(
+            try XCTUnwrap(status.message)
+        )
+        for _ in 0..<10 { await Task.yield() }
+
+        let saved = await model.rateForm(
+            FormRatingRequest(exerciseId: "competition_squat", rating: 2, note: nil),
+            idempotencyKey: "rating-1"
+        )
+
+        XCTAssertTrue(saved, "a rating already recorded elsewhere is accepted as done")
+        XCTAssertEqual(rateFormPosts, 0, "the phone must not append a competing rating")
+        XCTAssertEqual(model.formRating(forExerciseId: "competition_squat")?.rating, 4)
+        XCTAssertEqual(model.formRating(forExerciseId: "competition_squat")?.source, .watch)
+    }
+
+    func testThePhoneRatingIsSentWhenNothingWasRated() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        var rateFormPosts = 0
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            default:
+                if request.url?.path.contains("form") == true {
+                    rateFormPosts += 1
+                    return (200, Data(Fixtures.watchOwnedWorkout.utf8))
+                }
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        let saved = await model.rateForm(
+            FormRatingRequest(exerciseId: "competition_squat", rating: 3, note: nil),
+            idempotencyKey: "rating-2"
+        )
+
+        XCTAssertTrue(saved)
+        XCTAssertEqual(rateFormPosts, 1)
+        XCTAssertEqual(model.formRating(forExerciseId: "competition_squat")?.rating, 3)
+        XCTAssertEqual(model.formRating(forExerciseId: "competition_squat")?.source, .phone)
+    }
+
     func testRejectedExecutionChangeIsKeptForTheWorkoutScreen() async throws {
         let journal = MutationJournal(fileURL: FileManager.default.temporaryDirectory
             .appendingPathComponent("execution-change-\(UUID().uuidString).json"))

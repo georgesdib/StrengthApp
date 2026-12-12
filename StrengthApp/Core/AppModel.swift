@@ -124,6 +124,7 @@ final class AppModel: ObservableObject {
             guard activeWorkout?.workoutId != oldValue?.workoutId else { return }
             activeExercises = []
             exerciseVisits.clear()
+            formRatings.clear()
             persistActiveExercises()
         }
     }
@@ -133,6 +134,13 @@ final class AppModel: ObservableObject {
     /// The shared exercise-visit ledger. It gates this device's start/end telemetry, so an
     /// exercise opened on one device and closed on the other is recorded once.
     private var exerciseVisits = ExerciseVisitLedger()
+    /// The shared form ratings: one value per exercise, whichever device rated it first.
+    private var formRatings = ExerciseFormRatingLedger()
+
+    /// The rating either device recorded for an exercise, for the end-exercise sheet.
+    func formRating(forExerciseId exerciseId: String) -> ExerciseFormRating? {
+        formRatings.rating(exerciseId: exerciseId)
+    }
 
     /// The current execution substitutions and additions for the active workout. The plan is
     /// frozen at start, so this is the only mid-session change (DEC-RESOLVER-23).
@@ -1049,6 +1057,9 @@ final class AppModel: ObservableObject {
                     await self?.saveWatchHealthFallback(report)
                 }
             }
+            watchPairing.onRelayedFormRating = { [weak self] exerciseId, rating in
+                self?.adoptRelayedFormRating(exerciseId: exerciseId, rating: rating)
+            }
             watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
         }
         // A workout already running when the app opens gets its card back, even when the
@@ -1367,6 +1378,9 @@ final class AppModel: ObservableObject {
                 Task { @MainActor in
                     await self?.saveWatchHealthFallback(report)
                 }
+            }
+            watchPairing.onRelayedFormRating = { [weak self] exerciseId, rating in
+                self?.adoptRelayedFormRating(exerciseId: exerciseId, rating: rating)
             }
             watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
         }
@@ -2333,14 +2347,15 @@ final class AppModel: ObservableObject {
     private func persistActiveExercises() {
         let visits = exerciseVisits.all
         guard let workoutId = activeWorkout?.workoutId,
-              !activeExercises.isEmpty || !visits.isEmpty else {
+              !activeExercises.isEmpty || !visits.isEmpty || !formRatings.all.isEmpty else {
             UserDefaults.standard.removeObject(forKey: Self.activeExerciseKey)
             return
         }
         let session = ActiveExerciseSession(
             workoutId: workoutId,
             exercises: activeExercises,
-            visits: visits.isEmpty ? nil : visits
+            visits: visits.isEmpty ? nil : visits,
+            ratings: formRatings.all.isEmpty ? nil : formRatings.all
         )
         if let data = try? JSONEncoder().encode(session) {
             UserDefaults.standard.set(data, forKey: Self.activeExerciseKey)
@@ -2357,12 +2372,17 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.removeObject(forKey: Self.activeExerciseKey)
             activeExercises = []
             exerciseVisits.clear()
+            formRatings.clear()
             _ = restTimer.restore(workoutId: nil)
             return
         }
         activeExercises = saved.exercises
         exerciseVisits = ExerciseVisitLedger(visits: Dictionary(
             (saved.visits ?? []).map { ($0.key, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        ))
+        formRatings = ExerciseFormRatingLedger(ratings: Dictionary(
+            (saved.ratings ?? []).map { ($0.exerciseId, $0) },
             uniquingKeysWith: { _, latest in latest }
         ))
         if let result = restTimer.restore(workoutId: workout.workoutId) {
@@ -3210,8 +3230,16 @@ final class AppModel: ObservableObject {
 
     func rateForm(_ body: FormRatingRequest, idempotencyKey: String) async -> Bool {
         guard !isSaving, let session, let workout = activeWorkout else { return false }
+        // The first rating of an exercise wins. A rating the watch already recorded is kept and
+        // this one is not sent, so the session has one value instead of two competing rows.
+        if let existing = formRatings.rating(exerciseId: body.exerciseId),
+           existing.source != .phone {
+            return true
+        }
         if offlineCaptureActive {
-            return queueForm(body, idempotencyKey: idempotencyKey, workout: workout)
+            let queued = queueForm(body, idempotencyKey: idempotencyKey, workout: workout)
+            if queued { recordFormRating(body) }
+            return queued
         }
         guard permitsMutation(kind: .rateForm, operationId: idempotencyKey) else {
             return false
@@ -3228,11 +3256,14 @@ final class AppModel: ObservableObject {
             _ = apply(.operationSucceeded(updated))
             workoutRefreshGrace = true
             persistActiveWorkout()
+            recordFormRating(body)
             return true
         } catch {
             if shouldQueueOffline(error) {
                 client.discardPendingOperation(idempotencyKey)
-                return queueForm(body, idempotencyKey: idempotencyKey, workout: workout)
+                let queued = queueForm(body, idempotencyKey: idempotencyKey, workout: workout)
+                if queued { recordFormRating(body) }
+                return queued
             }
             if let api = error as? APIError,
                ["workout_not_active", "plan_consumed"].contains(api.code ?? "") {
@@ -3241,6 +3272,26 @@ final class AppModel: ObservableObject {
             handleMutation(error)
             return false
         }
+    }
+
+    /// Remembers a rating this phone actually stored, and sends it to the watch so the wrist
+    /// shows the value instead of asking for a second one.
+    private func recordFormRating(_ body: FormRatingRequest) {
+        guard formRatings.record(
+            exerciseId: body.exerciseId,
+            rating: body.rating,
+            source: .phone
+        ) else { return }
+        persistActiveExercises()
+        pushExecutionToWatch()
+    }
+
+    /// A rating the watch relayed: the phone committed it, so it is the visit's one value.
+    private func adoptRelayedFormRating(exerciseId: String, rating: Int) {
+        guard formRatings.record(
+            exerciseId: exerciseId, rating: rating, source: .watch
+        ) else { return }
+        persistActiveExercises()
     }
 
     func loadExerciseCatalogue(force: Bool = false) async {
@@ -4857,6 +4908,14 @@ final class AppModel: ObservableObject {
                 persistActiveExercises()
             }
         }
+        // The wrist's rating is the one value for that exercise; this phone will not send another.
+        if let ratings = status.ratings, !ratings.isEmpty {
+            let before = formRatings
+            formRatings.observe(ratings)
+            if formRatings != before {
+                persistActiveExercises()
+            }
+        }
         guard let session,
               let workout = activeWorkout,
               workout.status == "completed",
@@ -4897,7 +4956,8 @@ final class AppModel: ObservableObject {
         return watchPairing.pushExecution(
             workout,
             execution: effectiveExecutionView,
-            visits: exerciseVisits.all
+            visits: exerciseVisits.all,
+            ratings: formRatings.all
         )
     }
 

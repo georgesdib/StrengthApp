@@ -139,7 +139,8 @@ the public Internet.
    plan has been downloaded, **Start workout** still starts it: the plan's execution id and your
    start time are kept locally and bound on the next sync. When an exercise is done, tap **End exercise**:
    it closes any running rest, records the exercise's completion and offers the optional 1–5 form
-   rating. Leaving the screen does not end the exercise.
+   rating. A form rating is recorded once per exercise: if the other device already rated it, this
+   one shows the value instead of asking again, and only the device that rated it can revise it. Leaving the screen does not end the exercise.
 9. Tap **Finish workout**: a **Finish session** sheet asks session RPE (default 7, or **Not
    recorded**), productivity (**Not recorded** by default), optional duration and notes, and confirms
    before anything is sent. The session report opens after the sheet closes.

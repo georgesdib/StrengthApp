@@ -1043,6 +1043,11 @@ final class WatchExecutionController: ObservableObject {
         sync()
     }
 
+    /// The shared rating for this exercise, if either device recorded one.
+    func formRating(exerciseId: String) -> ExerciseFormRating? {
+        engine.formRating(exerciseId: exerciseId)
+    }
+
     /// Optional form rating for the exercise just finished, queued and replayed like a set.
     func rateForm(exerciseId: String, rating: Int) async {
         guard let session = currentSession() else { return }
@@ -1240,7 +1245,8 @@ final class WatchExecutionController: ObservableObject {
             // Read from this bundle: on the watch, BuildStamp describes the watch app, so the
             // phone can tell whether an install actually reached the wrist.
             build: BuildStamp.current,
-            visits: engine.sessionRecord?.exerciseVisits
+            visits: engine.sessionRecord?.exerciseVisits,
+            ratings: engine.sessionRecord?.formRatings
         )
         onStatusChanged?(status)
     }

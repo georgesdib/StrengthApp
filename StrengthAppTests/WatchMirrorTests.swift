@@ -206,11 +206,16 @@ final class WatchMirrorTests: XCTestCase {
             planRevision: 1,
             ownerDeviceId: "watch-1",
             plan: try plan(loadKg: 140),
-            visits: [visit]
+            visits: [visit],
+            ratings: [ExerciseFormRating(
+                exerciseId: "competition_squat", rating: 4, source: .phone
+            )]
         )
         let json = try XCTUnwrap(payload.encodedString())
         let decoded = try XCTUnwrap(RemoteExecutionPayload.decode(json))
         XCTAssertEqual(decoded.visits, [visit])
+        XCTAssertEqual(decoded.ratings?.first?.rating, 4)
+        XCTAssertEqual(decoded.ratings?.first?.source, .phone)
     }
 
     func testTheExecutionPayloadRoundTripsRecordedSets() throws {
@@ -600,6 +605,42 @@ final class WatchMirrorTests: XCTestCase {
         XCTAssertEqual(body.velocityMps, 0.62)
     }
 
+    func testAPhoneRatingSuppressesTheWatchesOwnRating() async throws {
+        let json = workoutJSON(owner: "watch-1")
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(json.utf8))
+            }
+            throw APIError.transport("offline")
+        }
+        let engine = WatchExecutionEngine(
+            client: IOSAPIClient(transport: transport),
+            store: store,
+            now: { [unowned self] in self.clock }
+        )
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        let phoneRating = ExerciseFormRating(
+            exerciseId: "competition_squat", rating: 4, source: .phone
+        )
+        XCTAssertTrue(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, ratings: [phoneRating]),
+            deviceID: "watch-1"
+        ))
+
+        _ = await engine.rateForm(
+            exerciseId: "competition_squat",
+            rating: 2,
+            session: session()
+        )
+
+        XCTAssertNil(
+            try store.load().operations.first { $0.kind == .rateForm },
+            "the wrist must not append a competing rating"
+        )
+        XCTAssertEqual(engine.formRating(exerciseId: "competition_squat")?.rating, 4)
+        XCTAssertEqual(engine.formRating(exerciseId: "competition_squat")?.source, .phone)
+    }
+
     func testWatchFormRatingIsQueuedAndReplayedLikeASet() async throws {
         let json = workoutJSON(owner: "watch-1")
         let transport = AsyncStubTransport { request in
@@ -629,6 +670,7 @@ final class WatchMirrorTests: XCTestCase {
         }
         XCTAssertEqual(body.rating, 4)
         XCTAssertEqual(body.exerciseId, "competition_squat")
+        XCTAssertEqual(engine.formRating(exerciseId: "competition_squat")?.source, .watch)
     }
 
     // MARK: - Helpers
@@ -657,7 +699,8 @@ final class WatchMirrorTests: XCTestCase {
         owner: String = "watch-1",
         workoutId: String = "workout-1",
         sets: [WorkoutSet]? = nil,
-        visits: [ExerciseVisit]? = nil
+        visits: [ExerciseVisit]? = nil,
+        ratings: [ExerciseFormRating]? = nil
     ) throws -> RemoteExecutionPayload {
         RemoteExecutionPayload(
             workoutId: workoutId,
@@ -666,7 +709,8 @@ final class WatchMirrorTests: XCTestCase {
             ownerDeviceId: owner,
             plan: try plan(loadKg: loadKg),
             sets: sets,
-            visits: visits
+            visits: visits,
+            ratings: ratings
         )
     }
 

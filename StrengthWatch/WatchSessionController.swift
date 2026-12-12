@@ -110,6 +110,7 @@ final class WatchSessionController: NSObject, ObservableObject {
         let finishAcknowledged: Bool
         let healthKitActive: Bool
         let visits: String
+        let ratings: String
     }
 
     private var lastSentStatus: StatusKey?
@@ -122,7 +123,8 @@ final class WatchSessionController: NSObject, ObservableObject {
             phase: status.phase,
             finishAcknowledged: status.finishAcknowledged,
             healthKitActive: status.healthKitActive ?? false,
-            visits: Self.visitSignature(status.visits)
+            visits: Self.visitSignature(status.visits),
+            ratings: Self.ratingSignature(status.ratings)
         )
         guard lastSentStatus == nil
                 || lastSentStatus! != key else {
@@ -147,6 +149,15 @@ final class WatchSessionController: NSObject, ObservableObject {
             return visit.key + "@" + String(format: "%.3f", start)
                 + (end.map { ">".appending(String(format: "%.3f", $0)) } ?? "")
         }.joined(separator: "|")
+    }
+
+    /// A compact signature for the form ratings, so a rating resends the status.
+    private static func ratingSignature(_ ratings: [ExerciseFormRating]?) -> String {
+        guard let ratings, !ratings.isEmpty else { return "" }
+        return ratings
+            .sorted { $0.exerciseId < $1.exerciseId }
+            .map { $0.exerciseId + "=" + String($0.rating) + "/" + $0.source.rawValue }
+            .joined(separator: "|")
     }
 
     /// Sends the status held while the session was still activating.

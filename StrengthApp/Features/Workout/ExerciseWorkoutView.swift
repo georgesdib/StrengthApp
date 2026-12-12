@@ -355,6 +355,7 @@ struct ExerciseWorkoutView: View {
             EndExerciseSheet(
                 exerciseLabel: Self.label(exerciseId),
                 canRateForm: planIdentity != nil,
+                existingRating: model.formRating(forExerciseId: exerciseId),
                 isSaving: model.isSaving
             ) { rating in
                 Task { await endExercise(rating: rating) }
@@ -955,6 +956,9 @@ private struct LogSetSheet: View {
 private struct EndExerciseSheet: View {
     let exerciseLabel: String
     let canRateForm: Bool
+    /// A rating either device already recorded. It is shown, not asked for again, so the session
+    /// keeps one value for the exercise.
+    let existingRating: ExerciseFormRating?
     let isSaving: Bool
     let onFinish: (Int?) -> Void
 
@@ -968,11 +972,22 @@ private struct EndExerciseSheet: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                if canRateForm {
+                if let existingRating, existingRating.source != .phone {
+                    // The wrist recorded the one value for this exercise; a second one would
+                    // append a competing row the report would have to choose from.
                     Section("Form rating") {
-                        Text("Optional. How well did this exercise move?")
-                            .font(.footnote)
+                        Text("Rated \(existingRating.rating) / 5 on Apple Watch")
                             .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("end-exercise-form-recorded")
+                    }
+                } else if canRateForm {
+                    Section("Form rating") {
+                        Text(
+                            existingRating.map { "Rated \($0.rating) / 5 on this iPhone — tap to change." }
+                                ?? "Optional. How well did this exercise move?"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                         ForEach(1...5, id: \.self) { value in
                             Button("\(value) / 5") {
                                 dismiss()
@@ -983,7 +998,7 @@ private struct EndExerciseSheet: View {
                     }
                 }
                 Section {
-                    Button(canRateForm ? "Skip rating and end" : "End exercise") {
+                    Button(canRateForm && existingRating == nil ? "Skip rating and end" : "End exercise") {
                         dismiss()
                         onFinish(nil)
                     }

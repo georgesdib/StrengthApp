@@ -24,4 +24,6 @@ struct ActiveExerciseSession: Codable, Equatable {
     var exercises: [ActiveExercise]
     /// The shared exercise visits. Optional so a session written before the ledger still decodes.
     var visits: [ExerciseVisit]?
+    /// The shared form ratings, one value per exercise. Optional for the same reason.
+    var ratings: [ExerciseFormRating]?
 }

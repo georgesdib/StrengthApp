@@ -323,25 +323,42 @@ struct WatchExerciseView: View {
         }
     }
 
+    private var formExerciseId: String {
+        execution.selectedRow?.exerciseId ?? ""
+    }
+
+    /// A rating already recorded is shown, not asked for again: the phone's value wins, and a
+    /// second appends a competing row the report would have to choose from.
     private var formSheet: some View {
         ScrollView {
             VStack(spacing: 4) {
                 Text("Form rating").font(.headline)
-                Text("How well did this exercise move?").font(.caption2)
+                if let existing = execution.formRating(exerciseId: formExerciseId) {
+                    Text(
+                        "Rated \(existing.rating) on "
+                            + (existing.source == .phone ? "iPhone" : "Apple Watch")
+                    )
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                ForEach(1...5, id: \.self) { value in
-                    Button("\(value)") { saveForm(rating: value) }
+                    Button("Done") { endExercise() }
+                        .font(.caption2)
+                } else {
+                    Text("How well did this exercise move?").font(.caption2)
+                        .foregroundStyle(.secondary)
+                    ForEach(1...5, id: \.self) { value in
+                        Button("\(value)") { saveForm(rating: value) }
+                    }
+                    Button("Skip") { endExercise() }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
-                Button("Skip") { endExercise() }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             }
         }
     }
 
     private func saveForm(rating: Int) {
         showingForm = false
-        let exerciseId = execution.selectedRow?.exerciseId ?? ""
+        let exerciseId = formExerciseId
         Task {
             await execution.rateForm(exerciseId: exerciseId, rating: rating)
             endExercise()

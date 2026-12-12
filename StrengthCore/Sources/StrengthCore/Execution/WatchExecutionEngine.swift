@@ -633,9 +633,10 @@ public final class WatchExecutionEngine {
         // show the recorded work and the visits the phone already closed.
         let setsApplied = mergeRemoteSets(payload.sets)
         let visitsApplied = mergeRemoteVisits(payload.visits)
+        let ratingsApplied = mergeRemoteRatings(payload.ratings)
         let executionApplied = applyExecutionIfNeeded(payload.execution)
         guard payload.planRevision > (sessionRecord?.planRevision ?? 0) else {
-            return setsApplied || visitsApplied || executionApplied
+            return setsApplied || visitsApplied || ratingsApplied || executionApplied
         }
         guard activeSet == nil else {
             deferredPlan = (payload.planRevision, payload.plan)
@@ -664,14 +665,38 @@ public final class WatchExecutionEngine {
             )),
             createdAt: now()
         )
+        var queued = false
         do {
             try mutate { capture in
+                guard var record = capture.session else { return }
+                var ledger = self.ratingLedger(record)
+                // The first rating wins: the phone may already have rated this exercise, and a
+                // second value would append a competing row the report would have to choose from.
+                guard ledger.record(
+                    exerciseId: exerciseId, rating: rating, source: .watch
+                ) else { return }
+                record.formRatings = ledger.all
+                capture.session = record
                 try self.appendOperation(operation, to: &capture)
+                queued = true
             }
         } catch {
             return .storage(message(for: error))
         }
+        guard queued else { return .nothingToSend }
         return await flush(session: session)
+    }
+
+    /// The shared form ratings: one value per exercise, whichever device rated it first.
+    public func formRating(exerciseId: String) -> ExerciseFormRating? {
+        sessionRecord?.formRatings?.first { $0.exerciseId == exerciseId }
+    }
+
+    private func ratingLedger(_ record: WatchSessionRecord) -> ExerciseFormRatingLedger {
+        ExerciseFormRatingLedger(ratings: Dictionary(
+            (record.formRatings ?? []).map { ($0.exerciseId, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        ))
     }
 
     /// Drops the local record without touching the server. Used when the session belongs to the
@@ -720,7 +745,8 @@ public final class WatchExecutionEngine {
             planRevision: payload.planRevision,
             clockOffsetSeconds: clock?.offset,
             execution: payload.execution,
-            exerciseVisits: payload.visits
+            exerciseVisits: payload.visits,
+            formRatings: payload.ratings
         )
         let detail = WorkoutDetail(
             workoutId: payload.workoutId,
@@ -825,6 +851,28 @@ public final class WatchExecutionEngine {
             try mutate { capture in
                 guard var current = capture.session else { return }
                 current.exerciseVisits = ledger.all
+                capture.session = current
+            }
+            return true
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+    }
+
+    /// Adopts the phone's form ratings: the first rating per exercise wins, so a late arrival
+    /// never overwrites the value this watch recorded.
+    @discardableResult
+    private func mergeRemoteRatings(_ remote: [ExerciseFormRating]?) -> Bool {
+        guard let remote, !remote.isEmpty, let record = sessionRecord else { return false }
+        var ledger = ratingLedger(record)
+        let before = ledger
+        ledger.observe(remote)
+        guard ledger != before else { return false }
+        do {
+            try mutate { capture in
+                guard var current = capture.session else { return }
+                current.formRatings = ledger.all
                 capture.session = current
             }
             return true

@@ -178,6 +178,11 @@ per exercise key (plan slot, or the exercise when there is no slot):
 - Two devices that both end a visit while disconnected can still upload two completions. That
   needs no connection between them and is accepted; a connected pair records one.
 
+Form ratings follow the same rule. The first rating of an exercise wins; the other device shows the
+value ("Rated 5 on Apple Watch") instead of offering a second one, and only the device that rated
+it can revise it. The server keeps its append-only history, so a deliberate revision still appends
+and the report shows the newest value; a second *device* no longer appends.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23.** Physical-device user testing was done and owner-confirmed 2026-11-25

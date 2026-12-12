@@ -1,6 +1,8 @@
 import XCTest
+import StrengthIntelligence
 @testable import StrengthApp
 import StrengthCore
+import os
 
 private struct FakeDeepSeek: DeepSeekCompleting {
     var content: String?
@@ -15,8 +17,9 @@ private struct FakeDeepSeek: DeepSeekCompleting {
 private final class CountingGenerator: TodaySummaryGenerating, @unchecked Sendable {
     private let availabilityValue: NarrativeAvailability
     private let summary: TodaySummary?
-    private let lock = NSLock()
-    private var count = 0
+    // Scoped async-safe locking: NSLock's lock()/unlock() are unavailable from an async context
+    // and are an error in the Swift 6 language mode.
+    private let count = OSAllocatedUnfairLock(initialState: 0)
 
     init(availability: NarrativeAvailability = .available, summary: TodaySummary? = nil) {
         self.availabilityValue = availability
@@ -24,14 +27,13 @@ private final class CountingGenerator: TodaySummaryGenerating, @unchecked Sendab
     }
 
     var calls: Int {
-        lock.lock(); defer { lock.unlock() }
-        return count
+        count.withLock { $0 }
     }
 
     func availability() -> NarrativeAvailability { availabilityValue }
 
     func generate(facts: TodaySummaryFacts) async throws -> TodaySummary {
-        lock.lock(); count += 1; lock.unlock()
+        count.withLock { $0 += 1 }
         guard let summary else { throw NarrativeError.failed("No summary.") }
         return summary
     }
@@ -41,8 +43,6 @@ private final class CountingGenerator: TodaySummaryGenerating, @unchecked Sendab
 final class TodaySummaryModelTests: XCTestCase {
     private let facts = TodaySummaryFacts(
         date: "2026-11-16",
-        readinessLogged: true,
-        readinessScore: 72,
         sessionLabel: "Lower",
         exerciseCount: 5,
         leadLift: "Back Squat",
@@ -86,9 +86,51 @@ final class TodaySummaryModelTests: XCTestCase {
         XCTAssertEqual(generator.calls, 1)
     }
 
+    func testAnOverlongSummaryIsFittedInsteadOfFailed() async {
+        let long = TodaySummary(
+            overview: String(repeating: "a ", count: TodaySummary.overviewLimit),
+            encouragement: String(repeating: "b ", count: TodaySummary.encouragementLimit),
+            model: .onDevice
+        )
+        let model = makeModel(CountingGenerator(summary: long))
+        await model.loadIfNeeded(fingerprint: "long")
+        guard case .ready(let fitted) = model.phase else {
+            return XCTFail("Expected a fitted summary, got \(model.phase)")
+        }
+        XCTAssertLessThanOrEqual(fitted.overview.count, TodaySummary.overviewLimit)
+        XCTAssertLessThanOrEqual(fitted.encouragement.count, TodaySummary.encouragementLimit)
+    }
+
+    func testAnOverlongEncouragementUsesTheServerCue() async {
+        let long = TodaySummary(
+            overview: "Where you stand.",
+            encouragement: String(repeating: "b ", count: TodaySummary.encouragementLimit),
+            model: .onDevice
+        )
+        let cue = CoachingCue(
+            reasonCode: "sleep_low",
+            title: "Sleep is the limiter",
+            body: "Sleep was 2/5. Keep the session as written and get an early night."
+        )
+        let facts = TodaySummaryFacts(
+            date: "2026-11-16", cue: cue
+        )
+        let model = TodaySummaryModel(
+            generator: CountingGenerator(summary: long),
+            modelLabel: "On this iPhone",
+            sendsFactsOffDevice: false,
+            facts: { facts }
+        )
+        await model.loadIfNeeded(fingerprint: "long-cue")
+        guard case .ready(let fitted) = model.phase else {
+            return XCTFail("Expected a fitted summary, got \(model.phase)")
+        }
+        XCTAssertEqual(fitted.encouragement, cue.body)
+    }
+
     private func summary() -> TodaySummary {
         TodaySummary(
-            overview: "Readiness 72 and a lower session is ready.",
+            overview: "A lower session is ready.",
             encouragement: "Take the first set seriously and the rest follows.",
             model: .onDevice
         )
@@ -105,11 +147,28 @@ final class TodaySummaryModelTests: XCTestCase {
     }
 }
 
+final class TodaySummaryConsentTests: XCTestCase {
+    /// The on-device model never leaves the phone, so the toggle does not apply to it.
+    func testTheOnDeviceModelNeedsNoOffDeviceConsent() {
+        let consent = AppModel.TodaySummaryConsent(modelChoice: .onDevice, planEnabled: false)
+        XCTAssertTrue(consent.includesPlanData)
+    }
+
+    /// DeepSeek with the plan toggle off must withhold the plan, the overview and the cue together.
+    func testDeepSeekWithoutPlanConsentWithholdsPlanProgrammeAndCueData() {
+        let consent = AppModel.TodaySummaryConsent(modelChoice: .deepSeek, planEnabled: false)
+        XCTAssertFalse(consent.includesPlanData)
+    }
+
+    func testDeepSeekWithPlanConsentSharesThePlanData() {
+        let consent = AppModel.TodaySummaryConsent(modelChoice: .deepSeek, planEnabled: true)
+        XCTAssertTrue(consent.includesPlanData)
+    }
+}
+
 final class TodaySummaryFactsTests: XCTestCase {
     private let facts = TodaySummaryFacts(
         date: "2026-11-16",
-        readinessLogged: true,
-        readinessScore: 72,
         sessionLabel: "Lower",
         exerciseCount: 5,
         leadLift: "Back Squat",
@@ -117,28 +176,44 @@ final class TodaySummaryFactsTests: XCTestCase {
         overviewFacts: "Volume up 6 percent."
     )
 
-    func testFactTextCarriesTheDayTheReadinessAndThePlan() {
+    func testFactTextCarriesTheDayAndThePlan() {
         let text = facts.factText
         XCTAssertTrue(text.contains("2026-11-16"))
-        XCTAssertTrue(text.contains("72"))
         XCTAssertTrue(text.contains("Lower"))
         XCTAssertTrue(text.contains("100 kg"))
         XCTAssertTrue(text.contains("Volume up 6 percent."))
     }
 
     func testAnEmptyDayStillProducesFacts() {
-        let empty = TodaySummaryFacts(date: "2026-11-16", readinessLogged: false)
-        XCTAssertTrue(empty.factText.contains("Readiness is not logged yet."))
+        let empty = TodaySummaryFacts(date: "2026-11-16")
         XCTAssertTrue(empty.factText.contains("No session has been issued yet."))
     }
 
-    func testPartialReadinessIsNotReportedAsLoggedOrMissing() {
-        let partial = TodaySummaryFacts(
-            date: "2026-11-16", readinessLogged: false, readinessPartial: true
+    func testFactTextCarriesTheWorkoutCompletedToday() {
+        let completed = TodaySummaryFacts(
+            date: "2026-11-16",
+            sessionLabel: nil,
+            completedWorkout: "Lower, 18 working sets, 5,420 kg tonnage, 52 min. "
+                + "Main lifts: Competition Squat, Bench Press."
         )
-        XCTAssertTrue(partial.factText.contains("partly logged"))
-        XCTAssertFalse(partial.factText.contains("Readiness is logged."))
-        XCTAssertFalse(partial.factText.contains("not logged yet"))
+        let text = completed.factText
+        XCTAssertTrue(text.contains("Workout completed today"))
+        XCTAssertTrue(text.contains("18 working sets"))
+        XCTAssertTrue(text.contains("5,420 kg tonnage"))
+        XCTAssertFalse(text.contains("No session has been issued yet."))
+    }
+
+    func testPromptAsksForAnalysisAndOrdinaryLiftNames() {
+        let instructions = TodaySummaryPrompt.instructions
+        XCTAssertTrue(instructions.contains("analysis"))
+        XCTAssertTrue(instructions.contains("canonical exercise id"))
+        XCTAssertTrue(instructions.contains("ordinary exercise names"))
+    }
+
+    func testPromptTurnsACompletedWorkoutIntoTheSubject() {
+        let instructions = TodaySummaryPrompt.instructions
+        XCTAssertTrue(instructions.contains("workout completed today"))
+        XCTAssertTrue(instructions.contains("what was actually trained"))
     }
 
     func testValidatorEnforcesLengthAndContent() throws {
@@ -156,6 +231,21 @@ final class TodaySummaryFactsTests: XCTestCase {
         XCTAssertThrowsError(try TodaySummaryValidator.validate(blank))
     }
 
+    func testValidatorFitsLongTextAndUsesTheCueForTheNudge() throws {
+        let cue = CoachingCue(
+            title: "Sleep is the limiter",
+            body: "Sleep was 2/5. Keep the session as written and get an early night."
+        )
+        let long = TodaySummary(
+            overview: String(repeating: "a", count: TodaySummary.overviewLimit + 20),
+            encouragement: String(repeating: "b", count: TodaySummary.encouragementLimit + 20),
+            model: .onDevice
+        )
+        let fitted = try XCTUnwrap(TodaySummaryValidator.fitting(long, cue: cue))
+        XCTAssertLessThanOrEqual(fitted.overview.count, TodaySummary.overviewLimit)
+        XCTAssertEqual(fitted.encouragement, cue.body)
+    }
+
     func testDeepSeekParsesTwoLines() async throws {
         let generator = DeepSeekTodaySummaryGenerator(
             api: FakeDeepSeek(content: "OVERVIEW: Three weeks into the block.\nENCOURAGEMENT: One session today and the week is yours."),
@@ -165,6 +255,24 @@ final class TodaySummaryFactsTests: XCTestCase {
         XCTAssertEqual(summary.model, .deepSeek)
         XCTAssertEqual(summary.overview, "Three weeks into the block.")
         XCTAssertEqual(summary.encouragement, "One session today and the week is yours.")
+        XCTAssertTrue(summary.estimates.isEmpty)
+    }
+
+    func testDeepSeekParsesTheJSONEnvelopeWithEstimates() async throws {
+        let content = """
+        {"overview":"Three weeks into the block.","encouragement":"Go again today.",
+         "estimates":[{"field":"e1rm_kg","label":"Estimated e1RM","value":142.5,
+                       "unit":"kg","basis":"Trend."}]}
+        """
+        let generator = DeepSeekTodaySummaryGenerator(
+            api: FakeDeepSeek(content: content), keyPresent: true
+        )
+        let summary = try await generator.generate(facts: facts)
+        XCTAssertEqual(summary.overview, "Three weeks into the block.")
+        XCTAssertEqual(summary.estimates.count, 1)
+        XCTAssertEqual(summary.estimates.first?.field, "e1rm_kg")
+        XCTAssertEqual(summary.estimates.first?.unit, "kg")
+        XCTAssertEqual(summary.estimates.first?.valueText, "142.5 kg")
     }
 
     func testDeepSeekWithoutAKeyIsUnavailable() {

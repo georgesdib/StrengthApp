@@ -1,4 +1,6 @@
 import Foundation
+import HealthKit
+import Security
 import XCTest
 
 @testable import StrengthApp
@@ -68,6 +70,33 @@ final class InMemoryTokenStore: TokenStoring {
     }
 }
 
+/// Mimics the Keychain before the first unlock: the token exists, but a read returns nil. This is
+/// how a background launch used to look like an unpaired device.
+final class LockableTokenStore: TokenStoring {
+    var token: String?
+    var isLocked: Bool
+
+    init(token: String? = nil, isLocked: Bool = false) {
+        self.token = token
+        self.isLocked = isLocked
+    }
+
+    func save(_ token: String) throws {
+        guard !isLocked else {
+            throw KeychainError.unexpectedStatus(errSecInteractionNotAllowed)
+        }
+        self.token = token
+    }
+
+    func load() -> String? {
+        isLocked ? nil : token
+    }
+
+    func delete() {
+        token = nil
+    }
+}
+
 
 
 actor TestGate {
@@ -107,19 +136,37 @@ final class TestCounter: @unchecked Sendable {
     }
 }
 
-final class FakeHealthKitReadinessProvider: HealthKitReadinessProviding {
+final class FakePhoneHealthKitAuthorizationCoordinator: PhoneHealthKitAuthorizationCoordinating {
+    var isAvailable = true
+    var workoutWriteStatus: HKAuthorizationStatus = .sharingAuthorized
+    var needsWorkoutWriteAuthorization = false
+    private(set) var fullRequests = 0
+    private(set) var workoutWriteRequests = 0
+
+    func requestFullAuthorization() async throws {
+        fullRequests += 1
+    }
+
+    func requestWorkoutWriteAuthorization() async throws {
+        workoutWriteRequests += 1
+    }
+}
+
+final class FakeHealthKitBodyweightProvider: HealthKitBodyweightProviding {
     var isAvailable = true
     var authorizationRequests = 0
     var selectionCalls = 0
-    var selection = HealthKitReadinessSelection(hrv: nil, rhr: nil, staleFields: [])
+    var selection = HealthKitBodyweightSelection(bodyweight: nil)
+    /// Selection/query failure; the request path keeps its own error so the two are not conflated.
     var error: Error?
+    var authorizationError: Error?
 
     func requestAuthorization() async throws {
         authorizationRequests += 1
-        if let error { throw error }
+        if let authorizationError { throw authorizationError }
     }
 
-    func selectSamples(serverDate: String, now: Date) async throws -> HealthKitReadinessSelection {
+    func selectBodyweight(now: Date) async throws -> HealthKitBodyweightSelection {
         selectionCalls += 1
         if let error { throw error }
         return selection
@@ -135,7 +182,6 @@ enum Fixtures {
       "utc_offset_minutes": 0,
       "server_timezone": "GMT",
       "capabilities": {
-        "readiness": true,
         "prescription": false,
         "workout_write": false,
         "healthkit": false,
@@ -147,42 +193,7 @@ enum Fixtures {
     static let today = #"""
     {
       "date": "2026-11-07",
-      "readiness": {
-        "on_date": "2026-11-07",
-        "known": true,
-        "registry_version": 3,
-        "score": {
-          "on_date": "2026-11-07",
-          "status": "ready",
-          "score": 0.82,
-          "basis": "5 core fields",
-          "components": [
-            {"field": "sleep", "value": 4, "normalised": 0.75, "weight": 1}
-          ],
-          "overrides": {
-            "global": {"scope": "global", "value": 0.9, "reason": "felt good"}
-          },
-          "category_scores": {"squat": 0.82},
-          "category_factors": {"squat": {"factor": 0.95, "rir_bump": 1}},
-          "context_flags": ["travel"],
-          "device_suppressed": false
-        },
-        "context_flags": ["travel"]
-      },
-      "readiness_score": {
-        "on_date": "2026-11-07",
-        "status": "ready",
-        "score": 0.82,
-        "basis": "5 core fields",
-        "components": [],
-        "overrides": {
-          "global": {"scope": "global", "value": 0.9, "reason": "felt good"}
-        },
-        "category_scores": {"squat": 0.82},
-        "category_factors": {"squat": {"factor": 0.95, "rir_bump": 1}},
-        "context_flags": ["travel"],
-        "device_suppressed": false
-      },
+      "illness": {"active": true, "started_on": "2026-11-05", "day_count": 3},
       "active_workout": null
     }
     """#
@@ -202,8 +213,7 @@ enum Fixtures {
           "working_set_count": 9,
           "tonnage_kg": 3450.5,
           "main_lifts": ["Competition Squat"],
-          "needs_review": 0,
-          "marks": 0
+          "needs_review": 0
         },
         {
           "session_id": "s1",
@@ -214,8 +224,7 @@ enum Fixtures {
           "working_set_count": 8,
           "tonnage_kg": 4200.0,
           "main_lifts": ["Competition Deadlift"],
-          "needs_review": 1,
-          "marks": 2
+          "needs_review": 1
         }
       ]
     }
@@ -241,28 +250,11 @@ enum Fixtures {
       "utc_offset_minutes": 0,
       "server_timezone": "GMT",
       "capabilities": {
-        "readiness": true,
-        "readiness_write": true,
         "prescription": true,
         "workout_write": true,
         "healthkit": false,
         "healthkit_readiness": true,
         "offline": false
-      }
-    }
-    """#
-
-    static let readinessWrite = #"""
-    {
-      "on_date": "2026-11-07",
-      "known": true,
-      "score": {
-        "on_date": "2026-11-07",
-        "status": "ready",
-        "score": 0.82,
-        "basis": "weighted subjective core",
-        "overrides": {},
-        "context_flags": []
       }
     }
     """#
@@ -298,7 +290,6 @@ enum Fixtures {
             "settings": ["session_type": "auto", "minimum_session": false],
             "session_type": "squat",
             "plan": plan,
-            "readiness": NSNull(),
             "warnings": [],
             "error": NSNull(),
         ]
@@ -336,13 +327,6 @@ enum Fixtures {
         ],
         "warnings": [],
         "issues": []
-      },
-      "readiness": {
-        "status": "ready",
-        "score": 0.82,
-        "basis": "weighted subjective core",
-        "overrides": {},
-        "context_flags": []
       },
       "warnings": []
     }
@@ -450,15 +434,26 @@ enum Fixtures {
     }
     """#
 
-    static let serverError = #"""
+    /// The illness endpoint's acknowledgement, matching the server's `_ios_illness` body.
+    static let illnessStarted = #"""
     {
-      "error": "readiness is not score-ready; acknowledge starting without a score",
-      "code": "readiness_required",
+      "illness": {
+        "active": true,
+        "started_on": "2026-12-04",
+        "day_count": 3
+      }
+    }
+    """#
+
+    /// The prescription refusal the server returns while an episode is active and undecided.
+    static let illnessDecisionRequired = #"""
+    {
+      "error": "an illness episode is active; choose a recovery session or confirm training",
+      "code": "illness_decision_required",
       "details": {
-        "status": "unknown",
-        "score": null,
-        "basis": "no readiness entry",
-        "can_acknowledge": true
+        "illness": {"active": true, "started_on": "2026-12-04", "day_count": 3},
+        "can_recover": true,
+        "can_train": true
       }
     }
     """#

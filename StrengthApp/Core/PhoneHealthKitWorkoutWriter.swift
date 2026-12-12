@@ -2,37 +2,97 @@ import Foundation
 import HealthKit
 import OSLog
 
+/// What one phone-side save produced. The caller shows the reason: a silent skip is how a
+/// missing Health workout went unnoticed before.
+enum PhoneHealthKitWorkoutSave: Equatable, Sendable {
+    case saved
+    case skipped(String)
+    case failed(String)
+}
+
+@MainActor
+protocol PhoneHealthKitWorkoutWriting: AnyObject {
+    /// `externalUUID` is the HealthKit identity. A watch-owned fallback passes the watch's
+    /// session UUID so the watch's own existence check recognises it; a phone-owned save uses
+    /// the workout id.
+    func save(
+        workoutID: String,
+        externalUUID: String,
+        startedAt: Date,
+        endedAt: Date
+    ) async -> PhoneHealthKitWorkoutSave
+}
+
+extension PhoneHealthKitWorkoutWriting {
+    func save(
+        workoutID: String,
+        startedAt: Date,
+        endedAt: Date
+    ) async -> PhoneHealthKitWorkoutSave {
+        await save(
+            workoutID: workoutID,
+            externalUUID: workoutID,
+            startedAt: startedAt,
+            endedAt: endedAt
+        )
+    }
+}
+
 /// The phone's one HealthKit writer for a finished session (D11/C3).
 ///
 /// The phone and the watch may both save. This writer never deletes, merges or "corrects" a
 /// HealthKit record, keeps no pending state and does not feed HealthKit identity back into the
-/// server merge. A denial or an unavailable store is reported to the log only; the workout is
+/// server merge. A denial or an unavailable store is returned to the caller; the workout is
 /// already committed to the server.
-@MainActor
-protocol PhoneHealthKitWorkoutWriting: AnyObject {
-    func save(workoutID: String, startedAt: Date, endedAt: Date) async
-}
-
 @MainActor
 final class PhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
     private let store: HKHealthStore
+    private let authorization: any PhoneHealthKitAuthorizationCoordinating
     private let logger = Logger(subsystem: "StrengthApp", category: "healthkit-writer")
     private var savedWorkoutIDs: Set<String> = []
 
-    init(store: HKHealthStore = HKHealthStore()) {
+    init(
+        store: HKHealthStore = HKHealthStore(),
+        authorization: (any PhoneHealthKitAuthorizationCoordinating)? = nil
+    ) {
         self.store = store
+        self.authorization = authorization
+            ?? PhoneHealthKitAuthorizationCoordinator(store: store)
     }
 
-    func save(workoutID: String, startedAt: Date, endedAt: Date) async {
-        guard HKHealthStore.isHealthDataAvailable(), endedAt > startedAt else { return }
-        guard !savedWorkoutIDs.contains(workoutID) else { return }
+    func save(
+        workoutID: String,
+        externalUUID: String,
+        startedAt: Date,
+        endedAt: Date
+    ) async -> PhoneHealthKitWorkoutSave {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            return .skipped("Health data is not available on this iPhone.")
+        }
+        guard endedAt > startedAt else {
+            return .skipped("The workout has no positive duration.")
+        }
+        guard !savedWorkoutIDs.contains(externalUUID) else { return .saved }
 
-        let status = store.authorizationStatus(for: HKObjectType.workoutType())
-        guard status == .sharingAuthorized else {
+        // Finishing owns this write, so ask for the workout-write profile here rather than
+        // depending on the import switch. The coordinator owns the type set; HealthKit prompts
+        // only while the grant is undetermined, and a denial is left to Settings.
+        if authorization.needsWorkoutWriteAuthorization {
+            do {
+                try await authorization.requestWorkoutWriteAuthorization()
+            } catch {
+                logger.notice(
+                    "phone HealthKit write authorisation request failed: \(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
+        guard authorization.workoutWriteStatus == .sharingAuthorized else {
+            let reason = "Write access for workouts is not granted. Open Settings → Health → "
+                + "Strength and allow Workouts."
             logger.notice(
-                "phone HealthKit workout not saved: write access is not granted for \(workoutID, privacy: .public)"
+                "phone HealthKit workout not saved: write access is not granted for \(externalUUID, privacy: .public)"
             )
-            return
+            return .skipped(reason)
         }
 
         do {
@@ -45,17 +105,19 @@ final class PhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
                 device: .local()
             )
             try await builder.beginCollection(at: startedAt)
-            try await builder.addMetadata([HKMetadataKeyExternalUUID: workoutID])
+            try await builder.addMetadata([HKMetadataKeyExternalUUID: externalUUID])
             try await builder.endCollection(at: endedAt)
             guard try await builder.finishWorkout() != nil else {
                 throw PhoneHealthKitWriteError.noWorkout
             }
-            savedWorkoutIDs.insert(workoutID)
+            savedWorkoutIDs.insert(externalUUID)
+            return .saved
         } catch {
             // No retry loop, no pending marker: the server record is the training data.
             logger.notice(
-                "phone HealthKit workout not saved for \(workoutID, privacy: .public): \(error.localizedDescription, privacy: .public)"
+                "phone HealthKit workout not saved for \(externalUUID, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
+            return .failed(error.localizedDescription)
         }
     }
 

@@ -119,7 +119,11 @@ struct WatchSessionSheet: View {
                 Text(execution.isOffline ? "Offline — changes stay on the watch" : "Connected to home server")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                if execution.isWorking {
+                Text(execution.syncStatusText)
+                    .font(.caption2)
+                    .foregroundStyle(execution.pendingCount > 0 ? .orange : .secondary)
+                    .accessibilityIdentifier("watch-sync-status")
+                if execution.isWorking || execution.isSyncing {
                     ProgressView()
                         .controlSize(.mini)
                 }
@@ -369,6 +373,7 @@ struct WatchEndedView: View {
                     .foregroundStyle(.secondary)
                 Text("\(execution.completedSetCount) sets were recorded on this watch.")
                     .font(.caption)
+                WatchHealthKitStatus(execution: execution)
                 Button("Clear record") { confirmingClear = true }
                     .font(.footnote)
             }
@@ -399,16 +404,26 @@ struct WatchHealthKitStatus: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             case .saved:
-                Text("Saved to Health")
-                    .font(.caption2)
-                    .foregroundStyle(.green)
+                if execution.healthKitSavedByPhone {
+                    Text("Saved on iPhone without heart rate")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Saved to Health")
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                }
                 if execution.effortState == .unavailable {
                     Text("Effort was not saved.")
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
             case .unsaved:
-                if !execution.healthKitNoticeDismissed {
+                if execution.healthFallbackPending {
+                    Text("Saving on iPhone without heart rate…")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else if !execution.healthKitNoticeDismissed {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("The HealthKit workout was not saved.")
                             .font(.caption2)

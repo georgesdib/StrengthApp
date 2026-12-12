@@ -8,7 +8,7 @@ import SwiftUI
 struct TrainingOverviewIntent: AppIntent {
     static var title: LocalizedStringResource = "Training Overview"
     static var description = IntentDescription(
-        "Summarise recent training from your own server: sessions, adherence and readiness coverage."
+        "Summarise recent training from your own server: sessions, adherence and training volume."
     )
     static var openAppWhenRun: Bool = false
 
@@ -61,7 +61,12 @@ struct AverageSessionDurationIntent: AppIntent {
     )
     static var openAppWhenRun: Bool = false
 
-    @Parameter(title: "Weeks", default: 4, inclusiveRange: (lowerBound: 1, upperBound: 52))
+    @Parameter(
+        title: "Weeks",
+        description: "The number of weeks in the lookback window, from 1 to 52.",
+        default: 4,
+        inclusiveRange: (lowerBound: 1, upperBound: 52)
+    )
     var weeks: Int
 
     static var parameterSummary: some ParameterSummary {
@@ -82,7 +87,7 @@ struct AverageSessionDurationIntent: AppIntent {
     }
 }
 
-/// "Average workout duration over the last 12 weeks" — the same aggregate over a fixed window.
+/// Fixed-window Shortcut companion; the parameterized duration intent is the Siri tool.
 ///
 /// A separate intent exists because an App Shortcut phrase cannot carry a free-form number: a
 /// parameter in a phrase needs a fixed option set. This gives the exact sentence a literal match
@@ -115,7 +120,10 @@ struct ExerciseProgressionIntent: AppIntent {
     )
     static var openAppWhenRun: Bool = false
 
-    @Parameter(title: "Exercise")
+    @Parameter(
+        title: "Exercise",
+        description: "The exercise whose server-reported strength progression you want to review."
+    )
     var exercise: ExerciseEntity?
 
     static var parameterSummary: some ParameterSummary {

@@ -38,10 +38,25 @@ final class WatchSceneAutomation: ObservableObject {
 
     static let startKey = "ios.watch.automation.startScene"
     static let endKey = "ios.watch.automation.endScene"
+    /// The phone's scene-confirmation choice, stored with the mapping. Defaults on.
+    static let confirmKey = "ios.watch.automation.confirmScenes"
     private static let firedKey = "ios.watch.automation.fired"
     private static let firedLimit = 20
 
+    struct PendingScene: Identifiable, Equatable {
+        let event: String
+        let sessionID: String
+        let scene: SceneSelection
+
+        var id: String { sessionID + ":" + event }
+        var prompt: String {
+            "Run \"\(scene.label)\" when this workout \(event == "started" ? "starts" : "ends")?"
+        }
+    }
+
     @Published private(set) var status = Status()
+    /// Scenes waiting for the owner's decision, oldest first.
+    @Published private(set) var pending: [PendingScene] = []
 
     private let defaults: UserDefaults
     private let runner: SceneRunning
@@ -50,17 +65,34 @@ final class WatchSceneAutomation: ObservableObject {
         category: "watch.automation"
     )
 
-    init(defaults: UserDefaults = .standard, runner: SceneRunning = HomeKitSceneRunner.shared) {
+    init(defaults: UserDefaults = .standard, runner: SceneRunning? = nil) {
         self.defaults = defaults
-        self.runner = runner
+        // A default argument is evaluated outside the actor, so the main-actor-isolated runner
+        // cannot be named there; resolve it here, where `self` is already on the main actor.
+        self.runner = runner ?? HomeKitSceneRunner.shared
         refresh()
     }
 
-    func store(start: String?, end: String?) {
+    func store(start: String?, end: String?, confirm: Bool?) {
         defaults.set(start, forKey: Self.startKey)
         defaults.set(end, forKey: Self.endKey)
-        logger.log("scene mapping stored: start=\(start != nil, privacy: .public) end=\(end != nil, privacy: .public)")
+        if let confirm {
+            defaults.set(confirm, forKey: Self.confirmKey)
+        }
+        logger.log("scene mapping stored: start=\(start != nil, privacy: .public) end=\(end != nil, privacy: .public) confirm=\(self.confirmScenes, privacy: .public)")
         refresh()
+    }
+
+    /// True while a scene waits for the owner. Defaults to on when the phone has not sent a
+    /// choice yet.
+    var confirmScenes: Bool {
+        get {
+            guard defaults.object(forKey: Self.confirmKey) != nil else { return true }
+            return defaults.bool(forKey: Self.confirmKey)
+        }
+        set {
+            defaults.set(newValue, forKey: Self.confirmKey)
+        }
     }
 
     /// Reads the scene labels out of storage; call after the mapping or the home list may have
@@ -94,31 +126,76 @@ final class WatchSceneAutomation: ObservableObject {
             status.lastRunAt = Date()
             return nil
         }
-
         let fired = sessionID + ":" + event
-        var keys = defaults.stringArray(forKey: Self.firedKey) ?? []
-        guard !keys.contains(fired) else { return nil }
+        guard !firedKeys().contains(fired) else { return nil }
+
+        let request = PendingScene(event: event, sessionID: sessionID, scene: scene)
+        if confirmScenes {
+            if !pending.contains(where: { $0.id == request.id }) {
+                pending.append(request)
+            }
+            return nil
+        }
+        return await perform(request)
+    }
+
+    /// Runs a scene the owner confirmed. The scene is marked fired only when it runs, so a
+    /// failed scene remains eligible for a later transition.
+    func confirm(_ request: PendingScene) async {
+        guard pending.contains(where: { $0.id == request.id }) else { return }
+        pending.removeAll { $0.id == request.id }
+        _ = await perform(request)
+    }
+
+    /// A deliberate skip counts as handled for this session and event; it does not ask again.
+    func skip(_ request: PendingScene) {
+        guard pending.contains(where: { $0.id == request.id }) else { return }
+        pending.removeAll { $0.id == request.id }
+        markFired(request)
+        status.lastEvent = request.event
+        status.lastResult = "Scene skipped"
+        status.lastRunAt = Date()
+    }
+
+    private func perform(_ request: PendingScene) async -> SceneRunOutcome? {
+        markFired(request)
+        status.isRunning = true
+        let outcome = await runner.runDetailed(request.scene)
+        status.isRunning = false
+        status.lastEvent = request.event
+        status.lastRunAt = Date()
+        refresh()
+        status.lastResult = outcome.detail
+        if outcome.succeeded {
+            logger.log("scene \(request.event, privacy: .public) ran")
+        } else {
+            // A refused or missing scene is retried on a later transition only.
+            clearFired(request)
+            logger.error(
+                "scene \(request.event, privacy: .public) failed: \(outcome.detail, privacy: .public)"
+            )
+        }
+        return outcome
+    }
+
+    private func firedKeys() -> [String] {
+        defaults.stringArray(forKey: Self.firedKey) ?? []
+    }
+
+    private func markFired(_ request: PendingScene) {
+        let fired = request.sessionID + ":" + request.event
+        var keys = firedKeys()
+        guard !keys.contains(fired) else { return }
         keys.append(fired)
         if keys.count > Self.firedLimit {
             keys.removeFirst(keys.count - Self.firedLimit)
         }
         defaults.set(keys, forKey: Self.firedKey)
+    }
 
-        status.isRunning = true
-        let outcome = await runner.runDetailed(scene)
-        status.isRunning = false
-        status.lastEvent = event
-        status.lastRunAt = Date()
-        refresh()
-        status.lastResult = outcome.detail
-        if outcome.succeeded {
-            logger.log("scene \(event, privacy: .public) ran")
-        } else {
-            // A refused or missing scene is retried on a later transition only.
-            defaults.set(keys.filter { $0 != fired }, forKey: Self.firedKey)
-            logger.error("scene \(event, privacy: .public) failed: \(outcome.detail, privacy: .public)")
-        }
-        return outcome
+    private func clearFired(_ request: PendingScene) {
+        let fired = request.sessionID + ":" + request.event
+        defaults.set(firedKeys().filter { $0 != fired }, forKey: Self.firedKey)
     }
 
     /// Runs the start scene now, without a session, so the owner can tell a HomeKit problem from a

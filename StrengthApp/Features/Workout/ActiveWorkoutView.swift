@@ -563,6 +563,7 @@ struct ActiveWorkoutView: View {
             }) { target in
                 WorkoutReportView(model: model, workoutId: target.id)
             }
+            .sceneConfirmationAlert()
     }
 
     private func hideKeyboard() {
@@ -655,13 +656,15 @@ struct ActiveWorkoutView: View {
             let plannedRest = workout.plan?.items.first {
                 ($0.orderIndex ?? -1) == planIndex
             }?.restS ?? 120
-            if rir != 6 {
-                model.startRest(
-                    seconds: plannedRest,
-                    planItemIndex: planIndex,
-                    exerciseId: exerciseId
-                )
-            }
+            // Every logged set rests; RIR 6 still marks a warm-up for volume purposes.
+            model.startRest(
+                seconds: plannedRest,
+                planItemIndex: planIndex,
+                exerciseId: exerciseId
+            )
+            // The rest bar sits above the tab bar; leaving the keyboard up can hide it on the
+            // smaller phones, so dismiss the form that just completed.
+            hideKeyboard()
             loadText = ""
             repsText = ""
             rirText = ""

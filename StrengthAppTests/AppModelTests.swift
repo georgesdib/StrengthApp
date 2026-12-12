@@ -58,50 +58,96 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.pairingError, APIError.forbidden.errorDescription)
     }
 
-    func testCachedReadinessSchemaIsAvailableOfflineAndAbsenceUsesTheFallback() throws {
+    func testAStoredPairingIsRecoveredWhenTheKeychainBecomesReadable() async {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = PairedStore(defaults: defaults)
         store.serverURL = "http://127.0.0.1:8000"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        // The token is still on the device; only the pre-unlock read fails.
+        let tokens = LockableTokenStore(token: "token-abc", isLocked: true)
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport),
+            tokens: tokens,
+            store: store
+        )
 
-        let cacheURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("readiness-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: cacheURL) }
-        let cache = ReadinessSchemaCache(fileURL: cacheURL)
-        let schema = ReadinessSchema(
-            registryId: 9,
-            effectiveFrom: "2026-11-24",
-            schemaVersion: 1,
-            minCoreFields: 2,
-            requireAnyOf: ["mood"],
-            wearableWeight: 0.2,
-            metrics: ReadinessSchema.fallback.metrics
-        )
-        try cache.save(serverURL: "http://127.0.0.1:8000", schema: schema)
+        await model.onLaunch()
 
-        let cachedModel = AppModel(
-            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
-            tokens: InMemoryTokenStore(),
-            store: store,
-            readinessSchemaCache: cache
-        )
-        XCTAssertEqual(cachedModel.readinessSchema.registryId, 9)
-        XCTAssertEqual(cachedModel.readinessSchemaSource, .cache)
+        XCTAssertEqual(model.phase, .pairing)
+        XCTAssertEqual(tokens.token, "token-abc", "a locked read must not delete the credential")
 
-        let fallbackURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("readiness-\(UUID().uuidString).json")
-        let fallbackModel = AppModel(
-            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
-            tokens: InMemoryTokenStore(),
-            store: store,
-            readinessSchemaCache: ReadinessSchemaCache(fileURL: fallbackURL)
+        tokens.isLocked = false
+        await model.appBecameActive()
+
+        XCTAssertEqual(model.phase, .paired)
+        XCTAssertNil(model.pairingError)
+        XCTAssertEqual(store.device?.deviceID, "device-1")
+    }
+
+    func testTodaySummaryFactsCarryTheSessionCompletedToday() async {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PairedStore(defaults: defaults)
+        store.serverURL = "http://127.0.0.1:8000"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        let tokens = InMemoryTokenStore(token: "token-abc")
+        let history = #"""
+        {
+          "total": 1,
+          "limit": 50,
+          "offset": 0,
+          "sessions": [
+            {
+              "session_id": "session-1",
+              "occurred_on": "2026-11-07",
+              "session_type": "lower",
+              "workout_label": "Lower",
+              "set_count": 20,
+              "working_set_count": 18,
+              "tonnage_kg": 5420,
+              "duration_min": 52,
+              "main_lifts": ["competition_squat", "bench_press"]
+            }
+          ]
+        }
+        """#
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            case "/api/ios/v1/history":
+                return (200, Data(history.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport),
+            tokens: tokens,
+            store: store
         )
-        XCTAssertNil(fallbackModel.readinessSchema.registryId)
-        XCTAssertEqual(fallbackModel.readinessSchemaSource, .fallback)
-        XCTAssertEqual(
-            fallbackModel.readinessSchema.enabledMetrics.map(\.key),
-            ReadinessSchema.fallback.enabledMetrics.map(\.key)
-        )
+        await model.onLaunch()
+
+        let facts = await model.todaySummaryFacts()
+
+        let completed = try? XCTUnwrap(facts.completedWorkout)
+        XCTAssertTrue(completed?.contains("18 working sets") == true, completed ?? "nil")
+        XCTAssertTrue(completed?.contains("5420 kg tonnage") == true, completed ?? "nil")
+        XCTAssertTrue(completed?.contains("52 min") == true, completed ?? "nil")
+        XCTAssertTrue(completed?.contains("Competition Squat") == true, completed ?? "nil")
     }
 
     func testPairStoresTheTokenAndLoadsToday() async {
@@ -689,6 +735,74 @@ final class AppModelTests: XCTestCase {
         }
         XCTAssertNil(try capture.load().cachedPlan)
     }
+
+    func testApplyPlanStateMapsNoSessionAvailableWithReasons() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
+            tokens: InMemoryTokenStore(),
+            store: PairedStore(defaults: defaults)
+        )
+        let object: [String: Any] = [
+            "status": "error",
+            "issued_plan_id": "plan-1",
+            "for_date": "2026-12-05",
+            "error": [
+                "code": "no_session_available",
+                "message": "no session type is available on 2026-12-05",
+                "reasons": [
+                    "squat": "slot 'bench_support': no automatically eligible candidate",
+                ],
+                "suggestions": [
+                    "request a minimum session with an explicit session type",
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let state = try decoder.decode(PlansStateResponse.self, from: data)
+
+        model.applyPlanState(state)
+
+        guard case .noSessionAvailable(let availability) = model.prescriptionState else {
+            return XCTFail("the async error must reach the no-session state")
+        }
+        XCTAssertEqual(availability.message, "no session type is available on 2026-12-05")
+        XCTAssertEqual(
+            availability.reasons["squat"],
+            "slot 'bench_support': no automatically eligible candidate"
+        )
+        XCTAssertEqual(
+            availability.suggestions,
+            ["request a minimum session with an explicit session type"]
+        )
+    }
+
+    func testApplyPlanStateKeepsGenericErrorsAsFailures() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
+            tokens: InMemoryTokenStore(),
+            store: PairedStore(defaults: defaults)
+        )
+        let object: [String: Any] = [
+            "status": "error",
+            "error": ["code": "build_failed", "message": "the plan could not be built"],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        model.applyPlanState(try decoder.decode(PlansStateResponse.self, from: data))
+
+        guard case .failed(let message) = model.prescriptionState else {
+            return XCTFail("a generic failure must stay a plain failure")
+        }
+        XCTAssertEqual(message, "the plan could not be built")
+    }
 }
 
 @MainActor
@@ -791,7 +905,7 @@ private func executionChangeToday(staleSet: Bool = false) -> String {
             with: "\"sets\": [{\"set_id\": 1, \"exercise_id\": \"competition_squat\", \"set_index\": 1, \"load_kg\": 140.0, \"reps\": 3, \"rir\": 2, \"source\": \"device\"}],"
         )
     }
-    return #"{"date":"2026-11-07","readiness":null,"readiness_score":null,"active_workout":"# + workout + "}"
+    return #"{"date":"2026-11-07","active_workout":"# + workout + "}"
 }
 
 private func pendingExecutionChange() -> PendingMutation {

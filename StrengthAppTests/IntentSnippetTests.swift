@@ -74,6 +74,23 @@ final class IntentSnippetTests: XCTestCase {
         XCTAssertNotNil(render(view))
     }
 
+    func testTrainingDigestCardSnippetRendersFactsAndAnswerFallback() {
+        let card = TrainingDigestCard(
+            title: "Training overview",
+            subtitle: "Last 4 weeks",
+            answer: "Training overview: 9 of 12 sessions completed.",
+            details: ["Sessions: 9 of 12"]
+        )
+        XCTAssertNotNil(render(TrainingDigestCardView(card: card)))
+
+        let emptyCard = TrainingDigestCard(
+            title: "Training overview",
+            answer: "There is not enough training data in this window yet.",
+            details: []
+        )
+        XCTAssertNotNil(render(TrainingDigestCardView(card: emptyCard)))
+    }
+
     func testAppIntentsMetadataIsEmbeddedInTheApp() {
         let metadata = Bundle.main.bundleURL.appendingPathComponent("Metadata.appintents")
         XCTAssertTrue(

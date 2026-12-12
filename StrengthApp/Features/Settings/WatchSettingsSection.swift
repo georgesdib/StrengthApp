@@ -1,3 +1,4 @@
+import StrengthCore
 import SwiftUI
 
 struct WatchSettingsSection: View {
@@ -15,6 +16,17 @@ struct WatchSettingsSection: View {
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("watch-status")
             }
+            LabeledContent("Installed", value: watch.isWatchAppInstalled ? "Yes" : "No")
+                .accessibilityIdentifier("watch-installed")
+            LabeledContent("Reachable", value: watch.isWatchReachable ? "Yes" : "No")
+                .accessibilityIdentifier("watch-reachable")
+            if let guidance = watch.healthGuidance {
+                Text(guidance)
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("watch-health-guidance")
+            }
             if let link = watch.link {
                 LabeledContent("Watch", value: link.label)
                 LabeledContent("Credential epoch", value: String(link.epoch))
@@ -22,6 +34,15 @@ struct WatchSettingsSection: View {
                     LabeledContent("Last acknowledged", value: lastAck)
                 }
             }
+            // Always shown: "not reported yet" is the honest state before the watch app has
+            // written to this phone, and the pair of rows is what answers "did the install
+            // actually reach the wrist?".
+            LabeledContent("Phone build", value: BuildStamp.current)
+                .accessibilityIdentifier("phone-build")
+            LabeledContent("Watch build", value: watch.watchBuild ?? "unknown")
+                .accessibilityIdentifier("watch-build")
+            LabeledContent("Plan", value: watch.planDeliveryText)
+                .accessibilityIdentifier("watch-plan-delivery")
             if let error = watch.errorMessage {
                 Text(error)
                     .font(.footnote)
@@ -40,7 +61,12 @@ struct WatchSettingsSection: View {
                     .accessibilityIdentifier("watch-spike-status")
             }
             Button {
-                Task { await watch.pair() }
+                Task {
+                    await watch.pair()
+                    // A watch rest is reported to the phone in the background; the tap-able
+                    // notification is the only way to surface it while ActivityKit cannot start.
+                    RestNotificationManager.shared.requestAuthorizationIfNeeded()
+                }
             } label: {
                 if watch.isMinting {
                     HStack {
@@ -66,7 +92,9 @@ struct WatchSettingsSection: View {
         } footer: {
             Text("The watch uses your Home Server only. It never follows the Away route. "
                  + "Pairing mints a separate watch token; the iPhone keeps it only until the "
-                 + "watch acknowledges it.")
+                 + "watch acknowledges it. Phone rest alerts need notifications enabled. "
+                 + "The watch reports its build when the watch app opens; if it still names the "
+                 + "previous commit, the install has not reached the watch.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }

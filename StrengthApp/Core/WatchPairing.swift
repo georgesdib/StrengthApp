@@ -48,6 +48,10 @@ protocol WatchConnectivitySession: AnyObject {
 /// tests without a paired watch or a live WatchConnectivity session.
 @MainActor
 final class LiveWatchConnectivitySession: NSObject, WatchConnectivitySession, WCSessionDelegate {
+    /// One adapter for the process. The app delegate activates it at launch, before the SwiftUI
+    /// scene exists, so a background wake can receive a queued user-info transfer.
+    static let shared = LiveWatchConnectivitySession()
+
     weak var delegate: WatchConnectivitySessionDelegate?
     private let session: WCSession?
 
@@ -142,6 +146,9 @@ final class LiveWatchConnectivitySession: NSObject, WatchConnectivitySession, WC
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         Task { @MainActor in
+            // The workout Live Activity is handled independently of the pairing coordinator: a
+            // background launch may not have created the app model yet.
+            WatchRestReceiver.shared.handleUserInfo(userInfo)
             self.delegate?.watchConnectivityDidReceiveUserInfo(userInfo)
         }
     }
@@ -169,6 +176,10 @@ final class WatchPairingCoordinator: ObservableObject {
     @Published private(set) var phase: Phase = .unavailable("Apple Watch support is unavailable.")
     @Published private(set) var link: PairedWatch?
     @Published private(set) var watchStatus: WatchWorkoutStatus?
+    /// The last build the watch reported. Persisted because the status heartbeat is
+    /// per-launch: the phone restarted five minutes ago has no idea which build is on the wrist
+    /// until the watch app next writes, which is exactly when the athlete is trying to check.
+    @Published private(set) var watchBuild: String?
     private(set) var localSetMap = LocalSetMap()
     private var lastPushedPlanKey: String?
     /// The phone's committed workout, so an incoming watch set can be merged against it.
@@ -179,12 +190,18 @@ final class WatchPairingCoordinator: ObservableObject {
     /// Called when the watch reports its pending work, so a synced watch can settle an open
     /// reconciliation window instead of leaving it open for the full seven days.
     var onWatchStatus: ((WatchWorkoutStatus) -> Void)?
+    /// A watch-owned Health save that became terminal. The phone writes a minimal fallback so
+    /// the session is still recorded in Health.
+    var onHealthUnsaved: ((WatchHealthUnsaved) -> Void)?
     @Published private(set) var isMinting = false
     @Published private(set) var isRevoking = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var isWatchPaired = false
     @Published private(set) var isWatchAppInstalled = false
     @Published private(set) var connectivitySpikeStatus: String?
+    /// When the plan cache last reached the watch, and why it did not when the push was refused.
+    @Published private(set) var lastPlanPushAt: Date?
+    @Published private(set) var planPushProblem: String?
 
     private let client: IOSAPIClient
     private let store: PairedStore
@@ -201,15 +218,21 @@ final class WatchPairingCoordinator: ObservableObject {
     /// The scene mapping last handed to WatchConnectivity in this launch.
     private var sentSceneMapping: (start: String?, end: String?)?
 
+    private static let watchBuildKey = "watch.build.last.v1"
+    private let defaults: UserDefaults
+
     init(
         client: IOSAPIClient,
         store: PairedStore,
-        connectivity: WatchConnectivitySession? = nil
+        connectivity: WatchConnectivitySession? = nil,
+        defaults: UserDefaults = .standard
     ) {
         self.client = client
         self.store = store
         self.connectivity = connectivity
+        self.defaults = defaults
         self.link = store.watchLink
+        self.watchBuild = defaults.string(forKey: Self.watchBuildKey)
         connectivity?.delegate = self
         refreshAvailability()
         updatePhase()
@@ -272,6 +295,46 @@ final class WatchPairingCoordinator: ObservableObject {
         }
     }
 
+    /// One actionable sentence when the link needs attention; nil when there is nothing to fix.
+    ///
+    /// "Installed" is the system's companion registry, which a direct install bypasses, so it is
+    /// named separately from the credential state: the app can be on the wrist and still be
+    /// unregistered. A personal team cannot register it through the Watch app at all — the watch
+    /// refuses free-profile bundles — so the fix is a push from the Mac.
+    var healthGuidance: String? {
+        guard let connectivity, connectivity.isSupported else {
+            return "This iPhone does not support Apple Watch connectivity."
+        }
+        guard connectivity.isPaired else {
+            return "Pair an Apple Watch with this iPhone in the Watch app first."
+        }
+        guard let link else {
+            return "Open Strength on the watch and pair it from this screen."
+        }
+        if link.revoked {
+            return "This watch credential was revoked. Pair Apple Watch again to replace it."
+        }
+        if !isWatchAppInstalled {
+            return "The watch app is on the wrist but iOS has not registered it. A personal-team "
+                + "build cannot be installed from the Watch app; push it from the Mac with "
+                + "scripts/install-watch.sh."
+        }
+        if link.ackEpoch < link.epoch {
+            return "Waiting for the watch to acknowledge the new credential. Open the watch app "
+                + "and keep it awake near the phone."
+        }
+        return nil
+    }
+
+    /// "3 min ago" for the last plan push, or the reason the last attempt did not deliver.
+    var planDeliveryText: String {
+        if let problem = planPushProblem { return problem }
+        guard let lastPlanPushAt else { return "No plan pushed yet" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return "Pushed " + formatter.localizedString(for: lastPlanPushAt, relativeTo: Date())
+    }
+
     var lastAckText: String? {
         guard let value = link?.lastAckAt, !value.isEmpty else { return nil }
         return value
@@ -283,7 +346,7 @@ final class WatchPairingCoordinator: ObservableObject {
 
     /// Whether this phone could still be missing the watch's events for a workout.
     func watchMayHavePendingWork(for workoutId: String) -> Bool {
-        guard link?.revoked != true, let watchDeviceID else { return false }
+        guard link?.revoked != true, watchDeviceID != nil else { return false }
         if let status = watchStatus {
             return status.hasPendingWork(for: workoutId)
         }
@@ -296,13 +359,21 @@ final class WatchPairingCoordinator: ObservableObject {
     /// credential handshake (contract §10.2), and plan + catalogue can exceed its 65 KB ceiling.
     @discardableResult
     func pushPlanCache(_ issued: IssuedPlanResponse) -> Bool {
-        guard isActive,
-              link?.revoked != true,
-              let connectivity,
-              connectivity.activationState == .activated,
-              connectivity.isWatchAppInstalled,
-              let executionID = issued.executionID,
-              !executionID.isEmpty else {
+        guard isActive, link?.revoked != true else { return false }
+        guard let connectivity else {
+            planPushProblem = "Apple Watch connectivity is unavailable."
+            return false
+        }
+        guard connectivity.activationState == .activated else {
+            planPushProblem = "WatchConnectivity is not active yet."
+            return false
+        }
+        guard connectivity.isWatchAppInstalled else {
+            planPushProblem = "The watch app is not registered. Install it from the Watch app."
+            return false
+        }
+        guard let executionID = issued.executionID, !executionID.isEmpty else {
+            planPushProblem = "The plan has no execution id yet."
             return false
         }
         let key = issued.issuedPlanId + ":" + executionID
@@ -325,8 +396,11 @@ final class WatchPairingCoordinator: ObservableObject {
             try encoder.encode(cache).write(to: url, options: [.atomic])
             connectivity.transferFile(url, metadata: ["kind": "plan_cache", "execution_id": executionID])
             lastPushedPlanKey = key
+            lastPlanPushAt = Date()
+            planPushProblem = nil
             return true
         } catch {
+            planPushProblem = "The plan file could not be prepared."
             return false
         }
     }
@@ -385,6 +459,79 @@ final class WatchPairingCoordinator: ObservableObject {
             return false
         }
         connectivity.transferUserInfo(["execution": json])
+        return true
+    }
+
+    /// Tells the watch that this phone started a workout, so the wrist continues the same server
+    /// session instead of offering a second start (which the server refuses with
+    /// `workout_active`). A plan revision is not required here: the watch adopts the running
+    /// session and reconciles its sets from the server. Queued like a plan nudge, so an
+    /// unreachable watch still learns about the workout on its next launch.
+    @discardableResult
+    func pushStartedWorkout(_ workout: WorkoutDetail) -> Bool {
+        guard isActive,
+              link?.revoked != true,
+              let connectivity,
+              connectivity.activationState == .activated,
+              connectivity.isWatchAppInstalled,
+              let payload = RemoteExecutionPayload(
+                workout: workout,
+                revision: workout.planRevision ?? 0
+              ),
+              let json = payload.encodedString() else {
+            return false
+        }
+        connectivity.transferUserInfo(["execution": json])
+        return true
+    }
+
+    /// Tells the watch the session is over so it stops a session it adopted, even when the phone
+    /// itself is offline. Watch Connectivity is local: the message does not need the home server.
+    /// When `saveHealth` is true the watch also finalises the Health workout it owns (heart rate
+    /// and energy are on the wrist), and the phone does not write its own sample-less record.
+    @discardableResult
+    func pushEndedWorkout(_ end: WatchSessionEnd) -> Bool {
+        guard isActive,
+              link?.revoked != true,
+              let connectivity,
+              connectivity.activationState == .activated,
+              connectivity.isWatchAppInstalled else {
+            return false
+        }
+        connectivity.transferUserInfo(end.message)
+        return true
+    }
+
+    /// Tells the watch that the phone's minimal fallback reached Health, so the watch stops
+    /// offering a retry that would duplicate the record.
+    func pushHealthFallbackSaved(_ workoutID: String) {
+        guard isActive,
+              link?.revoked != true,
+              let connectivity,
+              connectivity.activationState == .activated,
+              connectivity.isWatchAppInstalled else {
+            return
+        }
+        connectivity.transferUserInfo([
+            "kind": "health_fallback_saved",
+            "workout_id": workoutID,
+        ])
+    }
+
+    /// True when the watch's latest heartbeat says it holds a live HealthKit builder for this
+    /// workout. The phone then leaves the Health save to the watch instead of writing a record
+    /// without heart rate or energy.
+    func watchIsRecordingHealth(for workoutID: String) -> Bool {
+        guard let status = watchStatus,
+              status.workoutId == workoutID,
+              status.sessionId != nil,
+              status.healthKitActive == true,
+              let updated = ServerClock.parse(status.updatedAt),
+              abs(updated.timeIntervalSinceNow) < 600 else {
+            return false
+        }
+        // A stale heartbeat is not proof of a live builder. Falling back to the phone's own save
+        // can duplicate a record, but never leaves the session with no Health workout at all.
         return true
     }
 
@@ -658,7 +805,11 @@ final class WatchPairingCoordinator: ObservableObject {
         // A reachability change must not queue the same preference again and again.
         if !force, let sent = sentSceneMapping, sent.start == start, sent.end == end { return }
         sentSceneMapping = (start, end)
-        connectivity.transferUserInfo(WatchSceneMapping.message(start: start, end: end))
+        connectivity.transferUserInfo(WatchSceneMapping.message(
+            start: start,
+            end: end,
+            confirm: WorkoutAutomation.shared.confirmScenes
+        ))
     }
 
     private func sendRevokedContext() async {
@@ -1091,8 +1242,23 @@ final class WatchPairingCoordinator: ObservableObject {
             return WatchRelayResponse(
                 requestId: request.requestId,
                 ok: false,
-                errorMessage: error.localizedDescription
+                errorMessage: message(for: error),
+                retryable: Self.isRetryable(error)
             )
+        }
+    }
+
+    /// A failure the watch should keep queued. The phone's own server connection can fail even
+    /// while WatchConnectivity is healthy, so those errors must not become watch-side conflicts.
+    private static func isRetryable(_ error: Error) -> Bool {
+        guard let api = error as? APIError else { return true }
+        switch api {
+        case .transport, .decoding:
+            return true
+        case .server(let status, _, _, _, _), .http(let status, _, _):
+            return status >= 500 || status == 408 || status == 429
+        default:
+            return false
         }
     }
 
@@ -1182,13 +1348,34 @@ extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
         handle(context)
     }
 
+    /// Store the reported build, treating "unknown" as no stamp rather than a build name.
+    ///
+    /// A status without a build is authoritative too: it means the watch is running a bundle
+    /// without a stamp, so a previously reported build must not linger on the phone.
+    private func recordWatchBuild(_ reported: String?) {
+        let trimmed = reported?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let build = trimmed.isEmpty || trimmed == "unknown" ? nil : trimmed
+        guard build != watchBuild else { return }
+        watchBuild = build
+        if let build {
+            defaults.set(build, forKey: Self.watchBuildKey)
+        } else {
+            defaults.removeObject(forKey: Self.watchBuildKey)
+        }
+    }
+
     func watchConnectivityDidReceiveUserInfo(_ userInfo: [String: Any]) {
         if let status = WatchWorkoutStatus.decode(userInfo) {
             watchStatus = status
+            recordWatchBuild(status.build)
             onWatchStatus?(status)
             return
         }
-        // A rest the wrist started, mirrored as the phone's Live Activity.
-        if WatchRestMirror.shared.handle(userInfo) { return }
+        if let report = WatchHealthUnsaved.decode(userInfo) {
+            onHealthUnsaved?(report)
+            return
+        }
+        // Rests are handled by WatchRestReceiver at the session boundary, before the coordinator,
+        // so they are still delivered when the app launches in the background.
     }
 }

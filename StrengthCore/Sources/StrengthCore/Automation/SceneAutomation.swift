@@ -44,21 +44,34 @@ public enum WatchSceneMapping {
     public static let kind = "scenes"
 
     /// An empty string means "the phone has no scene for this event", which is different from a
-    /// field that is absent because no mapping was ever sent.
-    public static func message(start: String?, end: String?) -> [String: Any] {
-        [
+    /// field that is absent because no mapping was ever sent. `confirm` carries the phone's
+    /// scene-confirmation choice; nil leaves the watch's existing value alone.
+    public static func message(
+        start: String?,
+        end: String?,
+        confirm: Bool? = nil
+    ) -> [String: Any] {
+        var message: [String: Any] = [
             "kind": kind,
             "start": start ?? "",
             "end": end ?? "",
         ]
+        if let confirm { message["confirm"] = confirm }
+        return message
     }
 
     /// nil when the message is not a scene mapping.
-    public static func decode(_ message: [String: Any]) -> (start: String?, end: String?)? {
+    public static func decode(
+        _ message: [String: Any]
+    ) -> (start: String?, end: String?, confirm: Bool?)? {
         guard (message["kind"] as? String) == kind,
               let start = message["start"] as? String,
               let end = message["end"] as? String else { return nil }
-        return (start.isEmpty ? nil : start, end.isEmpty ? nil : end)
+        return (
+            start.isEmpty ? nil : start,
+            end.isEmpty ? nil : end,
+            message["confirm"] as? Bool
+        )
     }
 }
 

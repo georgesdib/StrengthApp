@@ -140,6 +140,28 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(operation.createdAt, completed)
     }
 
+    func testRecordSetPersistsLocallyWithoutAnyNetworkWrite() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            throw APIError.transport("offline")
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        try engine.selectItem(0)
+        try engine.beginSet(loadKg: 140, reps: 3)
+        let before = transport.requests.count
+
+        let result = engine.recordSet(entry(setIndex: 1))
+
+        XCTAssertTrue(result.persisted)
+        XCTAssertEqual(transport.requests.count, before, "recordSet must not touch the network")
+        XCTAssertEqual(engine.pendingCount, 1)
+        XCTAssertNil(engine.activeSet, "the set is closed locally")
+        XCTAssertNil(engine.lastError)
+    }
+
     func testRestIsAnchoredAtTheEndSetStampNotTheSaveTime() async throws {
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/workouts") == true {
@@ -381,7 +403,7 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertNotNil(capture.session?.rest?.endedAt, "the rest is closed, not left open")
     }
 
-    func testWarmupIsAnOrdinarySetWithAReservedIndexAndNoRest() async throws {
+    func testWarmupIsAnOrdinarySetWithAReservedIndex() async throws {
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/sets") == true {
                 throw APIError.transport("offline")
@@ -418,7 +440,10 @@ final class WatchExecutionEngineTests: XCTestCase {
             return events.map(\.eventType)
         }
         XCTAssertEqual(types, [.exerciseStarted, .setStarted, .setCompleted])
-        XCTAssertNil(capture.session?.rest, "a warm-up does not open a rest")
+        XCTAssertNil(
+            capture.session?.rest,
+            "the engine opens no rest; the controller starts one for every logged set, warm-ups included"
+        )
         let queuedIndex = capture.operations.compactMap { operation -> Int? in
             guard case .addSet(let body) = operation.body else { return nil }
             return body.setIndex
@@ -851,6 +876,27 @@ final class WatchExecutionEngineTests: XCTestCase {
         try engine.selectItem(1)
         XCTAssertEqual(engine.selectedItem?.orderIndex, selected, "Plan cannot switch exercises")
         XCTAssertEqual(engine.activeSet, active)
+    }
+
+    func testSessionSummaryCountsPlannedSetsAndAverageRir() async throws {
+        let sets = #"""
+        [{"set_id": 1, "exercise_id": "competition_squat", "set_index": 1, "plan_item_index": 0, "load_kg": 140.0, "reps": 5, "rir": 2, "source": "manual"},
+         {"set_id": 2, "exercise_id": "competition_squat", "set_index": 2, "plan_item_index": 0, "load_kg": 60.0, "reps": 5, "rir": 6, "source": "manual"},
+         {"set_id": 3, "exercise_id": "bench_press", "set_index": 1, "plan_item_index": 1, "load_kg": 100.0, "reps": 8, "rir": 3, "source": "manual"}]
+        """#
+        let workout = Self.twoItemWorkout.replacingOccurrences(
+            of: #""sets": []"#,
+            with: #""sets": \#(sets)"#
+        )
+        let transport = AsyncStubTransport { _ in
+            (200, Data(workout.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        XCTAssertEqual(engine.plannedSetCount, 2)
+        let average = try XCTUnwrap(engine.averageRir)
+        XCTAssertEqual(average, 2.5, accuracy: 0.0001, "RIR 6 warm-ups are excluded")
     }
 
     func testPlanRowsDistinguishCompletedAndNextExercise() async throws {

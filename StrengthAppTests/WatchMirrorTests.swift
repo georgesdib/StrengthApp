@@ -153,6 +153,168 @@ final class WatchMirrorTests: XCTestCase {
         XCTAssertEqual(engine.workout?.plan?.items.first?.loadKg, 150)
     }
 
+    // MARK: - Phone-started workout
+
+    func testAnIdleWatchAdoptsAPhoneStartedWorkout() throws {
+        let engine = makeEngine()
+        XCTAssertEqual(engine.phase, .ready)
+
+        let payload = try XCTUnwrap(RemoteExecutionPayload(
+            workout: try workout(owner: "phone-1", revision: 0),
+            revision: 0
+        ))
+        XCTAssertTrue(engine.applyRemote(payload, deviceID: "watch-1"))
+
+        XCTAssertEqual(engine.phase, .active)
+        XCTAssertEqual(engine.workout?.workoutId, "workout-1")
+        XCTAssertEqual(engine.workout?.ownerDeviceId, "phone-1")
+        XCTAssertEqual(engine.workout?.plan?.items.first?.loadKg, 140)
+        XCTAssertEqual(engine.sessionRecord?.planRevision, 0)
+        XCTAssertEqual(engine.sessionRecord?.startedAt, clock)
+    }
+
+    func testAFinishedPhoneSessionEndsTheWatchWithoutSaving() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertEqual(engine.phase, .active)
+
+        XCTAssertTrue(engine.endRemotely(workoutID: "workout-1", status: "completed"))
+        guard case .ended(.completed) = engine.phase else {
+            return XCTFail("the phone's finish must end the watch session")
+        }
+        XCTAssertFalse(engine.endRemotely(workoutID: "another", status: "completed"))
+        XCTAssertNil(engine.sessionRecord?.finish, "the watch must not write its own finish")
+
+        // The marker is persisted: a relaunch must not resume a workout the phone finished.
+        let restored = makeEngine()
+        try restored.restore()
+        guard case .ended(.completed) = restored.phase else {
+            return XCTFail("a relaunched watch must not resume the finished session")
+        }
+    }
+
+    func testTheWatchOwnsTheHealthSaveWhenThePhoneFinishes() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        let ended = clock.addingTimeInterval(1_800)
+
+        XCTAssertTrue(engine.prepareRemoteHealthFinalization(
+            endedAt: ended, sessionRpe: 8
+        ))
+        let input = try XCTUnwrap(engine.healthKitInput())
+        XCTAssertEqual(input.endedAt, ended)
+        XCTAssertEqual(input.effort, 8)
+        XCTAssertEqual(input.state, .pending)
+        XCTAssertTrue(engine.hasPendingHealthKitFinalisation)
+
+        engine.applyHealthKitOutcome(HealthKitFinalizationOutcome(
+            state: .saved,
+            attempts: 1,
+            failure: nil,
+            effortState: .saved,
+            effortAttempts: 1
+        ))
+        XCTAssertFalse(engine.hasPendingHealthKitFinalisation)
+        XCTAssertEqual(engine.sessionRecord?.remoteHealth?.hkState, .saved)
+        XCTAssertNil(
+            engine.sessionRecord?.finish,
+            "a phone finish is not the watch's own server finish"
+        )
+    }
+
+    func testAHealthUnsavedReportReachesThePhoneCallback() throws {
+        let suite = "WatchMirrorTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pairedStore = PairedStore(defaults: defaults)
+        let coordinator = WatchPairingCoordinator(
+            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
+            store: pairedStore,
+            connectivity: RecordingConnectivity()
+        )
+        var received: WatchHealthUnsaved?
+        coordinator.onHealthUnsaved = { received = $0 }
+
+        let report = WatchHealthUnsaved(
+            workoutID: "workout-1",
+            sessionID: "session-1",
+            startedAt: "2026-12-07T10:00:00Z",
+            endedAt: "2026-12-07T11:00:00Z",
+            failure: "HealthKit refused"
+        )
+        coordinator.watchConnectivityDidReceiveUserInfo(
+            try XCTUnwrap(report.message)
+        )
+        XCTAssertEqual(received, report)
+    }
+
+    func testThePhoneFallbackMarksTheWatchHealthSaved() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(engine.prepareRemoteHealthFinalization(
+            endedAt: clock.addingTimeInterval(1_800), sessionRpe: 8
+        ))
+        engine.applyHealthKitOutcome(HealthKitFinalizationOutcome(
+            state: .unsaved, attempts: 5, failure: "HealthKit refused"
+        ))
+        XCTAssertTrue(engine.hasPendingHealthKitFinalisation == false)
+
+        XCTAssertTrue(engine.applyRemoteHealthFallbackSaved(workoutID: "workout-1"))
+        XCTAssertEqual(engine.sessionRecord?.remoteHealth?.hkState, .saved)
+        XCTAssertEqual(engine.sessionRecord?.remoteHealth?.savedByPhone, true)
+        XCTAssertNil(engine.healthKitFailure)
+    }
+
+    func testThePhoneFallbackUsesTheWatchSessionUUID() {
+        let report = WatchHealthUnsaved(
+            workoutID: "workout-1",
+            sessionID: "session-1",
+            startedAt: "2026-12-07T10:00:00Z",
+            endedAt: "2026-12-07T11:00:00Z",
+            failure: nil
+        )
+        XCTAssertEqual(report.healthKitExternalUUID, "session-1")
+        XCTAssertEqual(report.workoutID, "workout-1")
+
+        let legacy = WatchHealthUnsaved(
+            workoutID: "workout-2",
+            sessionID: nil,
+            startedAt: "2026-12-07T10:00:00Z",
+            endedAt: "2026-12-07T11:00:00Z",
+            failure: nil
+        )
+        XCTAssertEqual(legacy.healthKitExternalUUID, "workout-2")
+    }
+
+    func testSessionEndMessageRoundTrips() throws {
+        let end = WatchSessionEnd(
+            workoutID: "workout-1",
+            status: "completed",
+            endedAt: clock,
+            sessionRpe: 7.5,
+            saveHealth: true
+        )
+        XCTAssertEqual(WatchSessionEnd.decode(end.message), end)
+        XCTAssertNil(WatchSessionEnd.decode(["kind": "relay"]))
+    }
+
+    func testAdoptionNeverReplacesALiveSession() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertEqual(engine.phase, .active)
+
+        let other = RemoteExecutionPayload(
+            workoutId: "workout-2",
+            status: "in_progress",
+            planRevision: 0,
+            ownerDeviceId: "phone-1",
+            plan: try plan(loadKg: 100)
+        )
+        XCTAssertFalse(engine.applyRemote(other, deviceID: "watch-1"))
+        XCTAssertEqual(engine.workout?.workoutId, "workout-1")
+        XCTAssertEqual(engine.workout?.plan?.items.first?.loadKg, 140)
+    }
+
     // MARK: - Push transport
 
     func testExecutionPayloadIsQueuedToTheWatch() throws {
@@ -182,6 +344,34 @@ final class WatchMirrorTests: XCTestCase {
 
         // A workout the server did not stamp with a revision cannot be pushed coherently.
         XCTAssertFalse(coordinator.pushExecution(try workout(owner: "watch-1", revision: nil)))
+    }
+
+    func testAPhoneStartedWorkoutIsQueuedEvenWithoutARevision() throws {
+        let suite = "WatchMirrorTests-(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pairedStore = PairedStore(defaults: defaults)
+        pairedStore.homeServerURL = "http://home.local:8000"
+        let connectivity = RecordingConnectivity()
+        let coordinator = WatchPairingCoordinator(
+            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
+            store: pairedStore,
+            connectivity: connectivity
+        )
+        coordinator.start(
+            session: session(deviceID: "phone-1"),
+            homeBaseURL: "http://home.local:8000"
+        )
+
+        XCTAssertTrue(coordinator.pushStartedWorkout(try workout(owner: "phone-1", revision: nil)))
+
+        let userInfo = try XCTUnwrap(connectivity.userInfos.last)
+        let json = try XCTUnwrap(userInfo["execution"] as? String)
+        let payload = try XCTUnwrap(RemoteExecutionPayload.decode(json))
+        XCTAssertEqual(payload.workoutId, "workout-1")
+        XCTAssertEqual(payload.planRevision, 0)
+        XCTAssertEqual(payload.startedAt, "2026-11-08T10:00:00+00:00")
+        XCTAssertEqual(payload.ownerDeviceId, "phone-1")
     }
 
     // MARK: - Watch capture

@@ -23,6 +23,15 @@ final class WatchSessionController: NSObject, ObservableObject {
     var onExecutionPayload: (([String: Any]) -> Void)?
     /// The plan-only cache delivered by file, used for a start with no connection.
     var onPlanCache: ((WatchPlanCache) -> Void)?
+    /// Called when the phone becomes reachable again, so queued execution work can flush
+    /// immediately instead of waiting for the retry ladder.
+    var onPhoneReachable: (() -> Void)?
+    /// Called when the phone finished or abandoned the workout this watch is running. Watch
+    /// Connectivity is local, so this arrives even when both devices are offline.
+    var onSessionEnd: ((WatchSessionEnd) -> Void)?
+    /// Called when the phone's minimal Health fallback saved the session, so the watch stops
+    /// offering a retry that would duplicate it.
+    var onHealthFallbackSaved: ((String) -> Void)?
 
     private let store: WatchCredentialStore
     private var session: WCSession?
@@ -32,6 +41,12 @@ final class WatchSessionController: NSObject, ObservableObject {
     /// The latest rest the phone has not been told about yet, kept while WatchConnectivity is
     /// still activating.
     private var pendingRest: WatchRestSnapshot?
+    /// A terminal Health failure that must reach the phone so it can write a fallback, kept while
+    /// WatchConnectivity is still activating.
+    private var pendingHealthUnsaved: WatchHealthUnsaved?
+    /// The first status of a launch is published before activation completes; dropping it left
+    /// the phone without the watch's build until a workout happened to publish another.
+    private var pendingStatus: WatchWorkoutStatus?
 
     init(store: WatchCredentialStore = WatchCredentialStore()) {
         self.store = store
@@ -61,6 +76,8 @@ final class WatchSessionController: NSObject, ObservableObject {
         }
         retryDeferredConfig()
         flushPendingRest()
+        flushPendingStatus()
+        flushPendingHealthUnsaved()
     }
 
     /// Sends the open rest to the phone, which mirrors it as a Live Activity. A queued user-info
@@ -83,18 +100,50 @@ final class WatchSessionController: NSObject, ObservableObject {
 
     var isPhoneReachable: Bool { session?.isReachable ?? false }
 
-    private var lastSentStatus: (String?, String?, Int, String, Bool)?
+    private var lastSentStatus: (String?, String?, Int, String, Bool, Bool)?
 
     func sendStatus(_ status: WatchWorkoutStatus) {
         let key = (status.workoutId, status.sessionId, status.pendingCount,
-                   status.phase, status.finishAcknowledged)
+                   status.phase, status.finishAcknowledged,
+                   status.healthKitActive ?? false)
         guard lastSentStatus == nil
                 || lastSentStatus! != key else {
             return
         }
         guard let session, session.activationState == .activated,
-              let message = status.message else { return }
+              let message = status.message else {
+            pendingStatus = status
+            return
+        }
         lastSentStatus = key
+        pendingStatus = nil
+        session.transferUserInfo(message)
+    }
+
+    /// Sends the status held while the session was still activating.
+    private func flushPendingStatus() {
+        guard let status = pendingStatus else { return }
+        pendingStatus = nil
+        sendStatus(status)
+    }
+
+    /// Reports a terminal Health failure once. Queued rather than messaged: the phone may be
+    /// asleep, and the fallback is still valid when it next opens.
+    func sendHealthUnsaved(_ report: WatchHealthUnsaved) {
+        guard let session, session.activationState == .activated,
+              let message = report.message else {
+            pendingHealthUnsaved = report
+            return
+        }
+        pendingHealthUnsaved = nil
+        session.transferUserInfo(message)
+    }
+
+    private func flushPendingHealthUnsaved() {
+        guard let report = pendingHealthUnsaved, let session,
+              session.activationState == .activated,
+              let message = report.message else { return }
+        pendingHealthUnsaved = nil
         session.transferUserInfo(message)
     }
 
@@ -171,7 +220,11 @@ final class WatchSessionController: NSObject, ObservableObject {
         }
         // The scene mapping is independent of the credential policy: it must land even while a
         // home-server change is deferred until the running session is finished and synced.
-        WatchSceneAutomation.shared.store(start: credential.startScene, end: credential.endScene)
+        WatchSceneAutomation.shared.store(
+            start: credential.startScene,
+            end: credential.endScene,
+            confirm: nil
+        )
         // Defer a home-server change while this watch has a session to finish and sync.
         if let stored = store.stored,
            stored.homeBaseURL != credential.homeBaseURL,
@@ -241,58 +294,107 @@ final class WatchSessionController: NSObject, ObservableObject {
 extension WatchSessionController: WatchRelayTransport {
     func send(_ request: WatchRelayRequest) async throws -> WatchRelayResponse {
         guard let session, session.activationState == .activated else {
-            throw NSError(
-                domain: "StrengthWatch.Relay",
-                code: 0,
-                userInfo: [
-                    NSLocalizedDescriptionKey: "WatchConnectivity is not active."
-                ]
-            )
+            throw APIError.transport("WatchConnectivity is not active.")
         }
         guard session.isReachable else {
-            throw NSError(
-                domain: "StrengthWatch.Relay",
-                code: 1,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        "Open the iPhone app to relay this set. It will retry when the phone is reachable."
-                ]
+            throw APIError.transport(
+                "Open the iPhone app to relay this set. It will retry when the phone is reachable."
             )
         }
         guard let encoded = WatchRelayCoding.encodeRequest(request) else {
-            throw NSError(
-                domain: "StrengthWatch.Relay",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "The relay request could not be encoded."]
-            )
+            throw APIError.transport("The relay request could not be encoded.")
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            session.sendMessage(
-                ["kind": "relay", "request": encoded],
-                replyHandler: { reply in
-                    guard (reply["kind"] as? String) == "relay_reply",
-                          let value = reply["response"] as? String,
-                          let response = WatchRelayCoding.decodeResponse(value),
-                          response.requestId == request.requestId else {
-                        continuation.resume(
-                            throwing: NSError(
-                                domain: "StrengthWatch.Relay",
-                                code: 3,
-                                userInfo: [
-                                    NSLocalizedDescriptionKey:
-                                        "The iPhone returned an invalid relay response."
-                                ]
-                            )
-                        )
-                        return
-                    }
-                    continuation.resume(returning: response)
-                },
-                errorHandler: { error in
-                    continuation.resume(throwing: error)
+        return try await RelayCall().run(
+            session: session,
+            request: request,
+            message: ["kind": "relay", "request": encoded]
+        )
+    }
+}
+
+/// One in-flight relay message.
+///
+/// The continuation must be resumed by whichever happens first: the phone's reply, its error
+/// handler, cancellation from the caller (the 3 s set deadline), or this watchdog. Without the
+/// watchdog a reachable-but-unresponsive iPhone left the continuation suspended, which also kept
+/// the surrounding task group — and therefore End set — blocked until WatchConnectivity gave up.
+/// A late reply after any of those paths is ignored, so the request id cannot resume twice.
+@MainActor
+private final class RelayCall {
+    private var continuation: CheckedContinuation<WatchRelayResponse, Error>?
+    private var finished = false
+    private var timeoutTask: Task<Void, Never>?
+    private static let timeoutSeconds: UInt64 = 5
+
+    func run(
+        session: WCSession,
+        request: WatchRelayRequest,
+        message: [String: Any]
+    ) async throws -> WatchRelayResponse {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !self.finished else {
+                    continuation.resume(
+                        throwing: APIError.transport("The relay was cancelled.")
+                    )
+                    return
                 }
-            )
+                self.continuation = continuation
+                timeoutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(
+                        nanoseconds: Self.timeoutSeconds * 1_000_000_000
+                    )
+                    guard !Task.isCancelled else { return }
+                    self?.finish(.failure(
+                        APIError.transport("The iPhone did not answer the relay in time.")
+                    ))
+                }
+                session.sendMessage(
+                    message,
+                    replyHandler: { [weak self] reply in
+                        Task { @MainActor in
+                            guard let self else { return }
+                            guard (reply["kind"] as? String) == "relay_reply",
+                                  let value = reply["response"] as? String,
+                                  let response = WatchRelayCoding.decodeResponse(value),
+                                  response.requestId == request.requestId else {
+                                self.finish(.failure(
+                                    APIError.transport(
+                                        "The iPhone returned an invalid relay response."
+                                    )
+                                ))
+                                return
+                            }
+                            self.finish(.success(response))
+                        }
+                    },
+                    errorHandler: { [weak self] error in
+                        Task { @MainActor in
+                            self?.finish(.failure(Self.transportError(error)))
+                        }
+                    }
+                )
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.finish(.failure(APIError.transport("The relay was cancelled.")))
+            }
         }
+    }
+
+    private func finish(_ result: Result<WatchRelayResponse, Error>) {
+        guard !finished else { return }
+        finished = true
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        let pending = continuation
+        continuation = nil
+        pending?.resume(with: result)
+    }
+
+    private static func transportError(_ error: Error) -> Error {
+        if let api = error as? APIError { return api }
+        return APIError.transport(error.localizedDescription)
     }
 }
 
@@ -307,6 +409,8 @@ extension WatchSessionController: WCSessionDelegate {
                 self.process(session.receivedApplicationContext)
                 self.sendAcknowledgement()
                 self.flushPendingRest()
+                self.flushPendingStatus()
+                self.flushPendingHealthUnsaved()
             }
             self.refreshState()
         }
@@ -330,7 +434,20 @@ extension WatchSessionController: WCSessionDelegate {
             if let mapping = WatchSceneMapping.decode(userInfo) {
                 // The phone's scene choice has its own channel, so it lands even when the
                 // credential context has not changed.
-                WatchSceneAutomation.shared.store(start: mapping.start, end: mapping.end)
+                WatchSceneAutomation.shared.store(
+                    start: mapping.start,
+                    end: mapping.end,
+                    confirm: mapping.confirm
+                )
+                return
+            }
+            if (userInfo["kind"] as? String) == "health_fallback_saved",
+               let workoutID = userInfo["workout_id"] as? String {
+                self?.onHealthFallbackSaved?(workoutID)
+                return
+            }
+            if let end = WatchSessionEnd.decode(userInfo) {
+                self?.onSessionEnd?(end)
                 return
             }
             self?.onExecutionPayload?(userInfo)
@@ -361,7 +478,11 @@ extension WatchSessionController: WCSessionDelegate {
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+        let reachable = session.isReachable
         Task { @MainActor in
+            if reachable {
+                self.onPhoneReachable?()
+            }
             self.sendAcknowledgement()
         }
     }

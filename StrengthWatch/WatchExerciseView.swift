@@ -203,7 +203,7 @@ struct WatchExerciseView: View {
                 Text("End set").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(logging || execution.isWorking)
+            .disabled(logging || execution.isSavingSet)
             .accessibilityIdentifier("watch-end-set")
         }
     }
@@ -469,9 +469,12 @@ struct WatchExerciseView: View {
     // MARK: - Helpers
 
     private var banner: String {
-        execution.isOffline
-            ? "Offline · \(execution.pendingCount) pending"
-            : "\(execution.pendingCount) pending"
+        if execution.pendingCount > 0 {
+            return execution.isOffline
+                ? "Saved on watch · \(execution.pendingCount) pending"
+                : "Syncing · \(execution.pendingCount) pending"
+        }
+        return "Offline"
     }
 
     /// True once every prescribed set is done, so the only remaining action is an extra set.

@@ -1,9 +1,15 @@
+import ActivityKit
 import SwiftUI
+import UIKit
 import StrengthCore
+import StrengthIntelligence
 
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
     @State private var confirmingForget = false
+    @State private var diagnosticsCopied = false
     @State private var isSavingServerSettings = false
     @State private var serverSaveMessage: String?
     @State private var deepSeekKeyInput = ""
@@ -11,6 +17,8 @@ struct SettingsView: View {
     @State private var isTestingDeepSeek = false
     @AppStorage(WorkoutAutomation.startShortcutKey) private var startShortcutName = ""
     @AppStorage(WorkoutAutomation.endShortcutKey) private var endShortcutName = ""
+    @AppStorage(WorkoutAutomation.confirmScenesKey) private var confirmScenes = true
+    @AppStorage(ModelEstimate.toggleKey) private var showModelEstimates = true
     @State private var scenes: [SceneSelection] = []
     @State private var startSceneID = WorkoutAutomation.shared.startScene?.sceneID ?? ""
     @State private var endSceneID = WorkoutAutomation.shared.endScene?.sceneID ?? ""
@@ -81,8 +89,9 @@ struct SettingsView: View {
     private var reminderMessageSource: String {
         let availability = FoundationNudgeGenerator().availability()
         return availability.isAvailable
-            ? "The message is written on this iPhone from your own facts."
-            : "The message uses the built-in wording. " + availability.reasonText
+            ? "The message is written on this iPhone from your own facts and the server's coaching cue."
+            : "The message uses your server's coaching cue when one is available; otherwise the "
+                + "built-in wording. " + availability.reasonText
     }
 
     private func availabilityText(_ availability: NarrativeAvailability) -> String {
@@ -181,7 +190,7 @@ struct SettingsView: View {
 
                 Section("HealthKit") {
                     Toggle(
-                        "Readiness from HealthKit",
+                        "HealthKit sync",
                         isOn: Binding(
                             get: { model.healthKitEnabled },
                             set: { value in
@@ -189,7 +198,10 @@ struct SettingsView: View {
                             }
                         )
                     )
-                    .disabled(!model.canUseHealthKit && !model.healthKitEnabled)
+                    .disabled(
+                        (!model.canUseHealthKit && !model.canSyncActivity)
+                            && !model.healthKitEnabled
+                    )
                     .accessibilityIdentifier("healthkit-toggle")
                     if let message = model.healthKitState.message {
                         Text(message)
@@ -197,22 +209,43 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                     }
-                    Text("Reads only HRV, resting heart rate and bodyweight. No sleep, workouts or write access.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Recorded activity") {
+                    if let refreshError = model.healthKitRefreshError {
+                        Text("Bodyweight was saved, but the authoritative refresh failed: "
+                             + "\(refreshError) Retry the sync; do not import again.")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .textSelection(.enabled)
+                    }
+                    if let notice = model.healthKitWorkoutNotice {
+                        Text("Last finished workout was not saved to Apple Health: "
+                             + notice.message)
+                            .font(.footnote)
+                            .foregroundStyle(notice.isFailure ? .red : .orange)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("healthkit-workout-notice")
+                    }
+                    if let bodyweight = model.healthKitSelection?.bodyweight {
+                        LabeledContent(
+                            "Bodyweight",
+                            value: bodyweight.value.formatted(
+                                .number.precision(.fractionLength(0...1))
+                            ) + " kg"
+                        )
+                    }
                     Button {
-                        Task { await model.syncHealthKitActivity() }
+                        Task { await model.syncHealthKit(force: true, authorize: true) }
                     } label: {
-                        if model.isSyncingActivity {
+                        if model.isSyncingHealthKit {
                             HStack { ProgressView(); Text("Syncing…") }
                         } else {
-                            Text("Sync workouts and heart rate")
+                            Text("Sync now")
                         }
                     }
-                    .disabled(!model.canSyncActivity || model.isSyncingActivity)
+                    .disabled(
+                        !model.healthKitEnabled
+                            || (!model.canUseHealthKit && !model.canSyncActivity)
+                            || model.isSyncingHealthKit
+                    )
                     .accessibilityIdentifier("activity-sync-button")
                     if let message = model.activitySyncMessage {
                         HStack(alignment: .top, spacing: 6) {
@@ -234,8 +267,11 @@ struct SettingsView: View {
                             .font(.footnote)
                         }
                     }
-                    Text("Sends workouts recorded since the import cutoff, plus heart rate inside them "
-                         + "and for ten minutes after. Nothing is backfilled and nothing is written to Health.")
+                    Text("Syncs your bodyweight and the workouts recorded since the import cutoff, "
+                         + "plus heart rate inside them and for ten minutes after. It runs at most "
+                         + "once a day when you open the app; Sync now overrides that. Nothing is "
+                         + "backfilled, and the only thing written to Health is one workout when "
+                         + "you finish a session.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -342,15 +378,23 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Section("Model estimates") {
+                    Toggle("Show model estimates", isOn: $showModelEstimates)
+                        .accessibilityIdentifier("model-estimates-toggle")
+                    Text("The model may state its own number beside the plan's value. It is "
+                         + "labelled, never applied, and turning this off hides the block.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("Today summary") {
                     Toggle("Summary at the top of Today", isOn: $model.todaySummaryEnabled)
                         .accessibilityIdentifier("today-summary-toggle")
                     if model.todaySummaryEnabled {
                         Text(model.chatModelChoice == .deepSeek
                              ? "Uses DeepSeek, the model selected for Chat. When the card loads, "
-                                + "your readiness and four-week facts are sent to DeepSeek; plan "
-                                + "details are included only while \"Include plan and prescription "
-                                + "data\" is on."
+                                + "your four-week facts are sent to DeepSeek; plan details are "
+                                + "included only while \"Include plan and prescription data\" is on."
                              : "Uses Apple Intelligence on this iPhone. The facts stay on the device.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
@@ -386,8 +430,8 @@ struct SettingsView: View {
                                 .accessibilityIdentifier("reminder-last-outcome")
                         }
                     }
-                    Text("One reminder a day. It is skipped when you have already trained, and "
-                         + "nothing leaves this iPhone.")
+                    Text("One reminder a day. It is skipped when you have already trained. The "
+                         + "coaching cue comes from your own server; nothing is sent to a third party.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -448,6 +492,7 @@ struct SettingsView: View {
                         }
                     }
                     .disabled(endSceneID.isEmpty || isTestingAutomation)
+                    Toggle("Confirm before running a scene", isOn: $confirmScenes)
                     automationTestFeedback
                     Button("Reload scenes") {
                         Task { await loadScenes() }
@@ -455,8 +500,10 @@ struct SettingsView: View {
                 } header: {
                     Text("Home scenes")
                 } footer: {
-                    Text("Scene first, then the Shortcut. Home access is requested when scenes load. "
-                         + "A missing home or scene is skipped, and the workout is never blocked.")
+                    Text("Scene first, then the Shortcut. With confirmation on, a scene asks before "
+                         + "running at workout start or end; the workout starts or finishes without "
+                         + "waiting, and the Shortcut runs after your choice. Home access is requested "
+                         + "when scenes load. A missing home or scene is skipped.")
                 }
                 .task { await loadScenes() }
                 .onChange(of: startSceneID) { _, newValue in
@@ -465,6 +512,9 @@ struct SettingsView: View {
                 }
                 .onChange(of: endSceneID) { _, newValue in
                     WorkoutAutomation.shared.endScene = scenes.first { $0.sceneID == newValue }
+                    model.syncSceneMappingToWatch()
+                }
+                .onChange(of: confirmScenes) { _, _ in
                     model.syncSceneMappingToWatch()
                 }
 
@@ -485,6 +535,34 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                     LabeledContent("App version", value: model.appVersion)
+                    LabeledContent(
+                        "Live Activities",
+                        value: liveActivitiesEnabled ? "On" : "Off"
+                    )
+                    if !liveActivitiesEnabled {
+                        Text("The Lock Screen and Dynamic Island card cannot start while Live "
+                             + "Activities are off for Strength in iOS Settings.")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                        Button("Open iOS Settings") {
+                            guard let url = URL(
+                                string: UIApplication.openSettingsURLString
+                            ) else { return }
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                }
+
+                Section("Diagnostics") {
+                    Button(diagnosticsCopied ? "Copied" : "Copy diagnostics") {
+                        UIPasteboard.general.string = model.diagnosticsText
+                        diagnosticsCopied = true
+                    }
+                    .accessibilityIdentifier("copy-diagnostics")
+                    Text("Build stamps, server route, watch link, sync and HealthKit state as "
+                         + "text for a bug report. No tokens, pairing codes or health values.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section {
@@ -505,6 +583,13 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .onAppear {
+                liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
+            }
             .onChange(of: model.homeServerText) { _, _ in serverSaveMessage = nil }
             .onChange(of: model.awayServerText) { _, _ in serverSaveMessage = nil }
             .onChange(of: model.preferHome) { _, _ in serverSaveMessage = nil }

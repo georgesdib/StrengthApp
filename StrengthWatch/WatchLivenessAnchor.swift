@@ -25,10 +25,18 @@ enum LivenessError: LocalizedError {
 /// session; the simulator runs with the no-op implementation so the state machine is testable.
 @MainActor
 protocol WatchLivenessAnchor {
+    /// Workout write is the required grant for liveness.
     func authorizationStatus() async -> LivenessAuthorization
     func requestAuthorization() async -> LivenessAuthorization
+    /// Workout and effort write separately, so a partial grant is never reported as full access.
+    var authorizationDetail: WatchHealthKitAuthorizationStatus { get }
     func begin(at date: Date) async throws
     func end(at date: Date) async
+}
+
+extension WatchLivenessAnchor {
+    /// A double or foreground-only anchor reports no detail rather than pretending both grants.
+    var authorizationDetail: WatchHealthKitAuthorizationStatus { .unavailable }
 }
 
 @MainActor

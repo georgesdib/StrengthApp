@@ -1,5 +1,6 @@
 import SwiftUI
 import StrengthCore
+import StrengthIntelligence
 
 struct TrainingChatView: View {
     @StateObject private var chat: TrainingChatModel
@@ -25,7 +26,7 @@ struct TrainingChatView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             if chat.messages.isEmpty {
-                                Text("Ask about this week, a lift, a session or readiness.")
+                                Text("Ask about this week, a lift or a session.")
                                     .foregroundStyle(.secondary)
                                 ForEach(TrainingChatModel.suggested, id: \.self) { prompt in
                                     Button(prompt) { Task { await chat.send(prompt) } }
@@ -123,6 +124,7 @@ struct TrainingChatView: View {
                     message.role == .user ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.12),
                     in: RoundedRectangle(cornerRadius: 12)
                 )
+            ModelEstimateBlock(message.estimates)
             if !message.suggestions.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(

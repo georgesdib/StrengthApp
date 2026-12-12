@@ -1,5 +1,6 @@
 import XCTest
 import StrengthCore
+import StrengthIntelligence
 @testable import StrengthApp
 
 @MainActor
@@ -257,7 +258,6 @@ private final class StubChatFacts: ChatFactsProviding, @unchecked Sendable {
     func exerciseProgression(exerciseID: String, windowDays: Int) async throws -> String { "" }
     func weeklyReview(weekEnd: String?) async throws -> String { "" }
     func sessionDetails(workoutID: String) async throws -> String { "" }
-    func readinessStatus(from: String, to: String) async throws -> String { "" }
 
     func longevityAssessment(includeTimeInZone: Bool) async throws -> String {
         fetchCount += 1

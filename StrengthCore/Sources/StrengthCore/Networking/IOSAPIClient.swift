@@ -13,6 +13,10 @@ public struct IOSSession: Equatable {
     }
 }
 
+/// A typed iOS client or server failure.
+///
+/// Server validation fields and messages are preserved so the caller can attach
+/// useful errors to form controls without inventing or rewriting policy.
 public enum APIError: LocalizedError, Equatable {
     case invalidBaseURL(String)
     case invalidPairingCode
@@ -80,8 +84,8 @@ public enum APIError: LocalizedError, Equatable {
         return nil
     }
 
-    /// Field-specific validation messages. The readiness form attaches these to the matching
-    /// input instead of showing one opaque banner.
+    /// Field-specific validation messages, attached to the matching form input instead of
+    /// showing one opaque banner.
     public var fields: [String: String] {
         switch self {
         case .http(_, _, let fields), .server(_, _, _, let fields, _):
@@ -99,6 +103,10 @@ public enum APIError: LocalizedError, Equatable {
 
 // MARK: - Transport
 
+/// The HTTP boundary used by ``IOSAPIClient``.
+///
+/// Implementations may add test or platform-specific behavior, but must return
+/// the original HTTP response and preserve transport failures as thrown errors.
 @MainActor
 public protocol HTTPTransport {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
@@ -313,10 +321,17 @@ public final class IOSAPIClient {
         )
         let response = try await relay.send(request)
         guard response.ok, let data = response.payload else {
+            let message = response.errorMessage ?? "The phone could not relay the request."
+            // A phone that cannot reach the server is a transport failure, not a server
+            // rejection: the watch must keep the operation queued and retry. Only a real
+            // server rejection becomes a conflict.
+            if response.retryable == true {
+                throw APIError.transport(message)
+            }
             throw APIError.server(
                 status: 400,
                 code: "relay_failed",
-                message: response.errorMessage ?? "The phone could not relay the request.",
+                message: message,
                 fields: [:],
                 details: [:]
             )
@@ -522,7 +537,7 @@ public final class IOSAPIClient {
         try await get(path: "api/ios/v1/today", query: [], session: session)
     }
 
-    /// The one AFC-4 review nudge for today, or nil when suppressed or absent.
+    /// Every AFC-4 review nudge for today; empty when all are suppressed or absent.
     public func nudge(session: IOSSession) async throws -> NudgeResponse {
         try await get(path: "api/nudge", query: [], session: session)
     }
@@ -590,61 +605,35 @@ public final class IOSAPIClient {
         )
     }
 
-    /// The effective readiness registry schema. The phone form renders from this; the server
-    /// remains authoritative for validation and scoring.
-    public func readinessSchema(session: IOSSession) async throws -> ReadinessSchema {
-        try await get(
-            path: "api/ios/v1/readiness/schema",
-            query: [],
-            session: session
-        )
-    }
-
-    public func writeReadiness(
-        _ body: ReadinessWriteRequest,
+    public func writeIllness(
+        _ body: IllnessWriteRequest,
         session: IOSSession,
         idempotencyKey: String
-    ) async throws -> ReadinessPayload {
+    ) async throws -> IllnessResponse {
         try await post(
-            path: "api/ios/v1/readiness",
+            path: "api/ios/v1/illness",
             body: body,
-            kind: .readiness,
+            kind: .illness,
             targetId: nil,
             session: session,
             idempotencyKey: idempotencyKey
         )
     }
 
-    public func importHealthKitReadiness(
-        _ body: HealthKitReadinessRequest,
+    /// Uploads bodyweight-only HealthKit samples. The server keeps the route name for
+    /// compatibility, but the body contains no HRV or resting-heart-rate samples.
+    public func importHealthKitBodyweight(
+        _ body: HealthKitBodyweightRequest,
         session: IOSSession,
         idempotencyKey: String
-    ) async throws -> ReadinessPayload {
+    ) async throws -> HealthKitBodyweightUploadResult {
         try await post(
             path: "api/ios/v1/healthkit/readiness",
             body: body,
-            kind: .healthkitReadiness,
+            kind: .healthkitBodyweight,
             targetId: nil,
             session: session,
             idempotencyKey: idempotencyKey
-        )
-    }
-
-    /// Uploads dated recovery-HRV nights. Not journaled: the server deduplicates by sample id,
-    /// so a failed page is simply sent again on the next pass.
-    public func importRecoveryHRV(
-        _ body: RecoveryHRVRequest,
-        session: IOSSession,
-        idempotencyKey: String
-    ) async throws -> RecoveryHRVUploadResult {
-        try await post(
-            path: "api/ios/v1/healthkit/hrv-recovery",
-            body: body,
-            kind: .healthkitReadiness,
-            targetId: nil,
-            session: session,
-            idempotencyKey: idempotencyKey,
-            journaling: false
         )
     }
 
@@ -695,6 +684,41 @@ public final class IOSAPIClient {
             targetId: nil,
             session: session,
             idempotencyKey: idempotencyKey
+        )
+    }
+
+    /// Decide a scheduled deload from Today, before any preset request exists. The server
+    /// records it as "unissued"; the next prescription spends a deferral (DEC-PROGRAMME-19).
+    public func decideScheduledDeload(
+        _ body: ScheduledDeloadDecisionRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> ScheduledDeloadDecisionAck {
+        try await post(
+            path: "api/ios/v1/deload/decision",
+            body: body,
+            kind: .prescription,
+            targetId: nil,
+            session: session,
+            idempotencyKey: idempotencyKey,
+            journaling: false
+        )
+    }
+
+    /// Move the scheduled deload week from Today; the cycle re-anchors to the chosen date.
+    public func postponeScheduledDeload(
+        _ body: ScheduledDeloadPostponeRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> ScheduledDeloadPostponeAck {
+        try await post(
+            path: "api/ios/v1/deload/postpone",
+            body: body,
+            kind: .prescription,
+            targetId: nil,
+            session: session,
+            idempotencyKey: idempotencyKey,
+            journaling: false
         )
     }
 
@@ -1114,7 +1138,7 @@ public final class IOSAPIClient {
         return try await post(
             path: "api/intelligence/explain",
             body: Body(question: question),
-            kind: .readiness,
+            kind: .explain,
             targetId: nil,
             session: session,
             idempotencyKey: UUID().uuidString,
@@ -1162,24 +1186,6 @@ public final class IOSAPIClient {
             path: "api/ios/v1/intelligence/exercises/\(exerciseID)/progression",
             query: query,
             session: session
-        )
-    }
-
-    public func readinessHistory(
-        session: IOSSession,
-        from: String,
-        to: String,
-        fields: [String]? = nil
-    ) async throws -> IntelligenceEnvelope {
-        var query = [
-            URLQueryItem(name: "from", value: from),
-            URLQueryItem(name: "to", value: to),
-        ]
-        if let fields, !fields.isEmpty {
-            query.append(URLQueryItem(name: "fields", value: fields.joined(separator: ",")))
-        }
-        return try await get(
-            path: "api/ios/v1/intelligence/readiness", query: query, session: session
         )
     }
 
@@ -1236,6 +1242,25 @@ public final class IOSAPIClient {
         if let sessionID { query.append(URLQueryItem(name: "session_id", value: sessionID)) }
         return try await get(
             path: "api/ios/v1/intelligence/session-details", query: query, session: session
+        )
+    }
+
+    /// The health-class companion to `session-details`: the same session envelope plus the
+    /// athlete's notes, post-lift form ratings and session-day symptoms. Facts only — the route
+    /// never calls a model, and the caller owns any disclosure before sending them onward.
+    public func intelligenceSessionReviewFacts(
+        session: IOSSession,
+        workoutID: String? = nil,
+        sessionID: String? = nil,
+        includeRatios: Bool = false
+    ) async throws -> IntelligenceEnvelope {
+        var query = [URLQueryItem(name: "include_ratios", value: includeRatios ? "true" : "false")]
+        if let workoutID { query.append(URLQueryItem(name: "workout_id", value: workoutID)) }
+        if let sessionID { query.append(URLQueryItem(name: "session_id", value: sessionID)) }
+        return try await get(
+            path: "api/ios/v1/intelligence/session-review-facts",
+            query: query,
+            session: session
         )
     }
 

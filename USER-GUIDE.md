@@ -7,12 +7,12 @@ engine are documented separately in the
 ## 1. What the app does
 
 StrengthApp is a companion for one local strength-coach server. Python remains the authority for
-readiness scoring, prescriptions, loads, sets, e1RM, volume and training decisions. The phone
-displays those results and records what actually happened during a workout.
+prescriptions, loads, sets, e1RM, volume and training decisions. The phone displays those results
+and records what actually happened during a workout.
 
 The core loop is:
 
-1. Review readiness and today's prescription.
+1. Review today's prescription.
 2. Start the workout on the phone.
 3. Record each set and the rest between working sets.
 4. Finish the workout with session RPE and optional notes.
@@ -25,7 +25,7 @@ The app is not a cloud service and does not replace the server's training rules.
 You need:
 
 - the server running strength-coach web and reachable from the phone;
-- an iOS 27.0 or newer iPhone;
+- an iOS 27.3 or newer iPhone;
 - a build signed for your phone (the personal-team build expires after seven days);
 - a one-use pairing code from the server.
 
@@ -76,12 +76,17 @@ Both addresses should normally point at the same paired server/database. Changin
 server may require pairing again. A Tailscale HTTPS URL should use the MagicDNS hostname, not a
 raw 100.x address.
 
+The **Web** tab opens that active server's web UI in the tab. It is unauthenticated and does not
+receive the app's Keychain credential. The bottom tab bar is hidden while viewing Web, and the web
+page fills the available space. Keep the server on a trusted network; do not expose its web UI to
+the public Internet.
+
 ## 4. Daily workout flow
 
-1. Open **Today** and review readiness and the prescription. A **Review** card may show one
+1. Open **Today** and review the prescription. A **Review** card may show one
    coaching nudge at a time (for example a scheduled deload or an active competition window);
-   **Snooze 14 days** or **Dismiss** records the decision on the server, and the card returns when
-   the underlying state changes. The read-only **Programme** card
+   **Snooze 14 days** or **Dismiss** changes notification visibility only, not the underlying
+   training decision. The card returns when its nudge rule allows it. The read-only **Programme** card
    shows the trained week, the DUP cycle, the deload status with its calendar week, and the
    competition date/countdown. Trained week and deload week are different definitions: trained
    weeks count only weeks with a session, while the deload calendar counts every week since the
@@ -93,13 +98,24 @@ raw 100.x address.
    with a recorded reason; required marks an unexpected fallback as unsatisfied, but the plan stays
    startable. **Technique throttle (main work)** asks the server to lighten main-work loads for
    this session only; the issued plan marks the affected exercises and explains why. The server
-   owns eligibility and every load.
+   owns eligibility and every load. If the server asks about a scheduled deload, choose **Accept**,
+   **Defer one prescription**, **Dismiss for this block**, or **Postpone to this date**. Acceptance
+   takes the deload from this plan for the rest of that deload week. Deferral skips the current
+   plan and asks again at the next eligible prescription; dismissal closes only that scheduled
+   block. Postponement moves the deload week to the date you pick and re-anchors the cycle to it,
+   so it is the choice that neither takes the deload nor spends a prescription. Reactive deloads
+   remain automatic and take precedence.
 3. When the plan is ready, open **Review workout** to see every exercise, target set, rep range,
-   load, RIR, any velocity target, rest and any warnings. **Start workout** is on that screen, so the plan is always
+   load, RIR, any velocity target, rest and any warnings. Plans with multiple target groups show
+   each group separately and in order. **Start workout** is on that screen, so the plan is always
    visible before it is consumed. The server issues the plan; the phone never invents plan content.
+   Starting on the phone also opens the same session on the Apple Watch: the watch adopts the
+   running workout instead of offering a second start. This uses the local phone-watch link, so it
+   also works when the home server is unreachable; finishing on the phone stops the watch too.
 4. Open an exercise and tap **Start set** before the set. The first set starts the exercise;
    the exercise stays open until you end it, and starting a set in another exercise leaves the
-   first one open, which is how a superset is recorded.
+   first one open, which is how a superset is recorded. The exercise screen shows this exercise's
+   recent completed sets, so the next load and reps can be judged against real history.
 5. Enter load, reps and RIR. When the plan gives the lift a velocity target, it is shown beside
    RIR on the phone and the watch; optional mean and per-rep velocity are offered, and bodyweight
    work is not asked for them. The rest
@@ -109,7 +125,7 @@ raw 100.x address.
    at 20 kg, or the first warm-up when that is lighter). Warm-up rows are optional: skipping them
    and logging the working sets is valid. To record one, tap **Start set** on its warm-up row: it
    fills that row's load and reps, and RIR 6 is what records the set as a warm-up.
-   A working set starts the rest timer automatically; logged warm-ups (RIR 6) do not.
+   Every logged set, warm-ups included, starts the rest timer automatically.
 7. A saved set has **Edit**: saving appends one correction and keeps the set's server identity.
    **Remove set** is a separate action; it never resurrects or re-adds a set.
 8. Repeat for the remaining sets and exercises. If the server becomes unreachable after a
@@ -125,26 +141,15 @@ raw 100.x address.
 11. The same report is available later from the session's **History** detail. An imported session
     with no workout record explains that no report exists.
 
-### Logging readiness
+### Illness
 
-**Today → Log readiness** renders the server's effective readiness registry: only enabled metrics,
-in the registry's order, with its labels, 1–5 scales, units and direction. A red **\*** marks the
-fields named by the registry's required-one-of rule (normally sleep or energy). The form checks
-the minimum number of core fields before it submits, but that check is a convenience: the server
-still validates every value, and any field error it returns is shown on the matching input.
-
-![Schema-driven readiness form with registry order, scales and required-one-of marks](docs/images/readiness-registry-form.png)
-
-Bodyweight and the wearable score are separate, non-registry inputs and are sent with the
-readiness values. HealthKit HRV, resting heart rate and bodyweight are shown on the same form; a
-manual value wins.
-
-![Readiness form filled in before saving](docs/images/readiness-registry-filled.png)
-
-The app caches the last schema it received. If the server is unreachable, the form uses that
-cached schema, or the fixed seeded fields when no cache exists, and says so at the top. A metric
-added to the server registry after the cache was written cannot be entered offline; the app does
-not invent a value for it, and it appears after the next successful sync.
+Today's **Illness** section carries the server's illness state. **I'm ill** starts an episode, after
+a confirmation so a stray tap cannot do it, and **I'm better** ends it; the state survives days
+and does not expire at midnight. It drives
+the Today coaching cue, and while an episode is active **Request workout** asks for a choice: a
+recovery session (the reduced-volume minimum session, no top set, cited as MOD-ILL-001) or
+training normally. The app never hides a rest day; the choice is explicit and recorded with the
+plan.
 
 ### Substituting and adding work
 
@@ -189,27 +194,50 @@ The timer uses the prescription's rest seconds when available.
 
 - It displays prescribed rest and counts down above the tab bar, on Today and every other tab,
   so leaving the workout does not hide it.
+- For every set, including a warm-up, the countdown starts at your **first edit** of the sheet,
+  so the time you spend entering the numbers is rest rather than part of the set. Saving without
+  an edit falls back to when the sheet opened; cancelling the sheet ends a rest it started.
 - **Skip** ends the rest early.
 - **+15 s** extends the timer.
 - Starting the next set also ends the current rest.
-- When rest finishes, the timer dismisses itself and the app records the actual interval.
+- When rest finishes, the timer dismisses itself, plays an audible chime, and the app records the
+  actual interval.
 - The interval survives a relaunch: a rest that ended while the app was closed is recorded at the
   time it actually ended, not when the app next opened.
 
 ### Lock Screen and Control Center
 
-A rest that starts on the Apple Watch is mirrored to the phone: the same countdown appears on the
-Lock Screen and in the Dynamic Island, with **Rest on Apple Watch** instead of the buttons, because
-the wrist owns the interval and ends it.
+The phone shows one Live Activity card for the whole workout on the Lock Screen and in the Dynamic
+Island. During a rest it shows the countdown; between rests it shows the active state, **Next set
+on iPhone** or **Next set on Apple Watch**. The countdown is drawn by the system from the rest's end
+time, so it stays correct with the app closed. **+15 s** and **Skip** are buttons on a phone-owned
+rest; a rest owned by the Apple Watch shows **Rest on Apple Watch** instead, because the wrist owns
+the interval and ends it. The compact Island shows the timer only.
 
-While a rest is running, the phone shows a Live Activity countdown on the Lock Screen and in the
-Dynamic Island. The countdown is drawn by the system from the rest's end time, so it stays correct
-with the app closed. **+15 s** and **Skip** are buttons on the Lock Screen card and in the expanded
-Dynamic Island: they act at the tap without opening the app or unlocking the phone, and the app
-records the extension or the skip when it next runs. The compact Island shows the timer only.
+iOS only lets a Live Activity *start* while the app is in the foreground, so a workout running on
+the Apple Watch uses one extra step for the first rest:
+
+- if the phone app is not open, the phone posts a **Rest on Apple Watch** notification instead of
+  starting the card, and the notification is replaced at each rest until a card exists;
+- tap the notification (or its **Show countdown** action) to open the app and start the workout
+  card, anchored to the rest's original end time so the countdown is correct even if the tap was
+  late; if the **Workout card** control is in Control Center or on the Action button, it starts the
+  same countdown without opening the app;
+- after that the card stays for the workout and later rests, extensions and skips update it in the
+  background with no further taps or notifications;
+- if the app is already open when the watch reports a rest, the card starts directly;
+- the card ends when the workout finishes or is abandoned, and a phone-owned rest takes precedence
+  over a watch rest.
+
+The card is not a substitute for the watch: the wrist still shows and ends its own rest. If
+notifications are denied, the phone has no way to prompt you, but the watch notification and the
+watch screen still work.
 
 Settings → Control Center (or the Action button) can host the **Strength** control. It opens the
-running workout; it does not record a set or change a rest on its own.
+running workout; it does not record a set or change a rest on its own. There is also a **Workout
+card** control: it starts the workout card without opening the app, but only when the phone already
+knows about an active workout (it does nothing on a blank Today screen). Starting the card this way
+means later watch rests update it in the background with no notification tap.
 
 The timer is descriptive. It does not change the next prescription or declare the session
 compliant.
@@ -217,16 +245,20 @@ compliant.
 ### Rest alerts
 
 The first rest timer asks for notification permission. If allowed, the app schedules a local
-notification for the rest end:
+notification for the rest end. The same permission lets a watch rest alert the phone when it
+cannot start the workout card:
 
-- the notification plays the system sound and follows the phone's vibration/silent settings;
+- the notification is time-sensitive, plays the system sound and follows the phone's
+  vibration/silent settings, so a Focus mode does not silently delay it;
 - it carries a **Done** action; tapping either the action or the notification opens the app and
   clears the alert (it does not yet deep-link directly into the active workout);
 - extension reschedules the notification;
 - skip/finish cancels it.
 
-While the app is active, completion also uses an in-app haptic and sound. If notifications are
-denied, the in-app timer still works. If the app is force-quit, the timer state is lost and no
+While the app is active, completion also uses an in-app haptic and a two-note chime. The chime
+plays through the media volume even when the Ring/Silent switch is silent, so it is audible in a
+gym; it does not override a phone whose media volume is at zero. If notifications are denied, the
+in-app timer and chime still work. If the app is force-quit, the timer state is lost and no
 rest-completion event is fabricated.
 
 ## 5. Offline use
@@ -252,39 +284,55 @@ The app keeps the active workout and pending operations on the phone before ackn
 - If execution timing could not be recorded while recovery was unavailable, Today and the workout
   screen show **Execution timing** rather than silently dropping it.
 
-Fresh readiness scoring, prescription generation and server authority are not available offline.
-Readiness entry itself still works: the form uses its cached schema (or the fixed seeded fields),
-the attempted write is journaled like the other Phase 2 mutations, and the authoritative score
-refreshes when the server confirms it. Offline records are performed-work capture, not a new
-prescription.
+Fresh prescription generation and server authority are not available offline. Offline records
+are performed-work capture, not a new prescription.
 
-## 6. History and execution timeline
+## 6. History and execution timing
 
 Completed sessions in **History** show:
 
 - the session facts, sets and duration;
 - a recorded execution section when execution events exist;
 - active lifting, recorded rest, transition and total elapsed time;
-- set durations;
-- prescribed versus actual rest and deviation;
-- a chronological event timeline;
 - missing-timestamp indicators.
 
-Older or imported sessions without execution events show that the timeline is unavailable. The
-app does not invent starts, ends or rest periods. These are observations, not fatigue, readiness
-or compliance scores.
+Older or imported sessions without execution events show that execution timing is unavailable.
+The app does not invent starts, ends or rest periods. These are observations, not fatigue or
+compliance scores.
 
-The server's web UI **History → Details** shows the same read-only execution timeline for
-completed workouts.
+Per-set durations, the prescribed-versus-actual rest comparison and the event-by-event timeline
+are not shown in the iPhone app; the server's web UI **History → Details** remains the place to
+inspect them.
+
+**Critique Workout** sits in the same **Coaching report** section of a session. It writes a short
+critique in three parts — how it went, what to adjust, and one priority for the next session —
+from the server's facts for that workout. The words come from the model configured for Chat
+(Settings → Chat): the on-device model sends nothing off the iPhone, while DeepSeek receives the
+workout facts. The sheet names the model it used. The critique is guidance to read, not a training
+decision: it never changes a load, set or plan, and it is not stored as a report.
+
+When the on-device model writes the critique it also reads the session's own review facts: the
+athlete's session and workout notes, post-lift form ratings (1 to 5) and any symptoms logged that
+day, from the server's read-only session-review-facts route. Those health facts stay on the
+iPhone. They are not fetched, and never sent, when DeepSeek is selected — the existing health
+toggle covers cardio and VO₂max data and is not consent for notes or symptoms.
+
+Below the critique, a chat box answers follow-up questions about that session. It uses the same
+model and the same facts, and the answers are guidance to read, never applied. The conversation
+is session-only: closing the sheet, or asking for a new critique, discards it.
 
 ## 7. Progress and Exercise Library
 
 - **Progress** shows the server's descriptive dashboard: sRPE coverage, performance points,
-  weekly volume, attendance and back-symptom summary over the selected window.
+  weekly volume, attendance and the current symptom reading for every region that has one —
+  newest first, with a severity label. This is a current picture, not a history: a region drops
+  out of the list once its latest reading is "None", and the section says "None logged." when no
+  region is active.
 - **Progress → Weekly review** shows the server's deterministic Monday–Sunday package: activity,
-  adherence, sessions, main-lift progression, volume, readiness coverage, programme state and up to
-  two gated observations, with coverage and limitations. It is read-only and has no model; an empty
-  week says so instead of showing zeros.
+  adherence, sessions, main-lift progression, volume, programme state and up to two gated
+  observations, with coverage and limitations. It is read-only and has no model; an empty
+  week says so instead of showing zeros. The status line and the volume badge explain their own
+  labels in place; attendance is target-based, with no planned-session calendar.
 - **Settings → Exercises** provides a searchable catalogue, exercise configuration, server e1RM
   and paginated working-set history.
 - Catalogue/configuration is cached for the app session; entering an exercise fetches e1RM and
@@ -295,58 +343,91 @@ Exercise information is read-only. The training rules and prescription engine ar
 ### Siri and Shortcuts
 
 Siri answers the app's read-only training questions — training overview, last workout, average
-workout duration, weekly review and one exercise's progression — on the iPhone and Apple Watch.
-On the phone, the same actions appear in the Shortcuts app, and each one returns the sentence it
-speaks as its output, so a shortcut can pass the answer to a later action, display it, or branch
-on it. **Start Workout** and **Finish Workout** return their status message in the same way; they
-also open the app, where the workout is started or finished by hand.
+workout duration, weekly review and one exercise's progression — without opening the app. On the
+phone, the same actions appear in the Shortcuts app, and each one returns the sentence it speaks
+as its output, so a shortcut can pass the answer to a later action, display it, or branch on it.
+
+Siri can also **write** the same server-backed record the app writes: accept/defer/dismiss a
+scheduled deload, set plan preferences (session type, minimum session, top-set structure,
+technique throttle), substitute or add an exercise during a workout,
+log/correct/remove a set, rate form, and finish a workout. These requests open the app, where the
+values are read back and confirmed before anything is sent; the server validates them exactly as
+it validates the app's own writes, and a queued offline write is reported as queued rather than
+confirmed. **Start Workout** starts a plan the phone has already requested, and **Finish Workout**
+opens the running workout for sRPE and the finish action.
+
+If a request is ambiguous or the phone is not paired, Siri says so or opens the relevant app form
+instead of guessing. A model estimate is never turned into a load, set or plan decision (see
+below).
 
 ## 8. HealthKit
 
-HealthKit readiness is optional and off by default. When enabled, the app reads only:
+HealthKit sync is one opt-in switch in Settings, off by default. Turning it on asks HealthKit for
+bodyweight, the recorded-activity types and permission to save one workout; the sync then runs
+automatically at most once per day when you open the app, and **Sync now** in Settings (or on the
+Cardio screen) forces another run. There is no import button on Today. The full Health access
+request is made only by the switch and **Sync now**; the automatic daily sync never prompts. The
+finish path asks only for the workout write when HealthKit has no decision yet, so a session can
+be saved even if the sync switch was never turned on. If the save is refused or fails, the session
+report and **Settings → HealthKit** say why instead of failing silently.
 
-- heart-rate variability (SDNN) — readiness uses a **recovery value per night**: the median of
-  that day's readings taken before 10:00. A morning with no reading has no HRV for that day; a
-  daytime reading is kept for the record but does not drive readiness;
-- resting heart rate;
-- bodyweight.
+The bodyweight half sends the newest eligible bodyweight sample, at most 30 days old, to the
+server's existing bodyweight endpoint. The recorded-activity half sends the workouts, workout heart
+rate, active energy, VO₂max estimates, steps per day and sitting time the app reads from Health.
+It does not read or upload HRV or resting heart rate, and it does not import sleep. The same sample
+is not re-posted once the server has it, and nothing is backfilled.
 
-Manual readiness takes precedence over HealthKit, which takes precedence over imported
-readiness. The app never writes to HealthKit and does not import sleep. The recovery series is
-backfilled once from Health (up to five years) and then updated nightly; the import runs on an app
-refresh and after enabling HealthKit.
-
-A separate, opt-in activity sync sends the workouts, workout heart rate, active energy, VO₂max
-estimates, steps per day and sitting time the app reads from Health. Steps and sitting travel as
+Steps and sitting travel as
 **one value per completed calendar week (Monday to Sunday)**: the phone averages those seven days
 and sends the mean, because both are periodic assessments rather than daily state. Sitting is derived as 24 hours
 minus Apple Watch stand time, so it only exists for days a watch was worn — an iPhone-only athlete
-records no sitting value at all, which is missing rather than zero. Neither value changes a load,
-a prescription or a readiness score.
+records no sitting value at all, which is missing rather than zero. Neither value changes a load
+or a prescription.
 
-**Workout heart rate is read only on Apple Watch**, for the live session display. The watch saves
-one HealthKit workout for a session it ran; the phone saves one when it finishes a session, so a
-session finished on both can leave two. The app never deletes or merges them, and training data
-still comes from the server's recorded sets.
+**Workout heart rate is read only on Apple Watch**, for the live session display. The watch also
+reads your workouts, only to check whether this session's Health record already exists before
+saving a second one. The device that actually recorded the session owns the HealthKit workout:
+the watch saves its own record with the heart rate and active energy, including when you finish on
+the phone, and the phone then does not write a second, sample-less one. The phone writes only when
+the watch was not recording, or when it cannot hand the save to the watch. If the watch cannot
+finish its save, it tells the phone, which writes a minimal record so the session is not missing
+from Health. The watch briefly holds **Try again** while the phone's save is acknowledged, then
+says **Saved on iPhone without heart rate** rather than **Saved to Health**. If both devices finish
+independently before either knows, two records are possible; the app never deletes or merges them,
+and training data still comes from the server's recorded sets.
 
 ## 9. Settings and maintenance
 
 - **Home/Away server** — addresses and preference.
 - **Exercise Library** — catalogue and history.
-- **Apple Watch** — pair, replace or revoke the watch credential.
-- **HealthKit** — opt-in readiness import.
+- **Apple Watch** — pair, replace or revoke the watch credential; shows installed, reachable,
+  the watch's reported build and whether the plan reached the watch, with a fix when the link
+  needs attention.
+- **HealthKit** — one opt-in sync for bodyweight and recorded activity, with Sync now.
+- **Workout automation** — start and end Shortcuts and Home scenes, with an option to confirm a
+  scene before it runs.
 - **Daily reminder** — one nudge a day at a time you choose.
 - **Today summary** — the two-part prose block at the top of Today.
+- **Live Activities** — whether the Lock Screen and Dynamic Island workout card can start; when
+  iOS has it off for Strength, the row links straight to the iOS setting.
+- **Model estimates** — labelled model numbers beside the plan's values, on by default.
+- **Diagnostics** — copies the build stamps, server route, watch-link state, sync state and
+  HealthKit state as text for a bug report. It contains no tokens, pairing codes or health values.
 - **Forget this device** — removes the local token; the server-side device record is managed
   separately with the server CLI.
 
 ### Today summary
 
 The top of **Today** can carry a short block in two parts: **Where you stand**, a plain summary of
-your readiness and the session in front of you, and **Nudge**, a line or two of encouragement. It uses
-the same model you selected for Chat: Apple Intelligence on the iPhone, or DeepSeek.
+the session in front of you and your recent training, and **Nudge**, a line or two of direct
+coaching from the server's coaching cue. It uses the same model you selected for Chat: Apple Intelligence on the
+iPhone, or DeepSeek. The model writes the Nudge from the cue; when the model is unavailable, the cue
+is shown as written. Once you finish a workout, the facts include the session you actually
+completed — the working sets, tonnage, duration and main lifts from your server — so **Where you
+stand** discusses that workout instead of a plan that has already been consumed.
 
-With DeepSeek selected, loading the card sends your readiness and four-week training facts to DeepSeek.
+With DeepSeek selected, loading the card sends the day's coaching cue and four-week training
+facts to DeepSeek.
 Plan details travel only while **Include plan and prescription data** is on. The footer under the card
 always names the model that wrote it, so you can tell at a glance where the words came from. If the
 selected model is unavailable — Apple Intelligence off, or no DeepSeek key saved — the card says so and
@@ -362,25 +443,48 @@ no consent. VO₂max is shown with its value, units, date, source and a **curren
 moderate-equivalent minutes is described as **above** the reference band, never as excessive. The
 chat uses the same health consent: with it off, the model cannot receive or call the longevity tool.
 
+### Model estimates
+
+Chat, the explanations and the Today summary can show a labelled **Model estimates — not used for
+your plan** block. It appears only when the model worked out a number of its own, such as a projected
+e1RM or a load. Each row names the number, the model and the time; where the plan already has a
+value, that value is shown first with the estimate beside it.
+
+An estimate is never applied: it cannot change a load, a prescription or a plan selection, and it
+is not saved as a training result. A number the model could not line up with the
+facts is named under the explanation rather than presented as fact. Turn the block off under
+**Settings → Model estimates**; the authoritative answer is unchanged.
+
+Siri can make a fresh estimate only for an exercise's e1RM or today's server-planned load. It shows the authoritative value first, then labels the model estimate
+**not used for your plan** with the model and generation time. Siri does not reuse an estimate from
+chat or Today. StrengthApp opens to display estimate results; an unsupported estimate request is
+handled in the app. A missing key, unavailable model, timeout, or offline model call leaves the
+authoritative answer unchanged. DeepSeek uses the existing chat consent and the plan/health
+consent appropriate to the facts.
+
 ### Daily reminder
 
 Turn on **Settings → Daily reminder** and choose a time. At that time the app posts one local
-notification that names a concrete fact from your record — a planned session, its lead lift and load,
-or a missing readiness entry — and asks you to train. The wording is written on the iPhone: by Apple
-Intelligence when it is available, otherwise from the built-in text. Nothing is sent to a server.
-
-A readiness entry with too few answers to form a score is not treated as done: the reminder asks
-you to finish it, and tapping it opens the readiness form.
+notification that names a concrete fact from your record — for example a planned session and its
+lead lift or a volume shortfall — and asks you to act. The wording is written on the iPhone from a
+coaching cue chosen by your server: by Apple Intelligence when it is available, otherwise the cue
+ships as written. The cue is computed from today's plan and your recent training; it is a
+restatement of decisions the server has already made, not a new training rule. Your data stays on your own server and this iPhone; nothing
+is sent to a third party.
 
 The reminder is skipped on a day you have already trained. If you train on the watch only and never
 open the phone, the phone cannot see the session, so the reminder may still arrive. Tapping the
-notification opens Today; **Log readiness** opens the readiness form directly. If notifications are
-off for the app, the Settings row says so instead of pretending the reminder is armed.
+notification opens Today. If notifications are off for the app, the Settings row says so instead of
+pretending the reminder is armed.
 
 **Why the wording is sometimes plain.** The message is written by Apple Intelligence when it is
 available. When it is not — Apple Intelligence off, the model still downloading, or a generation that
-failed or ran long — the app sends built-in wording instead of guessing. Settings shows a
+failed or ran long — the app sends your server's coaching cue instead of guessing. Settings shows a
 **Last reminder** line saying which happened and why, so a plain message is never a mystery.
+
+**How far a cue reaches.** A one-day cue is for today only. A training cue such as a volume
+shortfall can stay valid through the end of the week, so the following days' reminders carry the
+same fact until the week closes or the app re-arms with a newer cue.
 
 **Mirroring to the watch.** The reminder is an iPhone notification, so the Apple Watch shows it only
 under Apple's mirroring rules: the iPhone must be locked or asleep, and the watch unlocked and on your
@@ -395,7 +499,8 @@ follows the Away route.
 1. Install and open Strength on the Apple Watch once, then keep both apps open.
 2. On the iPhone, open **Settings → Apple Watch**.
 3. Tap **Pair Apple Watch**. The status changes from *Waiting for Apple Watch* to *Paired* when
-   the watch acknowledges the credential.
+   the watch acknowledges the credential. Pairing also asks for notification permission, which
+   lets a watch rest alert the phone when the app is not open.
 4. If the status stays waiting, bring the watch near the phone, open both apps and try again.
 
 The watch receives its own server device token. The iPhone keeps that token only until the watch
@@ -409,8 +514,8 @@ token.
 
 The watch runs its own session: fetch the pairing's plan, **Start set**, log load/reps/RIR.
 A warm-up is an ordinary set: tap **Use** on a warm-up row to fill its load and reps, then log it
-with RIR 6. RIR 6 is what records it as warm-up work, so it stays out of working-set volume and
-does not open a rest. When the plan supplies a velocity target it appears beside RIR and in the
+with RIR 6. RIR 6 is what records it as warm-up work, so it stays out of working-set volume, but
+it opens the same rest as any other set. When the plan supplies a velocity target it appears beside RIR and in the
 RIR sheet. Mean velocity is available for external-load work even when the plan has no target; the
 watch records the measurement and the server owns calibration. Time-based exercises
 show seconds (“30s”), not repetitions. The rest starts when you tap **End set**, so the RIR and
@@ -421,19 +526,24 @@ and heart rate show at the top of the exercise screen; heart rate follows the la
 sample and clears after 10 seconds without a new one. The watch saves one HealthKit workout for
 the session and writes the session sRPE as the workout's Apple effort score.
 
+Installing a new watch build replaces the watch app, and watchOS clears its Health permission.
+Open Strength on the watch once after an install and answer the Health prompt there; it appears
+when the app opens, before a workout is started. If it was denied, re-enable it under the watch's
+**Settings → Health → Apps → Strength**.
+
 A swap re-solves the replacement from its own history and calibration: load, warm-up ramps and
 VBT target when available. It never copies the old lift's load. If no load can be derived, the
 replacement shows **Load not set** rather than **bodyweight**, remains startable, and accepts a
-manual load. VBT is optional for external-load work and is measured, not calibrated, by the watch. Capture is local-first: without the
-network the sets queue on the watch and sync when it reconnects.
+manual load. VBT is optional for external-load work and is measured, not calibrated, by the watch. Capture is local-first: **End set** writes the set and starts the rest before any network
+attempt, so a slow or unreachable iPhone never disables the set controls. The set shows as
+**Saved on watch · N pending** and flushes when the iPhone is reachable again; only a real
+server conflict is reported as an error.
 
 Requested a workout for the wrong target? The ready card on Today offers **Request another
 workout**, which supersedes the pending plan; a watch only drops the old plan at its next refresh.
 
-**Today on the watch.** The top line answers how you are: the date, the server's readiness status
-and score, and up to two of the drivers it reports (sleep, HRV, resting heart rate). The watch shows
-those numbers; it never computes them. **Not scored yet** means the day has no score — log readiness
-on the iPhone.
+**Today on the watch.** The top line shows the server date and the plan state; the watch displays
+those values and never computes them.
 
 When there is nothing to start, the screen says why and what fixes it: **No workout today** (request
 one on the iPhone), **Not paired** (open Strength on the iPhone to pair), or **Can't reach your
@@ -441,7 +551,13 @@ Home Server** with the host that was tried. The gear opens **Settings**.
 
 **Home scenes on the watch.** The watch runs the start and end Home scene you chose under
 **Settings → Workout automation** on the iPhone. The choice reaches the watch shortly after you pick
-it. **Watch Settings** (the gear on Today) lists the chosen start and end scene, the result of the
+it.
+
+**Confirming a scene.** A chosen scene asks **Run scene** or **Skip** before it runs, on the phone
+and on the watch, by default. The switch is **Settings → Workout automation → Home scenes →
+Confirm before running a scene**. The workout itself starts or finishes without waiting for the
+answer; the scene, and the Shortcut that follows it, wait for your choice. Turning the switch off
+runs the scene directly. **Watch Settings** (the gear on Today) lists the chosen start and end scene, the result of the
 last run, and a **Test start scene** button. If a scene fails when a session starts, finishes or is
 discarded, the watch names the case on that screen instead of failing silently: **No Home access on
 Apple Watch** (allow Home access when the watch asks, or check the app's HomeKit entitlement),
@@ -489,6 +605,16 @@ timestamp alone is not enough.
 The app records when you tapped Start set and when you saved the set. Time spent with the app
 backgrounded or with a timer suspended can affect the measured interval. Missing events remain
 missing rather than being estimated.
+
+**The app stops opening, or says it cannot be verified**
+
+The build's signing profile has lapsed. A personal team's profile lasts seven days from the day it
+was issued, and reinstalling the app does not renew it: the phone trusts the date inside the
+installed build, so another install of the same build carries the same date. Rebuild and reinstall
+with `scripts/install-iphone.sh`; it prints the profile's expiry before and after the build and
+rebuilds from clean when the profile is close to lapsing. If the date still does not move, the
+profile itself has to be reissued (an expired profile, a device or entitlement change, or the
+Xcode account settings) before a new install can carry a later date.
 
 ## 11. Privacy and safety
 

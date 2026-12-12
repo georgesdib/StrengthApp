@@ -4,11 +4,16 @@ import StrengthCore
 
 struct TodayView: View {
     @ObservedObject var model: AppModel
-    @State private var pendingReadinessAck = false
     @State private var lastIssueKey: String?
-    @State private var lastIssueAck = false
+    @State private var lastIssueIllnessRecovery: Bool?
+    @State private var lastIssueIllnessAck: Bool?
     @State private var lastIssueConfirmations: [String: Bool]?
+    @State private var lastIssueScheduledDeloadDecision: ScheduledDeloadDecisionRequest?
     @State private var lastIssueSettings = PlanSettings()
+    @State private var selectedScheduledDeloadDecision: String?
+    @State private var selectedDropConfirmation: Bool?
+    /// Set while a decision sheet is submitting, so its dismissal cannot clear the new request.
+    @State private var confirmationSubmitted = false
     @State private var draftSettings = PlanSettings()
     @State private var showingPlanSettings = false
     @State private var showingWorkout = false
@@ -16,6 +21,9 @@ struct TodayView: View {
     @State private var startAfterReview = false
     @State private var confirmingDiscardOffline = false
     @State private var showingActiveWorkoutFromIntent = false
+    /// Starting an episode changes the plan flow until the athlete ends it, so a stray tap must
+    /// not do it. The confirmation lives on the button, next to the action it guards.
+    @State private var confirmingIllnessStart = false
 
     var body: some View {
         NavigationStack {
@@ -25,10 +33,38 @@ struct TodayView: View {
                         .id(model.chatModelChoice)
                 }
                 if let header = model.today?.programmeHeader {
-                    ProgrammeHeaderSection(header: header)
+                    ProgrammeHeaderSection(
+                        header: header,
+                        onDecide: { decision in
+                            Task {
+                                await model.decideScheduledDeload(
+                                    decision,
+                                    idempotencyKey: UUID().uuidString.lowercased()
+                                )
+                            }
+                        },
+                        onPostpone: { until in
+                            Task {
+                                await model.postponeScheduledDeload(
+                                    until,
+                                    idempotencyKey: UUID().uuidString.lowercased()
+                                )
+                            }
+                        }
+                    )
                 }
-                if let nudge = model.nudge {
-                    NudgeReviewSection(nudge: nudge, model: model)
+                if !model.reviewNudges.isEmpty {
+                    Section {
+                        ForEach(model.reviewNudges) { nudge in
+                            NudgeReviewCard(nudge: nudge, model: model)
+                            if nudge.id != model.reviewNudges.last?.id {
+                                Divider()
+                            }
+                        }
+                    } header: {
+                        Text("Review")
+                    }
+                    .accessibilityIdentifier("today-nudges")
                 }
                 if let error = model.errorMessage {
                     Section {
@@ -67,6 +103,27 @@ struct TodayView: View {
                         Label(message, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
                         Button("Retry issue") { retryIssue() }
+                    }
+                }
+
+                if case .noSessionAvailable(let info) = model.prescriptionState {
+                    Section("No workout available") {
+                        Label(info.message, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.red)
+                        ForEach(info.reasons.keys.sorted(), id: \.self) { key in
+                            Text("\(Self.label(key)): \(info.reasons[key] ?? "")")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(info.suggestions, id: \.self) { suggestion in
+                            Text("• \(suggestion)")
+                                .font(.footnote)
+                        }
+                        Button("Choose a session") {
+                            draftSettings = model.planSettings
+                            showingPlanSettings = true
+                        }
+                        .accessibilityIdentifier("choose-session-fallback")
                     }
                 }
 
@@ -294,16 +351,27 @@ struct TodayView: View {
                         LabeledContent("Time", value: Self.clockLabel(bootstrap.serverTime))
                         LabeledContent("Time zone", value: bootstrap.serverTimezone)
                     }
+                    LabeledContent("Route", value: model.serverRouteLabel)
+                        .accessibilityIdentifier("today-server-route")
+                    LabeledContent("Last refresh", value: model.lastRefreshText)
+                        .accessibilityIdentifier("today-last-refresh")
+                    LabeledContent("Sync", value: model.syncStatusText)
+                        .accessibilityIdentifier("today-sync-status")
                 }
 
-                Section("Readiness") {
-                    readinessContent
-                }
-
-                if model.bootstrap?.capabilities.healthkitReadiness == true {
-                    Section("HealthKit") {
-                        healthKitContent
+                if let guidance = model.watchPairing.healthGuidance,
+                   model.watchPairing.link != nil {
+                    Section("Apple Watch") {
+                        LabeledContent("Status", value: model.watchPairing.statusText)
+                        Text(guidance)
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .textSelection(.enabled)
                     }
+                }
+
+                Section("Illness") {
+                    illnessContent
                 }
 
                 Section("Active workout") {
@@ -379,22 +447,80 @@ struct TodayView: View {
             } message: {
                 Text("The cached workout and every queued local operation will be removed. Nothing unsent will reach the server.")
             }
-            .alert("Readiness is not score-ready", isPresented: showingReadinessPrompt) {
-                Button("Start anyway") { issuePrescription(acknowledge: true) }
+            .alert("Illness episode is active", isPresented: showingIllnessPrompt) {
+                Button("Recovery session") {
+                    issuePrescription(illnessRecovery: true)
+                }
+                Button("Train normally") {
+                    issuePrescription(illnessAck: true)
+                }
                 Button("Cancel", role: .cancel) { model.clearPrescription() }
             } message: {
-                Text(readinessPromptText)
+                Text(illnessPromptText)
             }
-            .confirmationDialog(
-                "Confirm the server's training decision",
-                isPresented: showingConfirmation,
-                titleVisibility: .visible
-            ) {
-                Button("Accept") { issueConfirmation(accept: true) }
-                Button("Proceed without") { issueConfirmation(accept: false) }
-                Button("Cancel", role: .cancel) { model.clearPrescription() }
-            } message: {
-                Text("The server needs a deload or drop decision before issuing the plan.")
+            .sheet(isPresented: showingConfirmation) {
+                NavigationStack {
+                    Form {
+                        if let scheduled = scheduledDeloadConfirmation {
+                            Section("Scheduled deload") {
+                                Text(scheduled["reason"]?.stringValue
+                                     ?? "A scheduled deload is due.")
+                                Text("Defer skips this prescription only. The deload will be offered again at the next eligible prescription. Dismiss skips this scheduled block.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                decisionButton(
+                                    "Accept deload",
+                                    selected: selectedScheduledDeloadDecision == "accept"
+                                ) {
+                                    chooseScheduledDeloadDecision("accept")
+                                }
+                                decisionButton(
+                                    "Defer one prescription",
+                                    selected: selectedScheduledDeloadDecision == "defer"
+                                ) {
+                                    chooseScheduledDeloadDecision("defer")
+                                }
+                                decisionButton(
+                                    "Dismiss for this block",
+                                    selected: selectedScheduledDeloadDecision == "dismiss"
+                                ) {
+                                    chooseScheduledDeloadDecision("dismiss")
+                                }
+                            }
+                        }
+                        if hasDropConfirmation {
+                            Section("Volume drop") {
+                                Text("Choose independently whether to apply the suggested volume drop.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                decisionButton(
+                                    "Apply volume drop",
+                                    selected: selectedDropConfirmation == true
+                                ) {
+                                    chooseDropConfirmation(true)
+                                }
+                                decisionButton(
+                                    "Proceed without volume drop",
+                                    selected: selectedDropConfirmation == false
+                                ) {
+                                    chooseDropConfirmation(false)
+                                }
+                            }
+                        }
+                    }
+                    .navigationTitle("Training decisions")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") {
+                                selectedScheduledDeloadDecision = nil
+                                selectedDropConfirmation = nil
+                                model.clearPrescription()
+                            }
+                        }
+                    }
+                    .onAppear { confirmationSubmitted = false }
+                }
             }
         }
     }
@@ -432,14 +558,6 @@ struct TodayView: View {
                 }
                 .accessibilityIdentifier("resume-workout")
             } else {
-                if model.canWriteReadiness {
-                    NavigationLink {
-                        ReadinessFormView(model: model)
-                    } label: {
-                        Label("Log readiness", systemImage: "heart.text.square")
-                    }
-                    .accessibilityIdentifier("log-readiness")
-                }
                 if model.canPrescribe {
                     if case .generating(let progress) = model.prescriptionState {
                         generatingCard(progress)
@@ -485,6 +603,29 @@ struct TodayView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
+            if let modified = Self.modification(for: issued.plan), modified.applied == true {
+                let injury = Self.isInjuryModified(issued.plan)
+                Divider()
+                Label(
+                    injury ? "Injury-modified session" : (modified.label ?? "Modified session"),
+                    systemImage: injury ? "bandage.fill" : "exclamationmark.triangle.fill"
+                )
+                .font(.subheadline)
+                .foregroundStyle(.orange)
+                .accessibilityIdentifier(injury ? "injury-modified" : "modified-session")
+                if let slots = modified.omittedSlots, !slots.isEmpty {
+                    Text("Omitted: \(slots.map { Self.label($0.slot) }.joined(separator: ", ")). Main lift unchanged.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(slots, id: \.slot) { slot in
+                        if let reason = slot.reason, !reason.isEmpty {
+                            Text("\(Self.label(slot.slot)): \(reason)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
             // Borderless keeps the two buttons independent; the default list style made
             // either tap fire both of them.
             Button {
@@ -510,18 +651,6 @@ struct TodayView: View {
         }
     }
 
-    private var showingReadinessPrompt: Binding<Bool> {
-        Binding(
-            get: {
-                if case .readinessRequired = model.prescriptionState { return true }
-                return false
-            },
-            set: { presented in
-                if !presented { model.clearPrescription() }
-            }
-        )
-    }
-
     private var showingConfirmation: Binding<Bool> {
         Binding(
             get: {
@@ -529,22 +658,55 @@ struct TodayView: View {
                 return false
             },
             set: { presented in
+                if !presented && !confirmationSubmitted { model.clearPrescription() }
+            }
+        )
+    }
+
+    private var showingIllnessPrompt: Binding<Bool> {
+        Binding(
+            get: {
+                if case .illnessDecisionRequired = model.prescriptionState { return true }
+                return false
+            },
+            set: { presented in
                 if !presented { model.clearPrescription() }
             }
         )
     }
 
-    private var readinessPromptText: String {
-        guard case .readinessRequired(let details) = model.prescriptionState else {
+    private var illnessPromptText: String {
+        guard case .illnessDecisionRequired(let details) = model.prescriptionState else {
             return ""
         }
-        let status = details["status"]?.stringValue ?? "unknown"
-        let basis = details["basis"]?.stringValue ?? ""
-        return "The server reports \(status) readiness. \(basis) Start without a score?"
+        let since = details["illness"]?.objectValue?["started_on"]?.stringValue
+        return "An illness episode has been active since \(since ?? "the recorded start"). "
+            + "Build a reduced-volume recovery session, or confirm training normally."
+    }
+
+    private static func illnessLabel(_ illness: IllnessState) -> String {
+        let since = illness.startedOn ?? "—"
+        let day = illness.dayCount.map { " · day \($0)" } ?? ""
+        return "since \(since)\(day)"
     }
 
     nonisolated private static func label(_ value: String) -> String {
         value.replacingOccurrences(of: "_", with: " ").capitalized
+    }
+
+    /// Either omission note: `injury_modified` when an active injury caused it, otherwise the
+    /// server's neutral `modified_session`. Nil when the plan omitted nothing.
+    private static func modification(for plan: PrescriptionPlan) -> SessionModification? {
+        plan.injuryModified ?? plan.modifiedSession
+    }
+
+    /// True only when the server attributed the omission to an active injury link. Plans written
+    /// before `cause` existed keep the injury label when they carry the `injury_modified` key.
+    private static func isInjuryModified(_ plan: PrescriptionPlan) -> Bool {
+        if let injury = plan.injuryModified {
+            return injury.cause == nil || injury.isInjuryCaused
+        }
+        return plan.modifiedSession?.isInjuryCaused == true
     }
 
     private static func progressLabel(_ progress: PlanProgress) -> String {
@@ -589,52 +751,121 @@ struct TodayView: View {
     }
 
     private func beginPrescription(with settings: PlanSettings) {
-        pendingReadinessAck = false
-        lastIssueAck = false
+        lastIssueIllnessRecovery = nil
+        lastIssueIllnessAck = nil
         lastIssueConfirmations = nil
+        lastIssueScheduledDeloadDecision = nil
+        selectedScheduledDeloadDecision = nil
+        selectedDropConfirmation = nil
         lastIssueSettings = settings
         lastIssueKey = UUID().uuidString.lowercased()
         guard let key = lastIssueKey else { return }
         Task {
             await model.issuePrescription(
-                readinessAck: false,
                 settings: settings,
                 idempotencyKey: key
             )
         }
     }
 
-    private func issuePrescription(acknowledge: Bool) {
-        pendingReadinessAck = acknowledge
-        lastIssueAck = acknowledge
+    private func issuePrescription(
+        illnessRecovery: Bool? = nil,
+        illnessAck: Bool? = nil
+    ) {
+        lastIssueIllnessRecovery = illnessRecovery
+        lastIssueIllnessAck = illnessAck
         lastIssueConfirmations = nil
+        lastIssueScheduledDeloadDecision = nil
+        selectedScheduledDeloadDecision = nil
+        selectedDropConfirmation = nil
         lastIssueKey = UUID().uuidString.lowercased()
         guard let key = lastIssueKey else { return }
         Task {
             await model.issuePrescription(
-                readinessAck: acknowledge,
                 settings: lastIssueSettings,
+                illnessRecovery: illnessRecovery,
+                illnessAck: illnessAck,
                 idempotencyKey: key
             )
         }
     }
 
-    private func issueConfirmation(accept: Bool) {
+    private var confirmationDetails: [String: JSONValue]? {
         guard case .confirmationRequired(let details) = model.prescriptionState else {
-            return
+            return nil
         }
-        let keys = details.keys.filter { $0 == "deload" || $0 == "drop" }
-        let confirmations = Dictionary(
-            uniqueKeysWithValues: keys.map { ($0, accept) }
-        )
+        return details
+    }
+
+    private var scheduledDeloadConfirmation: [String: JSONValue]? {
+        confirmationDetails?["scheduled_deload"]?.objectValue
+    }
+
+    private var hasDropConfirmation: Bool {
+        confirmationDetails?["drop"] != nil
+    }
+
+    @ViewBuilder
+    private func decisionButton(
+        _ title: String,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func chooseScheduledDeloadDecision(_ decision: String) {
+        selectedScheduledDeloadDecision = decision
+        submitConfirmationIfComplete()
+    }
+
+    private func chooseDropConfirmation(_ apply: Bool) {
+        selectedDropConfirmation = apply
+        submitConfirmationIfComplete()
+    }
+
+    private func submitConfirmationIfComplete() {
+        guard let details = confirmationDetails else { return }
+        let scheduledDetails = details["scheduled_deload"]?.objectValue
+        if scheduledDetails != nil && selectedScheduledDeloadDecision == nil { return }
+        if details["drop"] != nil && selectedDropConfirmation == nil { return }
+
+        var scheduledRequest: ScheduledDeloadDecisionRequest?
+        if let scheduledDetails {
+            guard let eventId = scheduledDetails["event_id"]?.stringValue,
+                  let choice = selectedScheduledDeloadDecision else { return }
+            let expectedValue = scheduledDetails["decision_id"]?.doubleValue
+            let expectedId = expectedValue.flatMap { value in
+                value.rounded() == value ? Int(exactly: value) : nil
+            }
+            scheduledRequest = ScheduledDeloadDecisionRequest(
+                eventId: eventId,
+                decision: choice,
+                expectedDecisionId: expectedId
+            )
+        }
+        let confirmations = hasDropConfirmation
+            ? ["drop": selectedDropConfirmation ?? false]
+            : nil
         lastIssueConfirmations = confirmations
-        lastIssueAck = pendingReadinessAck
+        lastIssueScheduledDeloadDecision = scheduledRequest
         lastIssueKey = UUID().uuidString.lowercased()
         guard let key = lastIssueKey else { return }
+        confirmationSubmitted = true
+        model.clearPrescription()
         Task {
             await model.issuePrescription(
-                readinessAck: pendingReadinessAck,
                 confirmations: confirmations,
+                scheduledDeloadDecision: scheduledRequest,
                 settings: lastIssueSettings,
                 idempotencyKey: key
             )
@@ -645,104 +876,13 @@ struct TodayView: View {
         guard let key = lastIssueKey else { return }
         Task {
             await model.issuePrescription(
-                readinessAck: lastIssueAck,
                 confirmations: lastIssueConfirmations,
+                scheduledDeloadDecision: lastIssueScheduledDeloadDecision,
                 settings: lastIssueSettings,
+                illnessRecovery: lastIssueIllnessRecovery,
+                illnessAck: lastIssueIllnessAck,
                 idempotencyKey: key
             )
-        }
-    }
-
-    @ViewBuilder
-    private var healthKitContent: some View {
-        if !model.healthKitEnabled {
-            Text("HealthKit readiness is off. Enable it in Settings to import HRV, resting HR and bodyweight.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        } else {
-            if let message = model.healthKitState.message {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-            if let refreshError = model.healthKitRefreshError {
-                Text("Readiness was saved, but the authoritative refresh failed: \(refreshError) Retry refresh; do not import again.")
-                    .font(.footnote)
-                    .foregroundStyle(.orange)
-                    .textSelection(.enabled)
-            }
-            if let payload = model.today?.readiness {
-                healthKitValueRow(
-                    "HRV", field: "hrv_ms", value: payload.hrvMs,
-                    unit: "ms", payload: payload
-                )
-                healthKitValueRow(
-                    "Resting HR", field: "rhr_bpm", value: payload.rhrBpm,
-                    unit: "bpm", payload: payload
-                )
-                healthKitValueRow(
-                    "Bodyweight", field: "bodyweight_kg", value: payload.bodyweightKg,
-                    unit: "kg", payload: payload
-                )
-            }
-            Button {
-                Task { await model.importHealthKit() }
-            } label: {
-                HStack {
-                    Spacer()
-                    if model.isImportingHealthKit {
-                        ProgressView()
-                    } else {
-                        Text("Import from HealthKit")
-                    }
-                    Spacer()
-                }
-            }
-            .accessibilityIdentifier("healthkit-import")
-            .disabled(model.isImportingHealthKit || !model.canUseHealthKit)
-        }
-    }
-
-    @ViewBuilder
-    private func healthKitValueRow(
-        _ label: String,
-        field: String,
-        value: Double?,
-        unit: String,
-        payload: ReadinessPayload
-    ) -> some View {
-        let provenance = payload.healthkit?[field]
-        let source = payload.sources?[field]
-        if let value {
-            LabeledContent(label, value: "\(value.formatted(.number.precision(.fractionLength(0...1)))) \(unit)")
-            if source == "manual", let provenance {
-                Text("Manual selected; HealthKit \(provenance.value.formatted(.number.precision(.fractionLength(0...1)))) \(unit) from \(provenance.sourceName) \(sampleAgeLabel(provenance.sampleAt))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else if let provenance {
-                Text("\(provenance.sourceName) \(sampleAgeLabel(provenance.sampleAt))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        } else {
-            let status = model.healthKitSelection.flatMap {
-                HealthKitReadinessField(rawValue: field).map($0.status(for:))
-            }
-            switch status {
-            case .stale:
-                Text("\(label): stale HealthKit sample")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            default:
-                Text(
-                    field == "hrv_ms"
-                        ? "\(label): no recovery reading"
-                        : "\(label): no sample"
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -752,77 +892,50 @@ struct TodayView: View {
         guard let body = try? JSONSerialization.jsonObject(with: entry.bodyData)
                 as? [String: Any] else { return nil }
         switch entry.kind {
-        case .healthkitReadiness:
+        case .healthkitBodyweight:
             let date = body["date"] as? String ?? "date unknown"
             let fields = (body["samples"] as? [[String: Any]])?
                 .compactMap { $0["field"] as? String } ?? []
             return fields.isEmpty ? date : "\(date) · \(fields.joined(separator: ", "))"
-        case .readiness:
-            let values = body["values"] as? [String: Any] ?? [:]
-            let date = body["date"] as? String
-            let names = values.keys.sorted().joined(separator: ", ")
-            return [date, names].compactMap { $0 }.joined(separator: " · ")
         default:
             return nil
         }
     }
 
-    private func sampleAgeLabel(_ iso: String) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        var date = formatter.date(from: iso)
-        if date == nil {
-            formatter.formatOptions = [.withInternetDateTime]
-            date = formatter.date(from: iso)
-        }
-        guard let date else { return "sample time unknown" }
-        let relative = RelativeDateTimeFormatter()
-        relative.unitsStyle = .short
-        return relative.localizedString(for: date, relativeTo: Date())
-    }
-
     @ViewBuilder
-    private var readinessContent: some View {
-        if let score = model.today?.readinessScore ?? model.today?.readiness?.score {
-            LabeledContent("Status", value: Self.statusLabel(score.status))
-            LabeledContent("Score", value: Self.scoreLabel(score.score))
-            if let basis = score.basis, !basis.isEmpty {
-                Text(basis)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-            if let overrides = score.overrides, !overrides.isEmpty {
-                DisclosureGroup("Manual overrides") {
-                    ForEach(overrides.keys.sorted(), id: \.self) { scope in
-                        if let override = overrides[scope] {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(Self.scopeLabel(scope))
-                                    .font(.subheadline)
-                                if let value = override.value {
-                                    Text("Value: \(value, specifier: "%.2f")")
-                                        .font(.footnote)
-                                }
-                                if let reason = override.reason, !reason.isEmpty {
-                                    Text(reason)
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
+    private var illnessContent: some View {
+        if let illness = model.todayIllness {
+            if illness.active {
+                LabeledContent("Active since", value: Self.illnessLabel(illness))
+                Button("I'm better") {
+                    Task {
+                        await model.recordIllness(
+                            "end",
+                            idempotencyKey: UUID().uuidString.lowercased()
+                        )
                     }
                 }
+                .font(.footnote)
+            } else {
+                Button("I'm ill") {
+                    confirmingIllnessStart = true
+                }
+                .font(.footnote)
+                .alert("Start an illness episode?", isPresented: $confirmingIllnessStart) {
+                    Button("Start episode") {
+                        Task {
+                            await model.recordIllness(
+                                "start",
+                                idempotencyKey: UUID().uuidString.lowercased()
+                            )
+                        }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Request workout will then ask for a recovery session or training "
+                         + "normally. The episode stays active until you mark yourself better.")
+                }
             }
-            if let flags = score.contextFlags, !flags.isEmpty {
-                LabeledContent("Context", value: flags.joined(separator: ", "))
-            }
-            if score.deviceSuppressed == true {
-                Text("Device-derived readiness inputs were suppressed for this day.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
-        } else {
-            Text("No readiness payload yet.")
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -833,27 +946,6 @@ struct TodayView: View {
         return String(parts[1].prefix(5))
     }
 
-    private static func statusLabel(_ status: String) -> String {
-        switch status {
-        case "ready": return "Ready"
-        case "insufficient": return "Insufficient data"
-        case "unknown": return "Unknown"
-        default: return status.capitalized
-        }
-    }
-
-    private static func scoreLabel(_ score: Double?) -> String {
-        guard let score else { return "No score" }
-        return "\(Int((score * 100).rounded()))%"
-    }
-
-    private static func scopeLabel(_ scope: String) -> String {
-        if scope == "global" { return "Global" }
-        if scope.hasPrefix("category:") {
-            return "Category: " + String(scope.dropFirst("category:".count)).capitalized
-        }
-        return scope.capitalized
-    }
 }
 
 // MARK: - Plan settings (R7)
@@ -999,12 +1091,29 @@ struct PlanSettingsView: View {
 
 private struct ProgrammeHeaderSection: View {
     let header: ProgrammeHeader
+    var onDecide: (String) -> Void = { _ in }
+    var onPostpone: (String) -> Void = { _ in }
+    @State private var postponeDate = Calendar.current.date(
+        byAdding: .day, value: 7, to: Date()
+    ) ?? Date()
+
+    private static let isoDay: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        // The picker returns a local midnight; formatting it in UTC would shift the day in
+        // summer time. The server wants the calendar day the athlete chose.
+        formatter.timeZone = .current
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
 
     private var hasContent: Bool {
         header.trainedWeek != nil
             || header.dup != nil
             || header.competition != nil
             || header.deload?.calendarWeek != nil
+            || header.deload?.decision != nil
             || (header.deload?.status != nil && header.deload?.status != "none")
     }
 
@@ -1026,6 +1135,28 @@ private struct ProgrammeHeaderSection: View {
                         Text(reason)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                    }
+                }
+                if let decision = header.deload?.decision {
+                    LabeledContent(
+                        "Scheduled deload decision",
+                        value: scheduledDecisionLabel(decision)
+                    )
+                }
+                if let deload = header.deload, deload.isPendingDecision {
+                    HStack {
+                        Button("Accept deload") { onDecide("accept") }
+                        Button("Defer one prescription") { onDecide("defer") }
+                        Button("Dismiss for this block") { onDecide("dismiss") }
+                    }
+                    .buttonStyle(.borderless)
+                    DatePicker(
+                        "Postpone to",
+                        selection: $postponeDate,
+                        displayedComponents: .date
+                    )
+                    Button("Postpone to this date") {
+                        onPostpone(Self.isoDay.string(from: postponeDate))
                     }
                 }
                 if let competition = header.competition {
@@ -1061,6 +1192,15 @@ private struct ProgrammeHeaderSection: View {
         }
     }
 
+    private func scheduledDecisionLabel(_ decision: String) -> String {
+        switch decision {
+        case "accepted": return "Accepted"
+        case "deferred": return "Deferred; ask again next prescription"
+        case "dismissed": return "Dismissed for this block"
+        default: return decision.capitalized
+        }
+    }
+
     private func competitionLabel(_ competition: ProgrammeHeaderCompetition) -> String {
         var parts: [String] = []
         if let date = competition.date, !date.isEmpty {
@@ -1080,12 +1220,14 @@ private struct ProgrammeHeaderSection: View {
 
 
 
-private struct NudgeReviewSection: View {
+/// One review card. Several can be on Today at once, so the Section lives in the parent and
+/// each card carries its own evidence and its own buttons.
+private struct NudgeReviewCard: View {
     let nudge: Nudge
     @ObservedObject var model: AppModel
 
     var body: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 6) {
             Text(nudge.statement)
                 .font(.subheadline)
             Text("Coaching nudge · " + nudge.family.replacingOccurrences(of: "_", with: " "))
@@ -1102,19 +1244,20 @@ private struct NudgeReviewSection: View {
             }
             HStack {
                 Button("Snooze 14 days") {
-                    Task { await model.snoozeNudge() }
+                    Task { await model.snoozeNudge(nudge) }
                 }
-                .accessibilityIdentifier("nudge-snooze")
+                .accessibilityIdentifier("nudge-snooze-\(nudge.key)")
+                .disabled(model.nudgeDecisionInFlight)
                 Spacer()
                 Button("Dismiss", role: .destructive) {
-                    Task { await model.dismissNudge() }
+                    Task { await model.dismissNudge(nudge) }
                 }
-                .accessibilityIdentifier("nudge-dismiss")
+                .accessibilityIdentifier("nudge-dismiss-\(nudge.key)")
+                .disabled(model.nudgeDecisionInFlight)
             }
-        } header: {
-            Text("Review")
         }
-        .accessibilityIdentifier("today-nudge")
+        .padding(.vertical, 2)
+        .accessibilityIdentifier("today-nudge-\(nudge.key)")
     }
 }
 

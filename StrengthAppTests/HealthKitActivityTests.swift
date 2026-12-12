@@ -57,7 +57,6 @@ final class HealthKitActivitySyncTests: XCTestCase {
         var isAvailable = true
         var lastSyncedAt: Date
         var lastWorkoutAt: Date
-        private(set) var authorizationRequests = 0
         private(set) var preparedIdentities: [String] = []
         private(set) var workoutCommitCount = 0
         private(set) var workoutRejectedKeys: [Set<String>] = []
@@ -70,10 +69,6 @@ final class HealthKitActivitySyncTests: XCTestCase {
             self.batch = batch
             self.lastSyncedAt = now
             self.lastWorkoutAt = now
-        }
-
-        func requestAuthorization() async throws {
-            authorizationRequests += 1
         }
 
         func prepare(for serverIdentity: String) {

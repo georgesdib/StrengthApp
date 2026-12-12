@@ -22,7 +22,7 @@ public enum HealthKitWindowMetric {
 
     /// A completed calendar week, Monday to Sunday. The window excludes today on purpose: a
     /// partial day would make the same window produce a different mean every time it is re-synced.
-    public struct Window: Equatable {
+    public struct Window: Equatable, Sendable {
         /// First day of the window, at local midnight.
         public let start: Date
         /// Last day of the window, at local midnight.

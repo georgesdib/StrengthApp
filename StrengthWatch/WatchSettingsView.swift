@@ -4,6 +4,7 @@ import SwiftUI
 /// Watch-side settings, opened deliberately from Today. The Home scene mapping and the reason a
 /// scene did not run live here: they are setup and diagnostics, not training.
 struct WatchSettingsView: View {
+    @ObservedObject var execution: WatchExecutionController
     @ObservedObject private var scenes = WatchSceneAutomation.shared
     @Environment(\.dismiss) private var dismiss
 
@@ -53,10 +54,49 @@ struct WatchSettingsView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)
                 }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "heart.text.square")
+                            .font(.caption2)
+                        Text("Health access")
+                            .font(.caption2)
+                        Spacer()
+                    }
+                    Text("Workout: \(execution.healthKitAuthorization.workout.label) · "
+                         + "Effort: \(execution.healthKitAuthorization.effort.label)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .accessibilityIdentifier("watch-health-authorization")
+                    if execution.healthKitAuthorization.isPartial {
+                        Text("Partial access: the workout can still run; effort is optional.")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+
+                // The Watch app's install handoff gives up silently, so the build on the wrist
+                // has to be readable there: compare it with the commit that was installed.
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "hammer")
+                            .font(.caption2)
+                        Text("Build")
+                            .font(.caption2)
+                        Spacer()
+                    }
+                    Text(BuildStamp.current)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("watch-build-stamp")
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task {
+            await execution.refreshAuthorizationStatus()
             await scenes.preload()
             scenes.refresh()
         }

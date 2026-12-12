@@ -220,6 +220,30 @@ public final class WatchExecutionEngine {
         return acknowledged + queued
     }
 
+    /// Planned working sets across the plan, as each item states them. Descriptive only.
+    public var plannedSetCount: Int {
+        planItems.reduce(0) { total, item in total + (item.sets ?? 0) }
+    }
+
+    /// Mean RIR of acknowledged and queued working sets, excluding RIR 6 warm-ups and sets with
+    /// no rating. Descriptive only; nil when nothing carries a rating yet.
+    public var averageRir: Double? {
+        var total = 0
+        var count = 0
+        for set in workout?.sets ?? [] {
+            guard let rir = set.rir, rir != 6 else { continue }
+            total += rir
+            count += 1
+        }
+        for operation in pending {
+            guard case .addSet(let body) = operation.body,
+                  let rir = body.rir, rir != 6 else { continue }
+            total += rir
+            count += 1
+        }
+        return count > 0 ? Double(total) / Double(count) : nil
+    }
+
     private let client: IOSAPIClient
     private let store: OfflineCaptureStore
     private var ladder = RetryLadder()
@@ -591,9 +615,19 @@ public final class WatchExecutionEngine {
 
     /// Applies a phone-pushed execution payload: newer only, idle point only, and never when the
     /// phone owns the session (contract §10.2/§10.5).
+    ///
+    /// A payload for a workout this watch is not running is adopted instead: a workout started on
+    /// the phone must continue on the wrist without a second start, which the server refuses with
+    /// `workout_active`. Adoption never replaces a live session or discards queued work.
     @discardableResult
     public func applyRemote(_ payload: RemoteExecutionPayload, deviceID: String?) -> Bool {
-        guard let workout, payload.workoutId == workout.workoutId else { return false }
+        guard let workout else {
+            return adopt(payload, deviceID: deviceID)
+        }
+        guard payload.workoutId == workout.workoutId else {
+            guard canAdoptOverCurrentRecord else { return false }
+            return adopt(payload, deviceID: deviceID)
+        }
         let executionApplied = applyExecutionIfNeeded(payload.execution)
         guard payload.planRevision > (sessionRecord?.planRevision ?? 0) else {
             return executionApplied
@@ -645,6 +679,71 @@ public final class WatchExecutionEngine {
         nextRetryAt = nil
         lastError = nil
         phase = .ready
+    }
+
+    /// Adoption is only safe when no live work can be lost: never during a start/active/finishing
+    /// session or with queued operations, and never over a preserved record that still has work.
+    private var canAdoptOverCurrentRecord: Bool {
+        guard pending.isEmpty else { return false }
+        // Any retained ledger entry belongs to the previous session; adopting must not strand it.
+        if let capture = try? store.load(), !capture.operations.isEmpty { return false }
+        switch phase {
+        case .ready, .finished, .abandoned:
+            return true
+        case .ended:
+            return true
+        case .starting, .active, .finishing, .readOnly:
+            return false
+        }
+    }
+
+    /// Turns a phone-started workout into this watch's session, so the wrist continues the same
+    /// server workout rather than asking the server to start another one.
+    private func adopt(_ payload: RemoteExecutionPayload, deviceID: String?) -> Bool {
+        guard payload.status == "in_progress", canAdoptOverCurrentRecord else { return false }
+        let receivedAt = now()
+        // The phone's start is in the server clock domain; keep that so elapsed time and the
+        // rest countdown are honest even when the watch clock differs.
+        let clock = payload.startedAt
+            .flatMap { ServerClock(serverTimestamp: $0, receivedAt: receivedAt) }
+            .flatMap { $0.isPlausible ? $0 : nil }
+        let startedAt = clock?.serverNow(from: receivedAt) ?? receivedAt
+        let record = WatchSessionRecord(
+            sessionUUID: UUID().uuidString.lowercased(),
+            deviceId: deviceID,
+            startedAt: startedAt,
+            planRevision: payload.planRevision,
+            clockOffsetSeconds: clock?.offset,
+            execution: payload.execution
+        )
+        let detail = WorkoutDetail(
+            workoutId: payload.workoutId,
+            prescriptionId: nil,
+            forDate: nil,
+            sessionType: nil,
+            status: "in_progress",
+            plan: payload.plan,
+            sets: [],
+            forms: [],
+            elapsedSeconds: 0,
+            sessionRpe: nil,
+            startedAt: payload.startedAt ?? ServerClock.encodedISO(startedAt),
+            ownerDeviceId: payload.ownerDeviceId,
+            planRevision: payload.planRevision
+        )
+        do {
+            try mutate { capture in
+                capture.session = record
+                capture.activeWorkout = detail
+            }
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+        phase = .active
+        lastError = nil
+        nextRetryAt = nil
+        return true
     }
 
     private func apply(
@@ -700,7 +799,7 @@ public final class WatchExecutionEngine {
     }
 
     /// Applies a deferred revision once the watch is idle again (contract §10.5).
-    private func applyDeferredPlanIfIdle() {
+    public func applyDeferredPlanIfIdle() {
         guard let deferred = deferredPlan, activeSet == nil else { return }
         deferredPlan = nil
         apply(plan: deferred.plan, revision: deferred.revision)
@@ -750,9 +849,33 @@ public final class WatchExecutionEngine {
         }
         if let finish = capture.session?.finish {
             phase = finish.serverAcked ? .finished : .finishing
+        } else if let status = capture.session?.remotelyEndedStatus {
+            phase = .ended(WatchEndedReason(status: status))
         } else {
             phase = .active
         }
+    }
+
+    /// The phone (which may be offline itself) finished or abandoned this workout. End the
+    /// watch's session locally without saving a Health workout: the phone owns that save. The
+    /// marker is persisted so a relaunch does not resume a workout the phone already ended.
+    @discardableResult
+    public func endRemotely(workoutID: String, status: String) -> Bool {
+        guard workout?.workoutId == workoutID, phase == .active else { return false }
+        do {
+            try mutate { capture in
+                guard var record = capture.session else { return }
+                record.remotelyEndedStatus = status
+                capture.session = record
+            }
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+        phase = .ended(WatchEndedReason(status: status))
+        lastError = nil
+        nextRetryAt = nil
+        return true
     }
 
     // MARK: - Start
@@ -978,31 +1101,129 @@ public final class WatchExecutionEngine {
     }
 
     public func healthKitInput() -> HealthKitInput? {
-        guard let record = sessionRecord, let finish = record.finish else { return nil }
+        guard let record = sessionRecord else { return nil }
+        if let finish = record.finish {
+            return HealthKitInput(
+                sessionUUID: record.sessionUUID,
+                startedAt: record.startedAt,
+                endedAt: finish.endedAt,
+                effort: finish.sessionRpe,
+                state: finish.hkState,
+                attempts: finish.hkAttempts ?? 0,
+                dismissed: finish.hkNoticeDismissed ?? false,
+                effortState: finish.effortState,
+                effortAttempts: finish.effortAttempts
+            )
+        }
+        guard let health = record.remoteHealth else { return nil }
         return HealthKitInput(
             sessionUUID: record.sessionUUID,
             startedAt: record.startedAt,
-            endedAt: finish.endedAt,
-            effort: finish.sessionRpe,
-            state: finish.hkState,
-            attempts: finish.hkAttempts ?? 0,
-            dismissed: finish.hkNoticeDismissed ?? false,
-            effortState: finish.effortState,
-            effortAttempts: finish.effortAttempts
+            endedAt: health.endedAt,
+            effort: health.sessionRpe,
+            state: health.hkState,
+            attempts: health.hkAttempts ?? 0,
+            dismissed: health.noticeDismissed ?? false,
+            effortState: health.effortState,
+            effortAttempts: health.effortAttempts
         )
     }
 
+    /// True while the watch still owes a Health write (workout or effort) for a session the
+    /// phone finished.
+    public var hasPendingHealthKitFinalisation: Bool {
+        guard let input = healthKitInput() else { return false }
+        return input.state == .pending || input.effortState == .pending
+    }
+
+    /// True when the phone ended this session locally, so its queued sets may still be accepted
+    /// into the server's late-reconciliation window.
+    public var isRemotelyEnded: Bool {
+        guard let status = sessionRecord?.remotelyEndedStatus else { return false }
+        if case .ended = phase { return !status.isEmpty }
+        return false
+    }
+
+    /// Creates the Health finalisation the watch owns when the phone finishes the session. The
+    /// watch has the live builder with heart rate and energy, so it saves the workout even though
+    /// the server finish happened elsewhere.
+    @discardableResult
+    public func prepareRemoteHealthFinalization(
+        endedAt: Date,
+        sessionRpe: Double?
+    ) -> Bool {
+        guard var record = sessionRecord, record.finish == nil else { return false }
+        if let current = record.remoteHealth, current.hkState != .pending {
+            return false
+        }
+        let current = record.remoteHealth
+        record.remoteHealth = RemoteHealthFinalization(
+            endedAt: endedAt,
+            sessionRpe: sessionRpe,
+            hkState: .pending,
+            hkAttempts: current?.hkAttempts ?? 0,
+            effortState: current?.effortState,
+            effortAttempts: current?.effortAttempts ?? 0,
+            noticeDismissed: current?.noticeDismissed ?? false
+        )
+        do {
+            apply(try store.setSession(record))
+            return true
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+    }
+
+    /// The phone's minimal fallback reached Health. Mark the watch's pending save as satisfied
+    /// so a manual retry does not create a second record; the watch's own HR record was not saved.
+    @discardableResult
+    public func applyRemoteHealthFallbackSaved(workoutID: String) -> Bool {
+        guard workout?.workoutId == workoutID, var record = sessionRecord else { return false }
+        if var finish = record.finish {
+            finish.hkState = .saved
+            finish.savedByPhone = true
+            record.finish = finish
+        } else if var health = record.remoteHealth {
+            health.hkState = .saved
+            health.savedByPhone = true
+            record.remoteHealth = health
+        } else {
+            return false
+        }
+        healthKitFailure = nil
+        sessionRecord = record
+        if let updated = try? store.setSession(record) {
+            apply(updated)
+        }
+        return true
+    }
+
     public func applyHealthKitOutcome(_ outcome: HealthKitFinalizationOutcome) {
-        guard var record = sessionRecord, var finish = record.finish else { return }
-        finish.hkState = outcome.state
-        finish.hkAttempts = outcome.attempts
-        if let effortState = outcome.effortState {
-            finish.effortState = effortState
+        guard var record = sessionRecord else { return }
+        if var finish = record.finish {
+            finish.hkState = outcome.state
+            finish.hkAttempts = outcome.attempts
+            if let effortState = outcome.effortState {
+                finish.effortState = effortState
+            }
+            if let effortAttempts = outcome.effortAttempts {
+                finish.effortAttempts = effortAttempts
+            }
+            record.finish = finish
+        } else if var health = record.remoteHealth {
+            health.hkState = outcome.state
+            health.hkAttempts = outcome.attempts
+            if let effortState = outcome.effortState {
+                health.effortState = effortState
+            }
+            if let effortAttempts = outcome.effortAttempts {
+                health.effortAttempts = effortAttempts
+            }
+            record.remoteHealth = health
+        } else {
+            return
         }
-        if let effortAttempts = outcome.effortAttempts {
-            finish.effortAttempts = effortAttempts
-        }
-        record.finish = finish
         sessionRecord = record
         healthKitFailure = outcome.state == .unsaved ? outcome.failure : nil
         if let updated = try? store.setSession(record) {
@@ -1012,9 +1233,16 @@ public final class WatchExecutionEngine {
 
     /// Stops showing the unsaved notice. The unsaved state itself is kept.
     public func dismissHealthKitNotice() {
-        guard var record = sessionRecord, var finish = record.finish else { return }
-        finish.hkNoticeDismissed = true
-        record.finish = finish
+        guard var record = sessionRecord else { return }
+        if var finish = record.finish {
+            finish.hkNoticeDismissed = true
+            record.finish = finish
+        } else if var health = record.remoteHealth {
+            health.noticeDismissed = true
+            record.remoteHealth = health
+        } else {
+            return
+        }
         sessionRecord = record
         if let updated = try? store.setSession(record) {
             apply(updated)
@@ -1071,10 +1299,10 @@ public final class WatchExecutionEngine {
         }
     }
 
-    /// Persists the set before any request and then attempts one flush pass. An open rest is
-    /// closed first, at the same instant, so every rest has one deliberate terminal event.
+    /// Persists the set without attempting a network write. The watch UI calls this first, then
+    /// starts the rest and flushes in the background, so End set never waits on the phone.
     @discardableResult
-    public func logSet(_ entry: SetEntry, session: IOSSession) async -> CaptureResult {
+    public func recordSet(_ entry: SetEntry) -> CaptureResult {
         guard phase == .active else {
             return CaptureResult(
                 persisted: false,
@@ -1142,6 +1370,16 @@ public final class WatchExecutionEngine {
             lastError = message(for: error)
             return CaptureResult(persisted: false, stop: .storage(message(for: error)))
         }
+        return CaptureResult(persisted: true, stop: .nothingToSend)
+    }
+
+    /// Persists the set and then attempts one flush pass. An open rest is closed first, at the
+    /// same instant, so every rest has one deliberate terminal event. The watch UI uses
+    /// `recordSet` plus a background flush instead, so its buttons never wait on the phone.
+    @discardableResult
+    public func logSet(_ entry: SetEntry, session: IOSSession) async -> CaptureResult {
+        let result = recordSet(entry)
+        guard result.persisted else { return result }
         let stop = await flush(session: session)
         applyDeferredPlanIfIdle()
         return CaptureResult(persisted: true, stop: stop)
@@ -1345,7 +1583,9 @@ public final class WatchExecutionEngine {
 
     private func performFlush(session: IOSSession) async -> WatchFlushStop {
         if case .readOnly = phase { return .nothingToSend }
-        if case .ended = phase { return .nothingToSend }
+        // A session the phone ended may still owe sets that belong to its late window. A session
+        // the server ended has nothing to send.
+        if case .ended = phase, !isRemotelyEnded { return .nothingToSend }
         let capture: OfflineCapture
         do {
             capture = try store.load()
@@ -1639,7 +1879,14 @@ public final class WatchExecutionEngine {
     private func transient(_ error: Error) -> WatchFlushStop {
         networkPolicy.failed()
         network = networkPolicy.state
-        lastError = message(for: error)
+        // A set is already safe in the local outbox before any write is attempted. A transport
+        // failure is therefore a sync status, not a red action error; the pending banner names
+        // it. Real server conflicts and storage failures still set lastError.
+        if let api = error as? APIError, api.isTransport {
+            lastError = nil
+        } else {
+            lastError = message(for: error)
+        }
         guard let next = ladder.failed(at: now()) else {
             nextRetryAt = nil
             return .retryWindowSpent

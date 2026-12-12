@@ -92,6 +92,24 @@ final class WatchHealthKitFinalizerTests: XCTestCase {
         XCTAssertEqual(recorder.minimalCalls, 0)
     }
 
+    /// The phone's fallback now uses the watch session UUID. When the watch can see that record,
+    /// a manual retry after the unsaved state is a no-op rather than a second workout.
+    func testAManualRetryAfterThePhoneFallbackIsIdempotent() async {
+        let recorder = FakeRecorder()
+        recorder.existingWorkout = true
+
+        let outcome = await finalize(
+            recorder: recorder,
+            state: .unsaved,
+            attempts: 5,
+            manual: true
+        )
+
+        XCTAssertEqual(outcome.state, .saved)
+        XCTAssertEqual(recorder.liveCalls, 0)
+        XCTAssertEqual(recorder.minimalCalls, 0)
+    }
+
     func testALiveBuilderFinishesWithTheOriginalEnd() async {
         let recorder = FakeRecorder()
         let outcome = await finalize(recorder: recorder)

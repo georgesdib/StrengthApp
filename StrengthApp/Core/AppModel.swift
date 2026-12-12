@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import OSLog
 import StrengthCore
+import StrengthIntelligence
 
 struct OfflineRecoveryConflict: Equatable {
     let currentWorkoutID: String
@@ -16,21 +17,36 @@ struct ExecutionChangeRejection: Equatable {
     let message: String
 }
 
-/// The result of a readiness write. Server field errors are returned intact so the form can put
-/// each message on its matching input; the client never rewrites the server's validation.
-enum ReadinessSaveResult: Equatable {
-    case saved
-    case failed(message: String, fields: [String: String])
+enum WorkoutCompletionOutcome {
+    case serverAcknowledged(WorkoutDetail)
+    case durablyQueued
 }
 
+/// A finished session that did not reach Apple Health. The server record is unaffected; this is
+/// shown beside the report so a missing Health workout is never silent.
+struct HealthKitWorkoutNotice: Equatable, Identifiable {
+    let workoutID: String
+    let message: String
+    let isFailure: Bool
+
+    var id: String { workoutID }
+}
+
+/// Top-level destinations in the iPhone interface.
 enum AppTab: Hashable {
     case today
     case history
     case progress
     case explain
+    /// The active paired server's web UI, displayed inside the app.
+    case web
     case settings
 }
 
+/// Coordinates pairing, server refresh, workout state, offline replay, and shared UI state.
+///
+/// Server responses remain authoritative. This model may cache and optimistically
+/// display captured work, but it does not compute prescriptions or training decisions.
 @MainActor
 final class AppModel: ObservableObject {
     enum Phase: Equatable {
@@ -41,11 +57,20 @@ final class AppModel: ObservableObject {
 
     enum PrescriptionState {
         case idle
-        case readinessRequired([String: JSONValue])
+        case illnessDecisionRequired([String: JSONValue])
         case confirmationRequired([String: JSONValue])
         case generating(PlanProgress)
         case issued(IssuedPlanResponse)
         case failed(String)
+        /// No identity has an eligible main lift. The server sends the per-session reasons and
+        /// the explicit fallbacks; this is not a retryable transient failure.
+        case noSessionAvailable(NoSessionInfo)
+    }
+
+    struct NoSessionInfo: Equatable {
+        let message: String
+        let reasons: [String: String]
+        let suggestions: [String]
     }
 
     enum RecoveryIssue: Equatable {
@@ -68,8 +93,19 @@ final class AppModel: ObservableObject {
     @Published private(set) var phase: Phase = .loading
     @Published private(set) var bootstrap: BootstrapResponse?
     @Published private(set) var today: TodayResponse?
-    /// The one AFC-4 review nudge for today, or nil when suppressed/absent.
-    @Published private(set) var nudge: Nudge?
+    /// MOD-ILL-001: the episode shown on Today. The plan read carries it for older servers that
+    /// nested the episode under readiness; the top-level Today value wins when present.
+    var todayIllness: IllnessState? {
+        if let illness = today?.illness { return illness }
+        if case .issued(let issued) = prescriptionState { return issued.illness }
+        return nil
+    }
+    /// Every AFC-4 review nudge for today, in server order; empty when all are suppressed.
+    /// (Distinct from `nudges`, the local reminder scheduler.)
+    @Published private(set) var reviewNudges: [Nudge] = []
+
+    /// The first review nudge, for surfaces that show a single card.
+    var nudge: Nudge? { reviewNudges.first }
     @Published private(set) var sessions: [HistorySession] = []
     @Published private(set) var historyTotal = 0
     @Published private(set) var isPairing = false
@@ -176,6 +212,8 @@ final class AppModel: ObservableObject {
     ) {
         didSet { UserDefaults.standard.set(chatHealthEnabled, forKey: "intelligence.chat.health") }
     }
+    /// A nudge decision is being saved; the Today card's buttons are disabled meanwhile.
+    @Published private(set) var nudgeDecisionInFlight = false
     /// The deterministic longevity facts behind the Today section; nil until loaded.
     @Published private(set) var longevity: LongevitySummary?
     /// Why the facts are missing. Nil once they load; never silently empty.
@@ -189,10 +227,18 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var offlineCapture: OfflineCapture?
     @Published private(set) var offlineRecoveryError: OfflineCaptureStoreError?
+    /// The capture is intact but the phone is locked, so its data-protection key is unavailable.
+    /// This clears on the next activation, when the store can be read and migrated.
+    @Published private(set) var offlineStorageLocked = false
+    /// A locked write left the active-workout snapshot in memory newer than the file. The next
+    /// successful read must write this state instead of adopting the stale snapshot back.
+    private var offlineWorkoutWriteDeferred = false
     @Published private(set) var offlinePersistenceError: String?
     @Published private(set) var offlineTelemetryError: String?
     @Published private(set) var offlineRecoveryConflict: OfflineRecoveryConflict?
     @Published private(set) var isOffline = false
+    /// When the last authoritative refresh succeeded, for the Today freshness row.
+    @Published private(set) var lastRefreshAt: Date?
     @Published private(set) var isSyncingOffline = false
     @Published private(set) var offlineSyncError: String?
     @Published private(set) var exerciseCatalogue: [ExerciseOption] = []
@@ -208,6 +254,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var exerciseHistoryHasMore = false
     @Published private(set) var isLoadingExerciseHistory = false
     @Published private(set) var exerciseHistoryError: String?
+    /// Why the last finished session was not written to Apple Health, keyed by that workout. The
+    /// session is already committed to the server; this only explains the missing Health record.
+    @Published private(set) var healthKitWorkoutNotice: HealthKitWorkoutNotice?
     @Published private(set) var progress: ProgressResponse?
     @Published private(set) var progressError: String?
     @Published private(set) var hasLoadedProgress = false
@@ -228,7 +277,6 @@ final class AppModel: ObservableObject {
     /// One rest interval for the whole app; the tab shell renders it on every screen.
     let restTimer = RestTimerModel()
     @Published var selectedTab: AppTab = .today
-    @Published var showReadinessSheet = false
     /// Daily reminder. The time is stored as hour and minute so a DST change follows the device clock.
     @Published var reminderEnabled: Bool = UserDefaults.standard.bool(forKey: "nudge.enabled") {
         didSet {
@@ -265,12 +313,6 @@ final class AppModel: ObservableObject {
         }
     }
     @Published private(set) var isLoadingProgress = false
-    /// The form contract for readiness. Never nil: the last cached schema or the fixed fallback
-    /// stands in when the server is unreachable, so readiness entry is never blocked.
-    @Published private(set) var readinessSchema: ReadinessSchema = .fallback
-    @Published private(set) var readinessSchemaSource: ReadinessSchemaSource = .fallback
-    @Published private(set) var readinessSchemaError: String?
-    @Published private(set) var isLoadingReadinessSchema = false
     @Published private(set) var mutationError: String?
     @Published private(set) var mutationFailureAmbiguous = false
     @Published private(set) var pendingMutations: [PendingMutation] = []
@@ -279,9 +321,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var recoveryIssue: RecoveryIssue?
     @Published private(set) var isRecovering = false
     @Published private(set) var healthKitEnabled: Bool
-    @Published private(set) var healthKitState: HealthKitReadinessState
+    @Published private(set) var healthKitState: HealthKitBodyweightState
     @Published private(set) var isImportingHealthKit = false
-    @Published private(set) var isSyncingActivity = false
+    /// One HealthKit sync runs at a time: the bodyweight sample and the recorded-activity batch
+    /// share this flag, so a Settings press cannot overlap the automatic run.
+    @Published private(set) var isSyncingHealthKit = false
     @Published private(set) var activitySyncMessage: String?
     /// True when the last activity sync left rejected records on the server. The Cardio screen uses
     /// this to distinguish a partial ingestion from an ordinary success message.
@@ -290,7 +334,7 @@ final class AppModel: ObservableObject {
     /// warning does not make the missing data reappear.
     @Published private(set) var quarantinedActivityWorkoutKeys: [String] = []
     @Published private(set) var quarantinedActivitySampleKeys: [String] = []
-    @Published private(set) var healthKitSelection: HealthKitReadinessSelection?
+    @Published private(set) var healthKitSelection: HealthKitBodyweightSelection?
 
     @Published var serverURLText: String
     @Published var homeServerText: String
@@ -308,8 +352,16 @@ final class AppModel: ObservableObject {
     @Published var pairingCodeText: String = ""
     @Published var pairingLabelText: String
 
+    /// Kept from the readiness-era build so the owner's existing HealthKit opt-in survives; it
+    /// now enables bodyweight sync only.
     private static let healthKitDefaultsKey = "healthKitReadinessEnabled"
     private static let activitySyncIssueKey = "healthkit.activity.lastIssue.v1"
+    /// The server day a complete HealthKit sync last ran for; the key includes the server identity,
+    /// so re-pairing starts a fresh day rather than inheriting the old server's stamp.
+    private static let healthKitSyncStampKey = "healthkit.sync.stamp.v1"
+    /// The last bodyweight sample this server already holds, keyed per server identity. The same
+    /// sample is not re-posted on every sync; a new weigh-in has a new HealthKit UUID.
+    private static let healthKitBodyweightSampleKey = "healthkit.bodyweight.sample.v1"
 
     /// Persisted so a partial ingestion is still visible after the app is relaunched; the in-memory
     /// message alone would make the warning easy to miss.
@@ -324,8 +376,7 @@ final class AppModel: ObservableObject {
     private let tokens: TokenStoring
     private let store: PairedStore
     let watchPairing: WatchPairingCoordinator
-    private let healthKit: any HealthKitReadinessProviding
-    private let recovery: RecoveryHRVService
+    private let healthKit: any HealthKitBodyweightProviding
     private let healthKitActivity: any HealthKitActivityProviding
     private let healthKitDefaults: UserDefaults
     private let offlineStore: OfflineCaptureStore
@@ -333,8 +384,14 @@ final class AppModel: ObservableObject {
     private var session: IOSSession?
     private var historyOffset = 0
     private var workoutRefreshGrace = false
-    private var healthKitOperation = OperationKey<HealthKitReadinessRequest>()
+    private var healthKitOperation = OperationKey<HealthKitBodyweightRequest>()
     private var healthKitFollowUp = false
+    /// The message the last HealthKit import put in `mutationError`.
+    ///
+    /// It is remembered so that a later sync which completes clears exactly that banner and never
+    /// an error another operation raised. Health failures used to stay on Today until the app was
+    /// force quit, because nothing superseded them.
+    private var healthKitMutationError: String?
     private var networkMonitor: NetworkMonitor?
     private var restDoneCancellable: AnyCancellable?
     private var restActivityCancellable: AnyCancellable?
@@ -344,8 +401,6 @@ final class AppModel: ObservableObject {
     private var offlineRetryTask: Task<Void, Never>?
     private var offlineRetryAttempt = 0
     private let exerciseCatalogueCache: ExerciseCatalogueCache
-    private let readinessSchemaCache: ReadinessSchemaCache
-    private var readinessSchemaLoadedServerURL: String?
     private let automation: WorkoutAutomation
     private let phoneHealthKitWriter: any PhoneHealthKitWorkoutWriting
     private var exerciseCatalogueLoadedServerURL: String?
@@ -354,40 +409,55 @@ final class AppModel: ObservableObject {
     private var refreshInFlight = false
     private var refreshPending = false
     private var refreshWaiters: [CheckedContinuation<RefreshOutcome, Never>] = []
-    private var readinessLockBusy = false
-    private var readinessLockWaiters: [CheckedContinuation<Void, Never>] = []
+    private var importLockBusy = false
+    private var importLockWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(
         client: IOSAPIClient? = nil,
         tokens: TokenStoring? = nil,
         store: PairedStore? = nil,
-        healthKit: (any HealthKitReadinessProviding)? = nil,
+        healthKit: (any HealthKitBodyweightProviding)? = nil,
         healthKitDefaults: UserDefaults = .standard,
         offlineStore: OfflineCaptureStore? = nil,
         watchConnectivity: WatchConnectivitySession? = nil,
         exerciseCatalogueCache: ExerciseCatalogueCache? = nil,
-        readinessSchemaCache: ReadinessSchemaCache? = nil,
         automation: WorkoutAutomation? = nil,
         phoneHealthKitWriter: (any PhoneHealthKitWorkoutWriting)? = nil
     ) {
         let store = store ?? PairedStore()
         store.migrateServerConfigurationIfNeeded()
-        let readiness = healthKit ?? HealthKitReadinessService()
+        // One authorisation owner for the device. The services and the finish writer share it, so
+        // no user-visible request is built from a service-local type set.
+        let healthKitAuthorization = PhoneHealthKitAuthorizationCoordinator()
+        let bodyweight = healthKit
+            ?? HealthKitBodyweightService(authorization: healthKitAuthorization)
         let activity = HealthKitActivityService(defaults: healthKitDefaults)
         let enabled = healthKitDefaults.bool(forKey: Self.healthKitDefaultsKey)
         let captureStore = offlineStore ?? OfflineCaptureStore()
         let resolvedAutomation = automation ?? WorkoutAutomation.shared
         let initialCapture: OfflineCapture?
         let initialRecoveryError: OfflineCaptureStoreError?
+        let initialStorageLocked: Bool
         do {
             initialCapture = try captureStore.load()
             initialRecoveryError = nil
+            initialStorageLocked = false
+        } catch OfflineCaptureStoreError.deviceLocked {
+            // A background wake can create the model while the phone is locked. An older build
+            // protected the file with the complete class, which cannot be opened in that state.
+            // Nothing is wrong with the data, so this must not look like a corrupt file: the next
+            // activation retries and migrates it.
+            initialCapture = nil
+            initialRecoveryError = nil
+            initialStorageLocked = true
         } catch let error as OfflineCaptureStoreError {
             initialCapture = nil
             initialRecoveryError = error
+            initialStorageLocked = false
         } catch {
             initialCapture = nil
             initialRecoveryError = .io(error.localizedDescription)
+            initialStorageLocked = false
         }
         let apiClient = client ?? IOSAPIClient(journal: MutationJournal())
         self.client = apiClient
@@ -398,31 +468,18 @@ final class AppModel: ObservableObject {
             store: store,
             connectivity: watchConnectivity
         )
-        self.healthKit = readiness
-        self.recovery = RecoveryHRVService(
-            healthKit: readiness, client: apiClient, defaults: healthKitDefaults
-        )
+        self.healthKit = bodyweight
         self.healthKitActivity = activity
         self.healthKitDefaults = healthKitDefaults
         self.offlineStore = captureStore
         self.exerciseCatalogueCache = exerciseCatalogueCache ?? ExerciseCatalogueCache()
-        let schemaCache = readinessSchemaCache ?? ReadinessSchemaCache()
-        self.readinessSchemaCache = schemaCache
-        if let cached = schemaCache.load(serverURL: store.serverURL ?? "") {
-            self.readinessSchema = cached.schema
-            self.readinessSchemaSource = .cache
-            self.readinessSchemaLoadedServerURL = store.serverURL
-        } else {
-            self.readinessSchema = .fallback
-            self.readinessSchemaSource = .fallback
-            self.readinessSchemaLoadedServerURL = nil
-        }
         self.automation = resolvedAutomation
-        self.phoneHealthKitWriter = phoneHealthKitWriter ?? PhoneHealthKitWorkoutWriter()
+        self.phoneHealthKitWriter = phoneHealthKitWriter
+            ?? PhoneHealthKitWorkoutWriter(authorization: healthKitAuthorization)
         self.deepSeekKeyPresent = ((try? self.deepSeekKeyStore.load()) ?? nil)?.isEmpty == false
         self.healthKitEnabled = enabled
         self.healthKitState = enabled
-            ? (readiness.isAvailable ? .enabled : .unavailable)
+            ? (bodyweight.isAvailable ? .enabled : .unavailable)
             : .featureDisabled
         self.serverURLText = store.serverURL ?? AppConfig.defaultServerURL
         self.homeServerText = store.homeServerURL ?? ""
@@ -431,6 +488,7 @@ final class AppModel: ObservableObject {
         self.pairingLabelText = store.device?.label ?? "iPhone"
         self.offlineCapture = initialCapture
         self.offlineRecoveryError = initialRecoveryError
+        self.offlineStorageLocked = initialStorageLocked
         self.activeWorkout = initialCapture?.activeWorkout
         if let cached = initialCapture?.cachedPlan, !cached.isExpired {
             self.prescriptionState = .issued(cached.issued)
@@ -496,10 +554,6 @@ final class AppModel: ObservableObject {
         AppConfig.versionText
     }
 
-    var canWriteReadiness: Bool {
-        bootstrap?.capabilities.readinessWrite == true
-    }
-
     var pendingOfflineOperations: [OfflineOperation] {
         offlineCapture?.operations ?? []
     }
@@ -529,7 +583,7 @@ final class AppModel: ObservableObject {
     }
 
     var canWrite: Bool {
-        canWriteReadiness && canPrescribe && canWriteWorkout
+        canPrescribe && canWriteWorkout
     }
 
     /// Incremental HealthKit activity (C2). The history was promoted from an export, so this only
@@ -579,17 +633,69 @@ final class AppModel: ObservableObject {
         var errorDescription: String? { "Pair with the server to see cardio activity." }
     }
 
-    func syncHealthKitActivity() async {
-        guard !isSyncingActivity else { return }
-        guard let session else {
-            activitySyncMessage = "Pair with the server before syncing activity."
+    /// One HealthKit sync: the bodyweight sample and the recorded-activity batch.
+    ///
+    /// Runs at most once per server day unless forced. A run that does not complete is not
+    /// stamped, so the next activation retries it. An automatic run never prompts for
+    /// authorisation: the Settings switch owns that, and an unauthorised read returns nothing.
+    /// - Parameters:
+    ///   - force: ignore the once-per-server-day stamp (the Settings and Cardio buttons).
+    ///   - authorize: issue the one full HealthKit request. Only a user action may prompt, so
+    ///     automatic runs pass false and simply find nothing until the switch has asked.
+    func syncHealthKit(force: Bool = false, authorize: Bool = false) async {
+        guard healthKitEnabled, let session, let day = today?.date, !isSyncingHealthKit else {
             return
         }
-        isSyncingActivity = true
+        let stamp = Self.healthKitSyncStamp(session: session, day: day)
+        if !force, healthKitDefaults.string(forKey: Self.healthKitSyncStampKey) == stamp {
+            return
+        }
+        if authorize {
+            do {
+                try await healthKit.requestAuthorization()
+            } catch {
+                healthKitState = .importError(message(for: error))
+                return
+            }
+        }
+        isSyncingHealthKit = true
         activitySyncMessage = nil
-        defer { isSyncingActivity = false }
+        defer { isSyncingHealthKit = false }
+
+        var complete = await importHealthKit()
+        if canSyncActivity {
+            let activityComplete = await runRecordedActivitySync(session: session)
+            complete = complete && activityComplete
+        }
+        if complete {
+            healthKitDefaults.set(stamp, forKey: Self.healthKitSyncStampKey)
+            clearSupersededHealthKitMutationError()
+        }
+    }
+
+    /// A health sync that completes supersedes the failure that stopped the previous one, so the
+    /// banner its failed run left on Today is cleared. Any other mutation error is left alone.
+    private func clearSupersededHealthKitMutationError() {
+        guard let recorded = healthKitMutationError else { return }
+        healthKitMutationError = nil
+        if mutationError == recorded {
+            _ = apply(.mutationErrorCleared)
+        }
+    }
+
+    private static func healthKitSyncStamp(session: IOSSession, day: String) -> String {
+        "\(session.deviceID ?? "")|\(session.baseURL.absoluteString)|\(day)"
+    }
+
+    private static func bodyweightSampleKey(session: IOSSession) -> String {
+        "\(healthKitBodyweightSampleKey)|\(session.deviceID ?? "")"
+            + "|\(session.baseURL.absoluteString)"
+    }
+
+    /// The recorded-activity half. Returns true when the run completed without an error, including
+    /// a partial ingestion: rejected items are quarantined and must not force another run today.
+    private func runRecordedActivitySync(session: IOSSession) async -> Bool {
         do {
-            try await healthKitActivity.requestAuthorization()
             let now = Date()
             let report = try await HealthKitActivitySync(
                 client: client, activity: healthKitActivity
@@ -625,13 +731,20 @@ final class AppModel: ObservableObject {
                 activitySyncNeedsAttention = false
                 activitySyncMessage = Self.activitySuccessMessage(report, now: now)
             }
+            return true
         } catch {
             // A transport or validation failure is eligible for retry: the coordinator advances
             // each cursor only after its own half was accepted, so a confirmed half is kept.
             refreshActivityQuarantine()
+            if let activity = error as? HealthKitActivityError, activity.isTransientLock {
+                // A locked store is not a cursor or data problem. Leave the warning area as it
+                // was and let the next activation, after the unlock, retry the run.
+                return false
+            }
             activitySyncNeedsAttention = true
             activitySyncMessage = "Sync stopped before all data was confirmed: "
                 + "\(error.localizedDescription) The next sync retries from the last saved cursor."
+            return false
         }
     }
 
@@ -773,7 +886,71 @@ final class AppModel: ObservableObject {
     }
 
     var canUseHealthKit: Bool {
-        healthKit.isAvailable && bootstrap?.capabilities.healthkitReadiness == true
+        healthKit.isAvailable && bootstrap?.capabilities.healthkitBodyweight == true
+    }
+
+    /// Which configured server the app is talking to, for the Today status rows.
+    var serverRouteLabel: String {
+        guard let url = store.serverURL, !url.isEmpty else { return "Not set" }
+        if let home = store.homeServerURL, !home.isEmpty, url == home { return "Home" }
+        if let away = store.awayServerURL, !away.isEmpty, url == away { return "Away" }
+        return "Custom"
+    }
+
+    /// One honest sentence about whether the phone's own writes reached the server.
+    var syncStatusText: String {
+        if isRefreshing { return "Refreshing…" }
+        if !pendingMutations.isEmpty {
+            return "\(pendingMutations.count) pending"
+        }
+        if hasPendingOfflineCapture { return "Offline capture pending" }
+        if isOffline { return "Offline" }
+        if let lastRefreshAt {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .short
+            return "Synced " + formatter.localizedString(for: lastRefreshAt, relativeTo: Date())
+        }
+        return "Not synced yet"
+    }
+
+    var lastRefreshText: String {
+        guard let lastRefreshAt else { return "Never" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: lastRefreshAt, relativeTo: Date())
+    }
+
+    /// A paste-ready state summary for a bug report. Contains no tokens, pairing codes or
+    /// health values; the server address is the owner's own home address.
+    var diagnosticsText: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+            as? String ?? "?"
+        let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion")
+            as? String ?? "?"
+        let iso = ISO8601DateFormatter()
+        var lines: [String] = [
+            "StrengthApp \(version) (\(buildNumber)) build \(BuildStamp.current)",
+            "server: \(serverRouteLabel) \(store.serverURL ?? "not set")",
+            "offline: \(isOffline ? "yes" : "no")",
+            "last refresh: \(lastRefreshAt.map { iso.string(from: $0) } ?? "never")",
+            "pending writes: \(pendingMutations.count)"
+                + " (offline capture: \(hasPendingOfflineCapture ? "yes" : "no"))",
+            "watch: \(watchPairing.statusText)"
+                + " installed=\(watchPairing.isWatchAppInstalled ? "yes" : "no")"
+                + " reachable=\(watchPairing.isWatchReachable ? "yes" : "no")"
+                + " paired=\(watchPairing.isWatchPaired ? "yes" : "no")",
+            "watch plan: \(watchPairing.planDeliveryText)",
+            "watch build: \(watchPairing.watchBuild ?? "unknown")",
+            "healthkit: \(healthKitEnabled ? "on" : "off")"
+                + " \(healthKitState.message ?? "")",
+        ]
+        if let guidance = watchPairing.healthGuidance {
+            lines.append("watch guidance: \(guidance)")
+        }
+        if let error = watchPairing.errorMessage { lines.append("watch error: \(error)") }
+        if let error = mutationError { lines.append("mutation error: \(error)") }
+        if let error = recoveryMessage { lines.append("recovery: \(error)") }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: Lifecycle
@@ -789,6 +966,11 @@ final class AppModel: ObservableObject {
 
     func onLaunch() async {
         guard phase == .loading else { return }
+        // A model created by a background wake may have been locked out of the capture. This is
+        // the first moment the scene (and the owner's unlock) is available to retry it.
+        if offlineStorageLocked || offlineRecoveryError != nil {
+            retryOfflineRecovery()
+        }
         homeServerText = store.homeServerURL ?? ""
         awayServerText = store.awayServerURL ?? ""
         preferHome = store.preferHome
@@ -829,14 +1011,24 @@ final class AppModel: ObservableObject {
                     await self?.settleWatchReconciliation(status)
                 }
             }
+            watchPairing.onHealthUnsaved = { [weak self] report in
+                Task { @MainActor in
+                    await self?.saveWatchHealthFallback(report)
+                }
+            }
             watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
         }
+        // A workout already running when the app opens gets its card back, even when the
+        // refresh fails and the locally cached session is all this launch has.
+        ensureWorkoutCard()
         let refreshed = await refresh()
         isOffline = !refreshed.succeeded
+        // The refresh may be the first time a server-side active workout is visible here.
+        ensureWorkoutCard()
         await recoverPendingMutations()
         await syncOfflineCapture()
-        if refreshed.succeeded, healthKitEnabled {
-            await importHealthKit()
+        if refreshed.succeeded {
+            await syncHealthKit()
         }
     }
 
@@ -937,8 +1129,8 @@ final class AppModel: ObservableObject {
             }
             let refreshed = await refresh()
             await recoverPendingMutations()
-            if refreshed.succeeded, healthKitEnabled {
-                await importHealthKit()
+            if refreshed.succeeded {
+                await syncHealthKit()
             }
         } catch {
             pairingError = message(for: error)
@@ -1103,9 +1295,71 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Recovers a pairing that was stored but unreadable at launch, instead of asking for a new
+    /// code. The token is device-only and readable only while unlocked, so a background wake
+    /// before the first unlock makes `tokens.load()` return nil: `onLaunch` then showed Pair
+    /// iPhone and left the owner there until the app was killed and reopened. On the first
+    /// foreground pass the token is readable again, so adopt it and carry on with the stored
+    /// device. A deliberate forget deletes the token, so it never resurrects here.
+    private func resumeStoredPairingIfNeeded() -> Bool {
+        guard phase == .pairing,
+              let token = tokens.load(),
+              let pairedDevice = store.device,
+              let savedURL = store.serverURL,
+              let baseURL = try? IOSAPIClient.validatedBaseURL(savedURL) else {
+            return false
+        }
+        session = IOSSession(
+            baseURL: baseURL,
+            token: token,
+            deviceID: pairedDevice.deviceID
+        )
+        device = pairedDevice
+        serverURLText = savedURL
+        pairedServerURL = savedURL
+        pairingLabelText = pairedDevice.label
+        pairingError = nil
+        phase = .paired
+        if let session {
+            watchPairing.currentWorkout = { [weak self] in self?.activeWorkout }
+            watchPairing.onRelayedWorkout = { [weak self] workout in
+                self?.adoptRelayedWorkout(workout)
+            }
+            watchPairing.onWatchStatus = { [weak self] status in
+                Task { @MainActor in
+                    await self?.settleWatchReconciliation(status)
+                }
+            }
+            watchPairing.onHealthUnsaved = { [weak self] report in
+                Task { @MainActor in
+                    await self?.saveWatchHealthFallback(report)
+                }
+            }
+            watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
+        }
+        ensureWorkoutCard()
+        return true
+    }
+
     func appBecameActive() async {
+        // A background wake can create this model before the phone is unlocked. Recover the stored
+        // pairing before the ordinary launch path can decide the device is unpaired.
+        if resumeStoredPairingIfNeeded() {
+            await refresh()
+        }
+        // At most once per server day; the stamp makes the other activations cheap no-ops.
+        await syncHealthKit()
         drainRestActivityChanges()
+        WorkoutLiveActivityController.shared.retryPendingStartIfNeeded()
+        // The scene is active now, so a card that could not start during launch or a transition
+        // gets another chance.
+        ensureWorkoutCard()
         await recheckServerSelection()
+        // The phone is unlocked now, so a store that could not be read in the background can be
+        // read, migrated and written again before anything else tries to use it.
+        if offlineStorageLocked || offlineRecoveryError != nil {
+            retryOfflineRecovery()
+        }
         await syncOfflineCapture()
         if phase == .paired, let session {
             await watchPairing.foreground(session: session, homeBaseURL: store.homeServerURL)
@@ -1135,13 +1389,10 @@ final class AppModel: ObservableObject {
         handleNudgeTap()
     }
 
-    /// A tap lands on Today, and opens readiness when that is the thing actually missing.
+    /// A reminder tap lands on Today.
     func handleNudgeTap() {
         guard phase == .paired else { return }
         selectedTab = .today
-        if canWriteReadiness, today?.readiness?.isLogged != true {
-            showReadinessSheet = true
-        }
     }
 
     func refreshNudges() async {
@@ -1170,16 +1421,6 @@ final class AppModel: ObservableObject {
     }
 
     private func currentNudgeFacts() -> NudgeFacts {
-        let readiness: NudgeFacts.Readiness
-        if today?.readiness?.isLogged == true {
-            readiness = .logged(score: today?.readinessScore?.score)
-        } else if today?.readiness?.hasEntry == true {
-            // The athlete answered some fields but the server could not form a score. The
-            // reminder must ask for the rest, not claim readiness is already logged.
-            readiness = .partial
-        } else {
-            readiness = .missing
-        }
         var planned: NudgeFacts.PlannedSession?
         if case .issued(let issued) = prescriptionState {
             let items = issued.plan.items
@@ -1196,9 +1437,9 @@ final class AppModel: ObservableObject {
             )
         }
         return NudgeFacts(
-            readiness: readiness,
             planned: planned,
-            sessionInProgress: activeWorkout != nil
+            sessionInProgress: activeWorkout != nil,
+            cue: today?.coaching
         )
     }
 
@@ -1211,7 +1452,7 @@ final class AppModel: ObservableObject {
     func makeTodaySummaryModel() -> TodaySummaryModel {
         let facts: @MainActor () async -> TodaySummaryFacts = { [weak self] in
             await self?.todaySummaryFacts()
-                ?? TodaySummaryFacts(date: Self.isoDate(), readinessLogged: false)
+                ?? TodaySummaryFacts(date: Self.isoDate())
         }
         // The configured chat model is the configured agent. There is no silent fallback: a
         // DeepSeek selection with no key shows the reason instead of using the on-device model.
@@ -1219,7 +1460,8 @@ final class AppModel: ObservableObject {
             let key = (try? deepSeekKeyStore.load()) ?? nil
             return TodaySummaryModel(
                 generator: DeepSeekTodaySummaryGenerator(
-                    api: DeepSeekClient(apiKey: key),
+                    // A card is not worth a 60-second wait; fall back to the server cue.
+                    api: DeepSeekClient(apiKey: key, timeout: 20),
                     keyPresent: key?.isEmpty == false
                 ),
                 modelLabel: "DeepSeek",
@@ -1235,15 +1477,98 @@ final class AppModel: ObservableObject {
         )
     }
 
+    // MARK: - Workout critique
+
+    func makeWorkoutCritiqueModel(sessionID: String) -> WorkoutCritiqueModel {
+        let facts: @MainActor () async throws -> WorkoutCritiqueFacts = { [weak self] in
+            guard let self else { throw NarrativeError.failed("The app is not ready.") }
+            return try await self.workoutCritiqueFacts(sessionID: sessionID)
+        }
+        // The configured chat model is the configured agent. There is no silent fallback: a
+        // DeepSeek selection with no key shows the reason instead of using the on-device model.
+        if chatModelChoice == .deepSeek {
+            let key = (try? deepSeekKeyStore.load()) ?? nil
+            return WorkoutCritiqueModel(
+                generator: DeepSeekWorkoutCritiqueGenerator(
+                    api: DeepSeekClient(apiKey: key, timeout: 30),
+                    keyPresent: key?.isEmpty == false
+                ),
+                modelLabel: "DeepSeek",
+                sendsFactsOffDevice: true,
+                facts: facts
+            )
+        }
+        return WorkoutCritiqueModel(
+            generator: FoundationWorkoutCritiqueGenerator(),
+            modelLabel: "On this iPhone",
+            sendsFactsOffDevice: false,
+            facts: facts
+        )
+    }
+
+    /// The server facts for one completed workout. The summary report adds the server's own
+    /// feedback and observation, which can carry plan/adherence data, so it is withheld when the
+    /// athlete has not consented to sending plan-derived facts off the device. The performed sets
+    /// and execution timing alone are still enough for a critique.
+    ///
+    /// Notes, form ratings and symptoms come from the health-class review-facts route. They are
+    /// fetched only for the on-device model: the existing health toggle covers cardio and VO₂max,
+    /// not these, so it is not consent to send them to DeepSeek.
+    func workoutCritiqueFacts(sessionID: String) async throws -> WorkoutCritiqueFacts {
+        let detail = try await historyDetail(sessionID: sessionID)
+        let includeReport = chatModelChoice == .onDevice || chatPlanEnabled
+        var report: WorkoutSummary?
+        let workoutID = detail.workoutId.flatMap { $0.isEmpty ? nil : $0 }
+        if includeReport, let workoutID {
+            report = try? await workoutSummary(workoutId: workoutID)
+        }
+        let execution = try? await executionAnalytics(workoutId: sessionID)
+        var reviewFacts: IntelligenceEnvelope?
+        if chatModelChoice == .onDevice, let session {
+            // Exactly one identifier: prefer the workout, fall back to the session row.
+            reviewFacts = try? await client.intelligenceSessionReviewFacts(
+                session: session,
+                workoutID: workoutID,
+                sessionID: workoutID == nil ? detail.sessionId : nil
+            )
+        }
+        return WorkoutCritiqueFacts(
+            detail: detail,
+            report: report,
+            execution: execution,
+            reviewFacts: reviewFacts
+        )
+    }
+
+    /// One consent decision for everything the Today summary may hand to its generator.
+    ///
+    /// The chat plan toggle is the athlete's consent for plan, prescription, programme and
+    /// adherence data leaving the device. The planned session, the four-week overview and the
+    /// server cue all sit inside that boundary: the cue can name an injury signal, a deload or
+    /// attendance, and the overview carries training and adherence facts. Deriving all three from
+    /// one value means no later edit can re-open the gap by gating only one of them. All three
+    /// stay available locally for the Today card and the on-device reminder.
+    struct TodaySummaryConsent: Equatable {
+        let includesPlanData: Bool
+
+        init(modelChoice: ChatModelChoice, planEnabled: Bool) {
+            includesPlanData = modelChoice == .onDevice || planEnabled
+        }
+    }
+
     func todaySummaryFacts() async -> TodaySummaryFacts {
-        // The chat plan toggle is the athlete's consent for plan and prescription data leaving the
-        // device. With DeepSeek selected and that toggle off, the summary is written without it.
-        let includePlan = chatModelChoice == .onDevice || chatPlanEnabled
-        let planned = includePlan ? currentNudgeFacts().planned : nil
+        let consent = TodaySummaryConsent(
+            modelChoice: chatModelChoice, planEnabled: chatPlanEnabled
+        )
+        let planned = consent.includesPlanData ? currentNudgeFacts().planned : nil
         var overview: String?
         var longevityFacts: String?
         await loadLongevity()
-        if let session {
+        var completedWorkout: String?
+        if consent.includesPlanData {
+            completedWorkout = await completedWorkoutFactText()
+        }
+        if consent.includesPlanData, let session {
             let toolbox = ChatToolbox(client: client, session: session)
             overview = try? await toolbox.trainingOverview(asOf: nil, windowWeeks: 4)
         }
@@ -1254,37 +1579,94 @@ final class AppModel: ObservableObject {
         }
         return TodaySummaryFacts(
             date: today?.date ?? Self.isoDate(),
-            readinessLogged: today?.readiness?.isLogged ?? false,
-            readinessPartial: today?.readiness?.hasEntry == true
-                && today?.readiness?.isLogged != true,
-            readinessScore: today?.readinessScore?.score,
             sessionLabel: planned?.label,
             exerciseCount: planned?.exerciseCount,
             leadLift: planned?.focusName,
             leadLoadKg: planned?.focusLoadKg,
             overviewFacts: overview,
-            longevity: longevityFacts
+            completedWorkout: completedWorkout,
+            longevity: longevityFacts,
+            cue: consent.includesPlanData ? today?.coaching : nil
         )
     }
 
-    /// The day, the readiness answer, the issued plan and the model choice. A change in any of them
-    /// is a different summary, so the card reloads; nothing else does.
+    /// The server's compact history row for the session completed today. The summary card needs
+    /// this because the plan is consumed at workout start: after a finish the facts otherwise
+    /// describe a day with no session, and the model writes as if the training were still ahead.
+    private func completedWorkoutFactText() async -> String? {
+        let day = today?.date ?? Self.isoDate()
+        if let completed = sessions.first(where: { $0.occurredOn == day }) {
+            return Self.completedWorkoutText(completed)
+        }
+        guard let session else { return nil }
+        guard let page = try? await client.history(session: session, limit: 5) else {
+            return nil
+        }
+        guard let completed = page.sessions.first(where: { $0.occurredOn == day }) else {
+            return nil
+        }
+        return Self.completedWorkoutText(completed)
+    }
+
+    private static func completedWorkoutText(_ session: HistorySession) -> String {
+        var parts: [String] = []
+        if let label = session.workoutLabel, !label.isEmpty {
+            parts.append(label)
+        } else if let type = session.sessionType, !type.isEmpty {
+            parts.append(sessionLabel(type))
+        } else {
+            parts.append("Workout")
+        }
+        if let working = session.workingSetCount {
+            parts.append("\(working) working sets")
+        } else if let sets = session.setCount {
+            parts.append("\(sets) sets")
+        }
+        if let tonnage = session.tonnageKg, tonnage > 0 {
+            parts.append("\(summaryNumber(tonnage)) kg tonnage")
+        }
+        if let minutes = session.durationMin, minutes > 0 {
+            parts.append("\(summaryNumber(minutes)) min")
+        }
+        var text = parts.joined(separator: ", ")
+        if let lifts = session.mainLifts, !lifts.isEmpty {
+            // The summary prompt forbids canonical ids; hand it ordinary names from the start so
+            // the model cannot leak one into the card.
+            text += ". Main lifts: " + lifts.map(sessionLabel).joined(separator: ", ")
+        }
+        return text + "."
+    }
+
+    private static func summaryNumber(_ value: Double) -> String {
+        value == value.rounded() ? String(Int(value)) : String(format: "%.1f", value)
+    }
+
+    /// The day, the issued plan, the consent choices, the server cue and the model choice. A
+    /// change in any of them is a different summary, so the card reloads; nothing else does. The
+    /// cue is included field by field because attendance, an injury signal or an accepted deload
+    /// can change it without changing the issued plan id, and consent changes what may be sent.
     var todaySummaryFingerprint: String {
-        let score = today?.readinessScore?.score.map { String($0) } ?? "-"
         let planId: String
         if case .issued(let issued) = prescriptionState {
             planId = issued.issuedPlanId
         } else {
             planId = "-"
         }
+        let cue = today?.coaching
+        let completedWorkout = sessions.first {
+            $0.occurredOn == (today?.date ?? "")
+        }?.sessionId ?? "-"
         return [
             today?.date ?? "",
-            String(today?.readiness?.hasEntry ?? false),
-            String(today?.readiness?.isLogged ?? false),
-            score,
+            completedWorkout,
             planId,
             chatModelChoice.rawValue,
+            String(chatPlanEnabled),
             String(chatHealthEnabled),
+            cue?.reasonCode ?? "-",
+            cue?.title ?? "-",
+            cue?.body ?? "-",
+            cue?.validUntil ?? "-",
             longevity?.headline ?? "-",
         ].joined(separator: "|")
     }
@@ -1317,6 +1699,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func readPlanStateForIntent() async throws -> PlansStateResponse? {
+        guard let session else { return nil }
+        return try await client.planState(session: session)
+    }
+
     private func runRefreshLoop() async {
         var last = RefreshOutcome.failure("Refresh did not complete.")
         while refreshPending {
@@ -1325,6 +1712,9 @@ final class AppModel: ObservableObject {
         }
         refreshInFlight = false
         isRefreshing = false
+        // A refresh can be the first place a server-side active workout appears, or the point
+        // where an earlier foreground start becomes safe to retry.
+        ensureWorkoutCard()
         let waiters = refreshWaiters
         refreshWaiters = []
         for waiter in waiters {
@@ -1333,8 +1723,8 @@ final class AppModel: ObservableObject {
     }
 
     private func performRefresh() async -> RefreshOutcome {
-        await acquireReadinessLock()
-        defer { releaseReadinessLock() }
+        await acquireImportLock()
+        defer { releaseImportLock() }
         guard let session else {
             return .failure("Pair this device before refreshing.")
         }
@@ -1344,11 +1734,12 @@ final class AppModel: ObservableObject {
             let (newBootstrap, newToday) = try await (bootstrapTask, todayTask)
             bootstrap = newBootstrap
             today = newToday
+            lastRefreshAt = Date()
             // The nudge is a separate, non-blocking read: a slow observation pass must not
             // delay the Today refresh, and a failure must not fail it.
             Task { @MainActor [weak self] in
                 guard let self, self.session != nil else { return }
-                self.nudge = (try? await self.client.nudge(session: session))?.nudge
+                self.reviewNudges = (try? await self.client.nudge(session: session))?.all ?? []
             }
             // R7: the plan area is rendered from the authoritative read, never from a cached
             // Today payload (contract section 6). An active workout wins over a plan preview.
@@ -1375,6 +1766,9 @@ final class AppModel: ObservableObject {
                 workoutRefreshGrace = false
             } else if let serverActive = newToday.activeWorkout {
                 if previousActive?.workoutId != serverActive.workoutId {
+                    if let previousActive {
+                        WorkoutLiveActivityController.shared.endWorkout(previousActive.workoutId)
+                    }
                     recoveryIssue = .serverActiveWorkout(
                         workoutId: serverActive.workoutId,
                         sessionType: serverActive.sessionType
@@ -1390,8 +1784,10 @@ final class AppModel: ObservableObject {
                     reconciled = previousActive
                 } else {
                     // The server no longer has the workout this session was showing. Do not
-                    // silently keep stale local state; surface it for reconciliation.
+                    // silently keep stale local state; surface it for reconciliation. The
+                    // workout-scoped card belongs to that workout, so it goes with it.
                     reconciled = nil
+                    WorkoutLiveActivityController.shared.endWorkout(previousActive.workoutId)
                     recoveryIssue = .workoutEndedElsewhere(
                         workoutId: previousActive.workoutId
                     )
@@ -1405,7 +1801,7 @@ final class AppModel: ObservableObject {
             scheduleNudgeRefresh()
             if !healthKitEnabled {
                 healthKitState = .featureDisabled
-            } else if !canUseHealthKit {
+            } else if !canUseHealthKit && !canSyncActivity {
                 healthKitState = .unavailable
             } else if healthKitState == .featureDisabled || healthKitState == .unavailable {
                 healthKitState = .enabled
@@ -1436,9 +1832,18 @@ final class AppModel: ObservableObject {
             activeWorkout = workout
             recoveryIssue = nil
             persistActiveWorkout()
+            // A watch workout started while the phone was visible gets its card straight away;
+            // an existing card (for example one started from a rest notification) is left alone.
+            if !WorkoutLiveActivityController.shared.hasActivity {
+                WorkoutLiveActivityController.shared.startActive(
+                    source: .watch,
+                    workoutId: workout.workoutId
+                )
+            }
             return
         }
         // The watch finished or abandoned the session; no local workout is active any more.
+        WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
         if activeWorkout == nil || activeWorkout?.workoutId == workout.workoutId {
             activeWorkout = nil
         }
@@ -1469,6 +1874,48 @@ final class AppModel: ObservableObject {
         clearCachedPlan()
     }
 
+    /// Starts the workout card when no card (including a rest card) exists. A card is started at
+    /// workout start, but ActivityKit only accepts that while the scene is active; retrying here
+    /// on every refresh and foreground activation means a missed start cannot leave the session
+    /// without a Lock Screen card until the owner opens Control Center.
+    @discardableResult
+    private func ensureWorkoutCard() -> Bool {
+        guard let workout = activeWorkout,
+              workout.status == "in_progress",
+              !offlineFinishPending else { return false }
+        guard !WorkoutLiveActivityController.shared.isStartingCard else { return true }
+        guard !WorkoutLiveActivityController.shared.hasActivity else { return true }
+        if let endDate = restTimer.endDate, restTimer.isRunning {
+            return WorkoutLiveActivityController.shared.startRest(
+                source: .phone,
+                endDate: endDate,
+                exerciseLabel: WorkoutLiveActivityController.label(
+                    forExerciseId: restTimer.exerciseId
+                ),
+                workoutId: workout.workoutId
+            )
+        }
+        return WorkoutLiveActivityController.shared.startActive(
+            source: activitySource(for: workout),
+            workoutId: workout.workoutId
+        )
+    }
+
+    /// Which device the card should name while the session is active. Ownership is provenance
+    /// after S5, which is exactly the start device this label wants.
+    private func activitySource(
+        for workout: WorkoutDetail
+    ) -> WorkoutActivityAttributes.Source {
+        if let watchDevice = watchPairing.watchDeviceID,
+           workout.ownerDeviceId == watchDevice {
+            return .watch
+        }
+        if watchPairing.watchStatus?.workoutId == workout.workoutId {
+            return .watch
+        }
+        return .phone
+    }
+
     private func persistActiveWorkout() {
         guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return }
         guard activeWorkout != nil
@@ -1479,6 +1926,13 @@ final class AppModel: ObservableObject {
         do {
             offlineCapture = try offlineStore.setActiveWorkout(activeWorkout)
             offlinePersistenceError = nil
+            offlineStorageLocked = false
+            offlineWorkoutWriteDeferred = false
+        } catch OfflineCaptureStoreError.deviceLocked {
+            // Keep the in-memory workout: the next activation persists it once unlocked. A
+            // transient lock is not a write failure the owner must resolve.
+            offlineStorageLocked = true
+            offlineWorkoutWriteDeferred = true
         } catch let error as OfflineCaptureStoreError {
             offlinePersistenceError = error.errorDescription
         } catch {
@@ -1496,6 +1950,16 @@ final class AppModel: ObservableObject {
             let recovered = try offlineStore.load()
             offlineCapture = recovered
             offlineRecoveryError = nil
+            offlineStorageLocked = false
+            if offlineWorkoutWriteDeferred {
+                // The lock stopped a start or finish from reaching the file. The in-memory
+                // workout is newer than the recovered snapshot, so write it instead of adopting
+                // the stale one (which would resurrect a workout finished while locked).
+                offlineWorkoutWriteDeferred = false
+                offlineRecoveryConflict = nil
+                persistActiveWorkout()
+                return true
+            }
             if activeWorkout == nil {
                 offlineRecoveryConflict = nil
                 activeWorkout = recovered.activeWorkout
@@ -1515,6 +1979,9 @@ final class AppModel: ObservableObject {
             }
             offlineRecoveryConflict = nil
             return true
+        } catch OfflineCaptureStoreError.deviceLocked {
+            offlineStorageLocked = true
+            return false
         } catch let error as OfflineCaptureStoreError {
             offlineRecoveryError = error
             return false
@@ -1600,21 +2067,21 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func acquireReadinessLock() async {
-        if !readinessLockBusy {
-            readinessLockBusy = true
+    private func acquireImportLock() async {
+        if !importLockBusy {
+            importLockBusy = true
             return
         }
         await withCheckedContinuation { continuation in
-            readinessLockWaiters.append(continuation)
+            importLockWaiters.append(continuation)
         }
     }
 
-    private func releaseReadinessLock() {
-        if readinessLockWaiters.isEmpty {
-            readinessLockBusy = false
+    private func releaseImportLock() {
+        if importLockWaiters.isEmpty {
+            importLockBusy = false
         } else {
-            let next = readinessLockWaiters.removeFirst()
+            let next = importLockWaiters.removeFirst()
             next.resume()
         }
     }
@@ -1914,54 +2381,13 @@ final class AppModel: ObservableObject {
 
     // MARK: Phase 2 mutations
 
-    /// Fetch the effective registry schema and cache it. A failure never blocks readiness entry:
-    /// the last schema for this server (or the fixed fallback) stays in place and the form says so.
-    func loadReadinessSchema() async {
-        guard let session, !isLoadingReadinessSchema else { return }
-        let serverURL = session.baseURL.absoluteString
-        isLoadingReadinessSchema = true
-        defer { isLoadingReadinessSchema = false }
-        do {
-            let schema = try await client.readinessSchema(session: session)
-            readinessSchema = schema
-            readinessSchemaSource = .server
-            readinessSchemaLoadedServerURL = serverURL
-            readinessSchemaError = nil
-            try? readinessSchemaCache.save(serverURL: serverURL, schema: schema)
-        } catch {
-            readinessSchemaError = message(for: error)
-            // Keep a schema already loaded for this server. Only replace it when the form was
-            // showing another server's schema (or nothing yet).
-            guard readinessSchemaLoadedServerURL != serverURL else { return }
-            if let cached = readinessSchemaCache.load(serverURL: serverURL) {
-                readinessSchema = cached.schema
-                readinessSchemaSource = .cache
-                readinessSchemaLoadedServerURL = serverURL
-            } else {
-                readinessSchema = .fallback
-                readinessSchemaSource = .fallback
-                readinessSchemaLoadedServerURL = serverURL
-            }
-        }
-    }
-
-    func saveReadiness(
-        values: [String: Double],
-        note: String?,
-        idempotencyKey: String
-    ) async -> ReadinessSaveResult {
-        guard !isSaving, let session else {
-            return .failed(
-                message: "A readiness save is already in progress, or this device is not paired.",
-                fields: [:]
-            )
-        }
-        guard permitsMutation(kind: .readiness, operationId: idempotencyKey) else {
-            return .failed(
-                message: mutationError ?? "A previous write was not confirmed.",
-                fields: [:]
-            )
-        }
+    /// Start or end an illness episode. The server owns the state; this only records the choice.
+    ///
+    /// A failure is surfaced rather than swallowed: while an episode is active the plan request
+    /// needs an explicit decision, so a silent write failure would leave the athlete stuck.
+    func recordIllness(_ action: String, idempotencyKey: String) async {
+        guard !isSaving, let session else { return }
+        guard permitsMutation(kind: .illness, operationId: idempotencyKey) else { return }
         isSaving = true
         mutationFailureAmbiguous = false
         defer {
@@ -1969,31 +2395,67 @@ final class AppModel: ObservableObject {
             refreshPendingMutations()
         }
         do {
-            _ = try await client.writeReadiness(
-                ReadinessWriteRequest(values: values, note: note),
+            _ = try await client.writeIllness(
+                IllnessWriteRequest(action: action),
                 session: session,
                 idempotencyKey: idempotencyKey
             )
             mutationError = nil
             await refresh()
-            return .saved
         } catch {
-            if let api = error as? APIError, !api.fields.isEmpty,
-               !api.isAuthenticationFailure {
-                // Put the server's field errors on the form's inputs; the server rejected the
-                // write and the journal entry is already gone.
-                mutationError = nil
-                return .failed(
-                    message: api.errorDescription ?? "The server rejected the readiness entry.",
-                    fields: api.fields
-                )
-            }
             handleMutation(error)
-            return .failed(message: message(for: error), fields: [:])
         }
     }
 
-    // MARK: HealthKit readiness (Phase 3A)
+    /// Record a scheduled-deload decision from Today, without requesting a plan
+    /// (DEC-PROGRAMME-19). The server stores it as "unissued"; the next prescription spends a
+    /// deferral, and an acceptance applies to it.
+    func decideScheduledDeload(_ decision: String, idempotencyKey: String) async {
+        guard !isSaving, let session else { return }
+        guard let deload = today?.programmeHeader?.deload,
+              let eventId = deload.scheduledEventId else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            _ = try await client.decideScheduledDeload(
+                ScheduledDeloadDecisionRequest(
+                    eventId: eventId,
+                    decision: decision,
+                    expectedDecisionId: deload.expectedDecisionId
+                ),
+                session: session,
+                idempotencyKey: idempotencyKey
+            )
+            mutationError = nil
+            await refresh()
+        } catch {
+            handleMutation(error)
+        }
+    }
+
+    /// Move the scheduled deload week from Today, re-anchoring the cycle (DEC-PROGRAMME-19).
+    func postponeScheduledDeload(_ until: String, idempotencyKey: String) async {
+        guard !isSaving, let session else { return }
+        guard let eventId = today?.programmeHeader?.deload?.scheduledEventId else { return }
+        isSaving = true
+        defer { isSaving = false }
+        do {
+            _ = try await client.postponeScheduledDeload(
+                ScheduledDeloadPostponeRequest(
+                    eventId: eventId,
+                    postponedUntil: until
+                ),
+                session: session,
+                idempotencyKey: idempotencyKey
+            )
+            mutationError = nil
+            await refresh()
+        } catch {
+            handleMutation(error)
+        }
+    }
+
+    // MARK: HealthKit bodyweight (Phase 3A)
 
     func setHealthKitEnabled(_ enabled: Bool) async {
         guard enabled != healthKitEnabled else { return }
@@ -2002,58 +2464,72 @@ final class AppModel: ObservableObject {
             healthKitEnabled = false
             healthKitSelection = nil
             healthKitState = .featureDisabled
-            healthKitOperation = OperationKey<HealthKitReadinessRequest>()
+            healthKitOperation = OperationKey<HealthKitBodyweightRequest>()
             healthKitFollowUp = false
             return
         }
-        guard canUseHealthKit else {
+        guard canUseHealthKit || canSyncActivity else {
             healthKitState = .unavailable
             return
         }
         healthKitDefaults.set(true, forKey: Self.healthKitDefaultsKey)
         healthKitEnabled = true
         healthKitState = .enabled
-        healthKitOperation = OperationKey<HealthKitReadinessRequest>()
+        healthKitOperation = OperationKey<HealthKitBodyweightRequest>()
         do {
             try await healthKit.requestAuthorization()
         } catch {
             healthKitState = .importError(message(for: error))
             return
         }
-        await importHealthKit()
+        // The one full request above already covered the recorded-activity reads; a separate
+        // service-local request would be a second prompt for the same switch.
+        await syncHealthKit(force: true)
     }
 
     func refreshWithHealthKit() async {
         let outcome = await refresh()
         guard outcome.succeeded, healthKitEnabled else { return }
-        await importHealthKit()
+        await syncHealthKit()
     }
 
-    func importHealthKit() async {
+    /// Import the newest eligible bodyweight sample.
+    ///
+    /// Returns true when the run completed, including the "nothing to import" cases; only a real
+    /// query, upload or refresh failure returns false, so the daily sync can tell a completed run
+    /// from an interrupted one.
+    @discardableResult
+    func importHealthKit() async -> Bool {
         guard healthKitEnabled else {
             healthKitState = .featureDisabled
-            return
+            return true
         }
         guard canUseHealthKit else {
-            healthKitState = .unavailable
-            return
+            // A server that offers only recorded-activity sync is still a working HealthKit
+            // opt-in; there is simply no bodyweight half to import.
+            healthKitState = canSyncActivity ? .enabled : .unavailable
+            return true
         }
         guard let session, let date = today?.date else {
-            healthKitState = .importError("Refresh Today before importing HealthKit readiness.")
-            return
+            healthKitState = .importError("Refresh Today before importing bodyweight.")
+            return false
         }
         if isImportingHealthKit {
             healthKitFollowUp = true
-            return
+            return true
         }
-        await runHealthKitImport(session: session, date: date)
+        var completed = await runHealthKitImport(session: session, date: date)
         while healthKitFollowUp {
             healthKitFollowUp = false
             guard healthKitEnabled, canUseHealthKit,
                   let currentSession = self.session,
                   let currentDate = today?.date else { break }
-            await runHealthKitImport(session: currentSession, date: currentDate)
+            let followUp = await runHealthKitImport(
+                session: currentSession, date: currentDate
+            )
+            completed = completed && followUp
         }
+        return completed
     }
 
     /// A queued HealthKit import is always superseded by the next one: its body may carry a date
@@ -2062,8 +2538,8 @@ final class AppModel: ObservableObject {
     /// today's values, so dropping the old one loses nothing.
     private func discardSupersededHealthKitWrites(session: IOSSession) {
         let pending = client.pendingMutations(for: session)
-        guard pending.contains(where: { $0.kind == .healthkitReadiness }) else { return }
-        for entry in pending where entry.kind == .healthkitReadiness {
+        guard pending.contains(where: { $0.kind == .healthkitBodyweight }) else { return }
+        for entry in pending where entry.kind == .healthkitBodyweight {
             client.discard(entry)
         }
         refreshPendingMutations()
@@ -2072,75 +2548,81 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func runHealthKitImport(session: IOSSession, date: String) async {
+    private func runHealthKitImport(session: IOSSession, date: String) async -> Bool {
         isImportingHealthKit = true
         healthKitRefreshError = nil
         var lockHeld = false
         defer {
-            if lockHeld { releaseReadinessLock() }
+            if lockHeld { releaseImportLock() }
             isImportingHealthKit = false
             refreshPendingMutations()
         }
-        await acquireReadinessLock()
+        await acquireImportLock()
         lockHeld = true
         discardSupersededHealthKitWrites(session: session)
         do {
-            // The recovery series is what readiness reads, so the last few nights go up before
-            // the readiness import and its response can show them. The backfill is bounded and
-            // resumable, and runs beside the import rather than delaying it.
-            recovery.prepare(for: session.baseURL.absoluteString)
-            await recovery.syncRecent(session: session)
-            Task { await recovery.backfill(session: session) }
-            let selection = try await healthKit.selectSamples(
-                serverDate: date,
-                now: Date()
-            )
+            let selection = try await healthKit.selectBodyweight(now: Date())
             healthKitSelection = selection
-            if selection.isEmpty {
+            guard let sample = selection.payload else {
                 healthKitState = selection.hasStaleSample ? .staleSample : .noEligibleSample
-                return
+                return true
             }
             healthKitState = .eligibleSample
-            let request = HealthKitReadinessRequest(
-                date: date,
-                samples: selection.observations.map(\.payload)
-            )
+            // The same weight is not re-posted on every sync. The server keeps the sample by its
+            // HealthKit UUID, and a new weigh-in arrives with a new one.
+            let sampleKey = Self.bodyweightSampleKey(session: session)
+            if healthKitDefaults.string(forKey: sampleKey) == sample.sampleId {
+                return true
+            }
+            let request = HealthKitBodyweightRequest(date: date, samples: [sample])
             let key = healthKitOperation.use(request)
-            guard permitsMutation(kind: .healthkitReadiness, operationId: key) else {
+            guard permitsMutation(kind: .healthkitBodyweight, operationId: key) else {
                 healthKitState = .importError(
                     mutationError
-                        ?? "A previous write was not confirmed. Retry or discard it on Today."
+                        ?? "A previous write was not confirmed. Retry or discard it before syncing again."
                 )
-                return
+                return false
             }
-            _ = try await client.importHealthKitReadiness(
+            _ = try await client.importHealthKitBodyweight(
                 request,
                 session: session,
                 idempotencyKey: key
             )
             healthKitOperation.acknowledged()
+            healthKitDefaults.set(sample.sampleId, forKey: sampleKey)
             mutationError = nil
             // The mutation is acknowledged and journaled before the refresh. A failed GET is
             // recoverable and must not turn a successful POST into a retry.
             lockHeld = false
-            releaseReadinessLock()
+            releaseImportLock()
             let outcome = await refresh()
             if outcome.succeeded {
                 healthKitRefreshError = nil
             } else {
                 healthKitRefreshError = outcome.message
-                    ?? "Readiness was saved, but the authoritative refresh failed."
+                    ?? "Bodyweight was saved, but the authoritative refresh failed."
             }
+            return outcome.succeeded
         } catch {
+            if let bodyweight = error as? HealthKitBodyweightError, bodyweight.isTransientLock {
+                // The store cannot be read while the iPhone is locked; the request and the stored
+                // sample are intact. Nothing is reported and the day stays unstamped, so the next
+                // activation, after the unlock, retries it.
+                return false
+            }
             healthKitState = .importError(message(for: error))
             handleMutation(error)
+            healthKitMutationError = mutationError
+            return false
         }
     }
 
     func issuePrescription(
-        readinessAck: Bool,
         confirmations: [String: Bool]? = nil,
+        scheduledDeloadDecision: ScheduledDeloadDecisionRequest? = nil,
         settings: PlanSettings? = nil,
+        illnessRecovery: Bool? = nil,
+        illnessAck: Bool? = nil,
         idempotencyKey: String
     ) async {
         guard !isSaving, let session else { return }
@@ -2163,9 +2645,11 @@ final class AppModel: ObservableObject {
         do {
             let ack = try await client.issuePrescription(
                 IssuePrescriptionRequest(
-                    readinessAck: readinessAck,
                     confirmations: confirmations,
-                    settings: settings
+                    settings: settings,
+                    scheduledDeloadDecision: scheduledDeloadDecision,
+                    illnessRecovery: illnessRecovery,
+                    illnessAck: illnessAck
                 ),
                 session: session,
                 idempotencyKey: idempotencyKey
@@ -2191,10 +2675,23 @@ final class AppModel: ObservableObject {
                 return
             }
             switch error.code {
-            case "readiness_required":
-                prescriptionState = .readinessRequired(error.details ?? [:])
+            case "illness_decision_required":
+                prescriptionState = .illnessDecisionRequired(error.details ?? [:])
             case "confirmation_required":
                 prescriptionState = .confirmationRequired(error.details ?? [:])
+            case "no_session_available":
+                let details = error.details ?? [:]
+                let reasons = details["reasons"]?.objectValue?
+                    .compactMapValues { $0.stringValue } ?? [:]
+                let suggestions = details["suggestions"]?.arrayValue?
+                    .compactMap { $0.stringValue } ?? []
+                prescriptionState = .noSessionAvailable(
+                    NoSessionInfo(
+                        message: message(for: error),
+                        reasons: reasons,
+                        suggestions: suggestions
+                    )
+                )
             default:
                 handleMutation(error)
                 prescriptionState = .failed(message(for: error))
@@ -2210,6 +2707,10 @@ final class AppModel: ObservableObject {
         prescriptionState = .idle
         mutationError = nil
         mutationFailureAmbiguous = false
+    }
+
+    func clearMutationError() {
+        mutationError = nil
     }
 
     // MARK: Plan request (R7)
@@ -2311,9 +2812,19 @@ final class AppModel: ObservableObject {
             )
         case "error":
             stopPlanPolling()
-            prescriptionState = .failed(
-                state.error?.message ?? "The plan could not be generated."
-            )
+            if let error = state.error, error.code == "no_session_available" {
+                prescriptionState = .noSessionAvailable(
+                    NoSessionInfo(
+                        message: error.message,
+                        reasons: error.reasons ?? [:],
+                        suggestions: error.suggestions ?? []
+                    )
+                )
+            } else {
+                prescriptionState = .failed(
+                    state.error?.message ?? "The plan could not be generated."
+                )
+            }
         default:
             // "none": no live request. A successful read is authoritative, so drop the preview
             // and its on-disk cache instead of offering Start on a plan the server no longer has.
@@ -2337,7 +2848,6 @@ final class AppModel: ObservableObject {
             sessionType: issued.sessionType,
             expiresAt: issued.expiresAt,
             plan: issued.plan,
-            readiness: issued.readiness,
             warnings: issued.warnings,
             loadCatalogue: issued.loadCatalogue
         )
@@ -2414,9 +2924,19 @@ final class AppModel: ObservableObject {
                 offlineCapture = try? offlineStore.setActiveCatalogue(catalogue)
             }
             persistActiveWorkout()
+            WorkoutLiveActivityController.shared.startActive(
+                source: .phone,
+                workoutId: workout.workoutId
+            )
             recoveryIssue = nil
             workoutRefreshGrace = true
             await refresh()
+            // The start can race the scene becoming active; this is the first safe retry.
+            ensureWorkoutCard()
+            // A workout started here is the pairing's workout: tell the watch to continue it
+            // instead of offering a second start the server would refuse.
+            _ = watchPairing.pushStartedWorkout(activeWorkout ?? workout)
+            healthKitWorkoutNotice = nil
             // The plan is consumed by the start. Clear the ready state after reconciliation so a
             // stale fake/current plan read cannot put the start affordance back on Today.
             prescriptionState = .idle
@@ -2695,6 +3215,10 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Which exercise the shared history slice belongs to, so a second screen never renders
+    /// another exercise's sessions while its own request is in flight.
+    var exerciseHistoryExerciseID: String? { exerciseHistoryExerciseId }
+
     func loadExerciseHistory(exerciseId: String, reset: Bool = false) async {
         guard let session else { return }
         if reset || exerciseHistoryExerciseId != exerciseId {
@@ -2705,7 +3229,10 @@ final class AppModel: ObservableObject {
             exerciseHistoryHasMore = false
             exerciseHistoryError = nil
         }
-        guard !isLoadingExerciseHistory else { return }
+        // A reset may replace a request for a different exercise; only pagination is blocked
+        // while another page is in flight. The response is applied only if this exercise is
+        // still the one on screen, so a slow reply cannot overwrite another screen's history.
+        guard !isLoadingExerciseHistory || reset else { return }
         isLoadingExerciseHistory = true
         if reset {
             exerciseHistoryError = nil
@@ -2719,6 +3246,7 @@ final class AppModel: ObservableObject {
                 offset: offset,
                 session: session
             )
+            guard exerciseHistoryExerciseId == exerciseId else { return }
             if reset {
                 exerciseHistorySessions = response.sessions
             } else {
@@ -2731,6 +3259,7 @@ final class AppModel: ObservableObject {
             exerciseHistoryTotal = response.total
             exerciseHistoryHasMore = response.hasMore
         } catch {
+            guard exerciseHistoryExerciseId == exerciseId else { return }
             exerciseHistoryError = message(for: error)
             if let api = error as? APIError, api.isAuthenticationFailure {
                 forgetLocally(message: api.errorDescription)
@@ -3009,13 +3538,35 @@ final class AppModel: ObservableObject {
         _ request: CompleteWorkoutRequest,
         idempotencyKey: String
     ) async -> Bool {
-        guard !isSaving, let session, let workout = activeWorkout else { return false }
+        if let _ = await completeWorkoutWithOutcome(request, idempotencyKey: idempotencyKey) {
+            return true
+        }
+        return false
+    }
+
+    func completeWorkoutWithOutcome(
+        _ request: CompleteWorkoutRequest,
+        idempotencyKey: String
+    ) async -> WorkoutCompletionOutcome? {
+        guard !isSaving, let session, let workout = activeWorkout else { return nil }
         // If the watch is unreachable or still holds unsent work, this finish must not declare
         // the session final. The server records the window and accepts the late sets.
-        let body = request.withPendingDevices(pendingWatchDevices(for: workout.workoutId))
+        let body = CompleteWorkoutRequest(
+            sessionRpe: request.sessionRpe,
+            notRecorded: request.notRecorded,
+            durationMin: request.durationMin,
+            notes: request.notes,
+            endedAt: request.endedAt ?? nowISO(),
+            productivity: request.productivity,
+            pendingDevices: pendingWatchDevices(for: workout.workoutId)
+        )
+        // The watch has the heart-rate and energy samples. When its latest heartbeat says it is
+        // still recording, it owns the Health workout and the phone must not write a second,
+        // sample-less record.
+        let watchOwnsHealth = watchPairing.watchIsRecordingHealth(for: workout.workoutId)
         guard !offlineFinishPending else {
             mutationError = "This workout is already queued for finish."
-            return false
+            return nil
         }
         // An open exercise would otherwise be recorded as started and never completed.
         endAllExercises()
@@ -3026,15 +3577,23 @@ final class AppModel: ObservableObject {
         }
         if offlineCaptureActive {
             restTimer.dismiss()
+            WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
             let queued = queueFinish(body, idempotencyKey: idempotencyKey, workout: workout)
             if queued {
-                await savePhoneHealthKit(workout: workout, endedAt: body.endedAt)
+                let handedOff = notifyWatchOfFinish(
+                    workout.workoutId, body: body, saveHealth: watchOwnsHealth
+                )
+                await savePhoneHealthKit(
+                    workout: workout,
+                    endedAt: body.endedAt,
+                    watchOwnsHealth: watchOwnsHealth && handedOff
+                )
                 await automation.handle(.ended, sessionID: workout.workoutId)
             }
-            return queued
+            return queued ? .durablyQueued : nil
         }
         guard permitsMutation(kind: .completeWorkout, operationId: idempotencyKey) else {
-            return false
+            return nil
         }
         _ = apply(.operationBegan)
         defer { _ = apply(.operationEnded) }
@@ -3046,44 +3605,147 @@ final class AppModel: ObservableObject {
                 idempotencyKey: idempotencyKey
             )
             _ = apply(.operationSucceeded(updated))
-            await savePhoneHealthKit(workout: updated, endedAt: body.endedAt)
+            let handedOff = notifyWatchOfFinish(
+                workout.workoutId, body: body, saveHealth: watchOwnsHealth
+            )
+            await savePhoneHealthKit(
+                workout: updated,
+                endedAt: body.endedAt,
+                watchOwnsHealth: watchOwnsHealth && handedOff
+            )
             await automation.handle(.ended, sessionID: workout.workoutId)
             recoveryIssue = nil
             workoutRefreshGrace = false
             restTimer.dismiss()
+            WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
             clearOfflineCaptureAfterServerCompletion()
             nudges.recordSessionCompleted()
             await refresh()
             await loadHistory(reset: true)
-            return true
+            return .serverAcknowledged(updated)
         } catch {
             if shouldQueueOffline(error) {
                 client.discardPendingOperation(idempotencyKey)
                 let queued = queueFinish(body, idempotencyKey: idempotencyKey, workout: workout)
                 if queued {
+                    let handedOff = notifyWatchOfFinish(
+                        workout.workoutId, body: body, saveHealth: watchOwnsHealth
+                    )
+                    await savePhoneHealthKit(
+                        workout: workout,
+                        endedAt: body.endedAt,
+                        watchOwnsHealth: watchOwnsHealth && handedOff
+                    )
                     await automation.handle(.ended, sessionID: workout.workoutId)
                 }
-                return queued
+                return queued ? .durablyQueued : nil
             }
             if let api = error as? APIError,
                ["workout_not_active", "plan_consumed"].contains(api.code ?? "") {
                 await refresh()
             }
             handleMutation(error)
-            return false
+            return nil
         }
     }
 
-    /// One phone-side HealthKit workout for a finished session. The watch has its own finaliser;
-    /// both may save, and this never deletes, merges or corrects either record.
-    private func savePhoneHealthKit(workout: WorkoutDetail, endedAt: String?) async {
-        guard let started = Self.parseISO8601(workout.startedAt) else { return }
+    /// Stops the watch and, when it recorded the session, hands the Health save to it. The
+    /// message is local and queued, so it works with the server offline.
+    @discardableResult
+    private func notifyWatchOfFinish(
+        _ workoutID: String,
+        body: CompleteWorkoutRequest,
+        saveHealth: Bool
+    ) -> Bool {
+        // Without Health ownership the watch is stopped only when it cannot still hold unsent
+        // sets; otherwise it stays active so its queue can flush into the reconciliation window.
+        guard saveHealth || body.pendingDevices == nil else { return false }
+        return watchPairing.pushEndedWorkout(WatchSessionEnd(
+            workoutID: workoutID,
+            status: "completed",
+            endedAt: Self.parseISO8601(body.endedAt),
+            sessionRpe: body.sessionRpe,
+            saveHealth: saveHealth
+        ))
+    }
+
+    /// A watch-owned Health save reached `unsaved`. Write a minimal fallback so the session is
+    /// still in Health; the watch has already shown its failure and will offer a manual retry.
+    private func saveWatchHealthFallback(_ report: WatchHealthUnsaved) async {
+        guard let started = ServerClock.parse(report.startedAt),
+              let ended = ServerClock.parse(report.endedAt),
+              ended > started else {
+            return
+        }
+        let result = await phoneHealthKitWriter.save(
+            workoutID: report.workoutID,
+            externalUUID: report.healthKitExternalUUID,
+            startedAt: started,
+            endedAt: ended
+        )
+        switch result {
+        case .saved:
+            if healthKitWorkoutNotice?.workoutID == report.workoutID {
+                healthKitWorkoutNotice = nil
+            }
+            watchPairing.pushHealthFallbackSaved(report.workoutID)
+        case .skipped(let message), .failed(let message):
+            healthKitWorkoutNotice = HealthKitWorkoutNotice(
+                workoutID: report.workoutID,
+                message: message,
+                isFailure: true
+            )
+        }
+    }
+
+    /// One phone-side HealthKit workout for a finished session. When the watch was recording, it
+    /// owns the save instead: its live builder holds heart rate and energy that a phone-authored
+    /// workout cannot reproduce. Both devices still never delete, merge or correct a record.
+    private func savePhoneHealthKit(
+        workout: WorkoutDetail,
+        endedAt: String?,
+        watchOwnsHealth: Bool
+    ) async {
+        if watchOwnsHealth {
+            if healthKitWorkoutNotice?.workoutID == workout.workoutId {
+                healthKitWorkoutNotice = nil
+            }
+            return
+        }
+        guard let started = Self.parseISO8601(workout.startedAt) else {
+            healthKitWorkoutNotice = HealthKitWorkoutNotice(
+                workoutID: workout.workoutId,
+                message: "The workout start time is missing, so no Apple Health record was written.",
+                isFailure: true
+            )
+            return
+        }
         let ended = Self.parseISO8601(endedAt) ?? Date()
-        await phoneHealthKitWriter.save(
+        // The writer asks for the workout write itself, so finishing does not depend on the
+        // bodyweight/activity import opt-in having ever been switched on.
+        let result = await phoneHealthKitWriter.save(
             workoutID: workout.workoutId,
             startedAt: started,
             endedAt: max(ended, started)
         )
+        switch result {
+        case .saved:
+            if healthKitWorkoutNotice?.workoutID == workout.workoutId {
+                healthKitWorkoutNotice = nil
+            }
+        case .skipped(let message):
+            healthKitWorkoutNotice = HealthKitWorkoutNotice(
+                workoutID: workout.workoutId,
+                message: message,
+                isFailure: false
+            )
+        case .failed(let message):
+            healthKitWorkoutNotice = HealthKitWorkoutNotice(
+                workoutID: workout.workoutId,
+                message: message,
+                isFailure: true
+            )
+        }
     }
 
     private static func parseISO8601(_ value: String?) -> Date? {
@@ -3112,11 +3774,16 @@ final class AppModel: ObservableObject {
                 idempotencyKey: idempotencyKey
             )
             _ = apply(.operationSucceeded(updated))
+            watchPairing.pushEndedWorkout(WatchSessionEnd(
+                workoutID: workout.workoutId,
+                status: "abandoned"
+            ))
             await automation.handle(.ended, sessionID: workout.workoutId)
             clearOfflineCaptureAfterServerCompletion()
             recoveryIssue = nil
             workoutRefreshGrace = false
             restTimer.dismiss()
+            WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
             activeExercises = []
             persistActiveExercises()
             await refresh()
@@ -3277,7 +3944,7 @@ final class AppModel: ObservableObject {
             // A queued HealthKit import is always superseded: the next import carries today's
             // values, while the queued body may carry a date the server no longer accepts. Left
             // in place it can never replay and blocks every later write.
-            if entry.kind == .healthkitReadiness {
+            if entry.kind == .healthkitBodyweight {
                 client.discard(entry)
                 continue
             }
@@ -3292,8 +3959,12 @@ final class AppModel: ObservableObject {
             }
             do {
                 switch entry.kind {
-                case .readiness, .healthkitReadiness:
-                    let _: ReadinessPayload = try await client.replay(entry, session: session)
+                case .healthkitBodyweight:
+                    let _: HealthKitBodyweightUploadResult = try await client.replay(
+                        entry, session: session
+                    )
+                case .explain:
+                    let _: EmptyResponse = try await client.replay(entry, session: session)
                 case .prescription:
                     // The journal only proves the request was accepted. A Phase 2 receipt may
                     // still return the old synchronous body, so decode the shared field only
@@ -3321,6 +3992,11 @@ final class AppModel: ObservableObject {
                     workoutRefreshGrace = false
                 case .reconciliation:
                     let _: JournalReplayAck = try await client.replay(entry, session: session)
+                case .illness:
+                    // The journal only proves the write was sent. Decode the acknowledgement so a
+                    // replayed episode start or end resolves; the authoritative read below
+                    // refreshes the episode shown on Today.
+                    let _: IllnessResponse = try await client.replay(entry, session: session)
                 case .executionEvents, .healthkitActivity:
                     // Both are idempotent batch uploads. Leaving them unreplayed stranded the
                     // entry forever and blocked every later write; replay resolves it, and a
@@ -3391,6 +4067,7 @@ final class AppModel: ObservableObject {
 
     func clearWorkoutRecovery() {
         // Clear stale local state; the server remains the authority on the next refresh.
+        WorkoutLiveActivityController.shared.endAll()
         activeWorkout = nil
         activeExercises = []
         recoveryIssue = nil
@@ -3495,6 +4172,7 @@ final class AppModel: ObservableObject {
             velocityMps: body.velocityMps,
             setIndex: body.setIndex,
             planItemIndex: body.planItemIndex,
+            substitutesPlanItemIndex: body.substitutesPlanItemIndex,
             repVelocities: body.repVelocities,
             performedAt: performedAt,
             originDeviceId: body.originDeviceId
@@ -3512,7 +4190,9 @@ final class AppModel: ObservableObject {
                 velocity: request.velocityMps,
                 source: "manual",
                 repsDetail: nil,
-                repSummary: nil
+                repSummary: nil,
+                substitutesPlanItemIndex: request.substitutesPlanItemIndex,
+                originDeviceId: request.originDeviceId
             )
             let updated = workout.replacing(sets: (workout.sets ?? []) + [localSet])
             let operation = OfflineOperation(
@@ -3578,6 +4258,11 @@ final class AppModel: ObservableObject {
             _ = apply(.operationQueued(workout))
             isOffline = true
             prescriptionState = .idle
+            // An offline start still has a local workout; the card needs no server round trip.
+            ensureWorkoutCard()
+            // Watch Connectivity is local, so the watch can continue this workout even when the
+            // phone and the watch are both offline and the server has not seen the start yet.
+            _ = watchPairing.pushStartedWorkout(workout)
             await automation.handle(.started, sessionID: executionID)
             return true
         } catch {
@@ -3783,6 +4468,7 @@ final class AppModel: ObservableObject {
                         _ = try? offlineStore.remove(operation.operationId)
                         offlineCapture = try? offlineStore.setActiveWorkout(nil)
                         activeWorkout = nil
+                        WorkoutLiveActivityController.shared.endWorkout(operation.workoutId)
                         if hasPendingOfflineCapture {
                             offlineSyncError = "The workout finished on the server, but some local operations still need attention."
                         } else {
@@ -4036,7 +4722,7 @@ final class AppModel: ObservableObject {
     private func permitsMutation(kind: MutationKind, operationId: String) -> Bool {
         // A HealthKit import is read-derived, idempotent and independent of queued writes. Blocking
         // it behind an unrelated pending operation would strand the owner with nothing to retry.
-        if kind == .healthkitReadiness {
+        if kind == .healthkitBodyweight {
             return true
         }
         let unresolved = pendingMutations
@@ -4052,25 +4738,31 @@ final class AppModel: ObservableObject {
 
     // MARK: Local credential management
 
-    /// Dismiss or snooze the current review nudge. The server owns the append-only decision.
-    func dismissNudge() async {
-        await decideNudge(action: "dismiss")
+    /// Dismiss or snooze one review nudge. The server owns the append-only decision and
+    /// returns the remaining list, which replaces the cards instead of a local removal.
+    func dismissNudge(_ nudge: Nudge) async {
+        await decideNudge(nudge, action: "dismiss")
     }
 
-    func snoozeNudge() async {
-        await decideNudge(action: "snooze")
+    func snoozeNudge(_ nudge: Nudge) async {
+        await decideNudge(nudge, action: "snooze")
     }
 
-    private func decideNudge(action: String) async {
-        guard let session, let nudge, let day = today?.date else { return }
+    private func decideNudge(_ nudge: Nudge, action: String) async {
+        // Every decision appends a review row, so a second tap while the first is in flight
+        // would record the same dismissal twice. The buttons read this to disable themselves.
+        guard !nudgeDecisionInFlight else { return }
+        guard let session, let day = today?.date else { return }
+        nudgeDecisionInFlight = true
+        defer { nudgeDecisionInFlight = false }
         do {
-            self.nudge = try await client.recordNudge(
+            self.reviewNudges = try await client.recordNudge(
                 key: nudge.key,
                 action: action,
                 evidenceId: action == "dismiss" ? nudge.evidenceId : nil,
                 date: day,
                 session: session
-            ).nudge
+            ).all
             mutationError = nil
         } catch {
             mutationError = message(for: error)
@@ -4093,11 +4785,12 @@ final class AppModel: ObservableObject {
         session = nil
         bootstrap = nil
         today = nil
-        nudge = nil
+        reviewNudges = []
         sessions = []
         historyTotal = 0
         historyOffset = 0
         hasLoadedHistory = false
+        WorkoutLiveActivityController.shared.endAll()
         activeWorkout = nil
         var cleared = false
         do {
@@ -4159,7 +4852,7 @@ final class AppModel: ObservableObject {
         healthKitState = .featureDisabled
         healthKitSelection = nil
         healthKitRefreshError = nil
-        healthKitOperation = OperationKey<HealthKitReadinessRequest>()
+        healthKitOperation = OperationKey<HealthKitBodyweightRequest>()
         healthKitFollowUp = false
         pairedServerURL = store.serverURL
         phase = .pairing

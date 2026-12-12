@@ -961,9 +961,16 @@ final class AppModel: ObservableObject {
             "watch build: \(watchPairing.watchBuild ?? "unknown")",
             "healthkit: \(healthKitEnabled ? "on" : "off")"
                 + " \(healthKitState.message ?? "")",
+            "workout: "
+                + (activeWorkout.map { "\($0.workoutId) (\($0.status))" } ?? "none"),
             "workout card: "
                 + (WorkoutLiveActivityController.shared.hasActivity ? "running" : "absent")
                 + (WorkoutLiveActivityController.shared.lastProblem.map { " — " + $0 } ?? ""),
+            "workout card starts: \(WorkoutLiveActivityController.shared.startRequests)"
+                + ", last \(WorkoutLiveActivityController.shared.lastStartOutcome ?? "none")"
+                + (WorkoutLiveActivityController.shared.lastEnd.map {
+                    "; ended: \($0.text) at \(iso.string(from: $0.at))"
+                } ?? "; not ended in this launch"),
         ]
         if let guidance = watchPairing.healthGuidance {
             lines.append("watch guidance: \(guidance)")

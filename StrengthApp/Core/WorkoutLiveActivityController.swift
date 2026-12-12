@@ -32,6 +32,13 @@ final class WorkoutLiveActivityController: ObservableObject {
         }
     }
 
+    /// What this launch asked ActivityKit for and what ended a card. "absent" with no problem
+    /// cannot be read without them: it means either no request was ever made or a card was made
+    /// and then ended, and those need different fixes.
+    private(set) var startRequests = 0
+    private(set) var lastStartOutcome: String?
+    private(set) var lastEnd: (text: String, at: Date)?
+
     private let defaults: UserDefaults
     private var stored: Activity<WorkoutActivityAttributes>?
     private var currentState: WorkoutActivityAttributes.ContentState?
@@ -152,6 +159,8 @@ final class WorkoutLiveActivityController: ObservableObject {
             // The setting can be changed in iOS Settings while the app is parked; a later
             // foreground activation re-checks it instead of writing the rest off permanently.
             retryPendingStart = true
+            startRequests += 1
+            lastStartOutcome = "refused: Live Activities are off"
             lastProblem = "Live Activities are off for Strength. Turn them on in Settings → "
                 + "Strength → Live Activities."
             log.error("Live Activities are disabled for Strength")
@@ -177,6 +186,8 @@ final class WorkoutLiveActivityController: ObservableObject {
             currentState = state
             pendingState = state
             retryPendingStart = true
+            startRequests += 1
+            lastStartOutcome = "deferred: Strength was not in the foreground"
             lastProblem = "The workout card starts when Strength is in the foreground."
             log.debug("Workout card start deferred: the app is not active")
             return false
@@ -191,6 +202,8 @@ final class WorkoutLiveActivityController: ObservableObject {
         isStarting = true
         pendingState = nil
         currentState = state
+        startRequests += 1
+        lastStartOutcome = "requested"
         let content = content(for: state)
         Task { [weak self] in
             await Self.closeAll()
@@ -207,6 +220,7 @@ final class WorkoutLiveActivityController: ObservableObject {
                 self.isStarting = false
                 self.retryPendingStart = false
                 self.lastProblem = nil
+                self.lastStartOutcome = "started"
                 self.log.info(
                     "Started workout Live Activity for \(state.workoutId, privacy: .public)"
                 )
@@ -222,6 +236,7 @@ final class WorkoutLiveActivityController: ObservableObject {
                 self?.isStarting = false
                 self?.retryPendingStart = true
                 self?.lastProblem = "The workout card could not start: " + error.localizedDescription
+                self?.lastStartOutcome = "failed: " + error.localizedDescription
                 self?.log.error("Could not start the workout Live Activity: \(error.localizedDescription, privacy: .public)")
             }
         }
@@ -272,6 +287,7 @@ final class WorkoutLiveActivityController: ObservableObject {
         stored = nil
         currentState = nil
         retryPendingStart = false
+        lastEnd = ("workout \(workoutId)", Date())
         Task { await current.end(nil, dismissalPolicy: .immediate) }
     }
 
@@ -279,6 +295,7 @@ final class WorkoutLiveActivityController: ObservableObject {
         stored = nil
         currentState = nil
         retryPendingStart = false
+        lastEnd = ("all activities", Date())
         Task { await Self.closeAll() }
     }
 

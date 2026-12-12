@@ -1,0 +1,77 @@
+_Part of the device acceptance record. Index: [DEVICE-ACCEPTANCE.md](../../../DEVICE-ACCEPTANCE.md)._
+
+# Watch set sync, workout-card diagnosis, rest alert and finish questions — implemented (2026-12-12)
+
+**Status:** implemented and unit-tested on 2026-12-12. **Physical iPhone + Apple Watch acceptance has
+not been re-run**, so this record claims no device result. The owner reported the four observations
+below from a real training session on build 1.209 (commit `2e9de28`, installed 2026-12-09).
+
+## What the owner reported
+
+1. Sets did not sync between the iPhone and the Apple Watch; starting and finishing the session did.
+2. No Live Activity card appeared, including after tapping the Control Center **Workout card**.
+3. At the end of a rest the phone rang but showed no notification; something appeared and vanished.
+4. Finishing on the phone never asked for session RPE or productivity.
+
+## Cause and change
+
+- **Sets.** The WatchConnectivity payload carried the plan and the execution view but no performed
+  sets, and `ExecutionView` describes substitutions and additions, not work. The phone therefore had
+  no way to tell the watch about a set it saved, and the watch's own reconcile reads the analytics
+  envelope, which carries set timing but not load or reps. `RemoteExecutionPayload` now carries the
+  phone's server-confirmed `sets` (additive optional field, same schema 2; older payloads decode
+  with no sets), the watch unions them by set identity without ever moving its plan backwards, and
+  the phone pushes after every set save, correction, removal and replayed set. A watch that adopts a
+  session mid-workout starts with the sets already recorded. A missing `plan_revision` no longer
+  blocks the push; a zero revision is ignored by the watch's plan guard.
+- **Workout card.** The card start already refuses to start in the background and reports nothing
+  when Live Activities are off for the app, so a disabled setting or a refused request looked exactly
+  like a broken feature. The controller now publishes the reason, the Control Center intent records
+  it (it cannot show an error), and the workout screen shows a **Workout card** section with
+  **Check again**. The card logic itself is unchanged; the device run must confirm whether the cause
+  was the system setting.
+- **Rest alert.** `completeNaturally()` replaced the in-app completion's `cancel()`: the ticker fires
+  on the same tick as the notification trigger, so removing the request also removed the banner the
+  system had just presented. The natural path now clears only a still-pending request; the banner
+  stays in Notification Center until the person taps it or the next rest replaces it. An explicit
+  skip/finish still cancels it, and the notification's own sound is suppressed only while the app is
+  in front, where the in-app chime plays.
+- **Finish questions.** The finish controls were an always-present form section with RPE defaulting
+  to 7, so tapping **Finish workout** sent an effort the person may never have looked at. **Finish
+  workout** now opens a **Finish session** sheet with session RPE, productivity, duration and notes,
+  and the report opens only after the sheet closes.
+
+## Automated
+
+- [x] Focused suites: `WatchMirrorTests` (20), `WatchExecutionEngineTests` (57),
+      `AppModelTests` (22) and `RestTimerTests` (8) — 107 tests, 0 failures. The first run caught
+      two defects in the new coverage itself: a raw-string interpolation that produced invalid JSON
+      (fixed by concatenation) and the old "a workout without a revision cannot be pushed"
+      expectation, which the set push deliberately reverses.
+- [x] `StrengthApp` and `StrengthWatch` schemes build with zero compiler warnings.
+- [x] `scripts/ci.sh` for this tree: 2 builds succeeded, 698 tests with 4 skipped and 0 failures.
+      The only warning is the known AppIntents metadata notice for the UI-test bundle.
+
+## Physical device — not run
+
+Run these on the phone and watch after installing the same build on both:
+
+- [ ] Start on the phone, log a set on the phone: the watch shows the same completed count within a
+      few seconds, and its plan row still shows the plan.
+- [ ] Start on the watch, log a set on the watch while the iPhone app is reachable: the phone shows
+      the set. Lock the phone and log a set: the phone shows it when the app next becomes reachable.
+- [ ] Open the watch app mid-session (after two phone sets): it starts with those two sets visible.
+- [ ] Start a workout: the card appears. If it does not, the workout screen names the reason and
+      **Check again** starts it after the setting is changed.
+- [ ] Let a rest end with the app open: one chime, a **Rest complete** banner that stays in
+      Notification Center, and no flash. Tap **Done**: the app clears it.
+- [ ] Tap **Finish workout**: the **Finish session** sheet asks RPE and productivity; the report
+      opens after the sheet closes, and the report shows the chosen values.
+
+## Limits
+
+- A watch set reaches the phone only while the iPhone app answers the relay; with the phone locked
+  and the app not running, the set stays queued on the wrist and arrives when the phone is reachable.
+- The union merge cannot see a removal made on the phone as an absence; the watch learns it from its
+  next server reconcile.
+- A session finished on the watch while the phone was closed cannot ask the phone for RPE afterwards.

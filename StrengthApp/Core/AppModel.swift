@@ -943,6 +943,9 @@ final class AppModel: ObservableObject {
             "watch build: \(watchPairing.watchBuild ?? "unknown")",
             "healthkit: \(healthKitEnabled ? "on" : "off")"
                 + " \(healthKitState.message ?? "")",
+            "workout card: "
+                + (WorkoutLiveActivityController.shared.hasActivity ? "running" : "absent")
+                + (WorkoutLiveActivityController.shared.lastProblem.map { " — " + $0 } ?? ""),
         ]
         if let guidance = watchPairing.healthGuidance {
             lines.append("watch guidance: \(guidance)")
@@ -1872,6 +1875,12 @@ final class AppModel: ObservableObject {
             || offlineCapture?.cachedPlan != nil
         guard hasPlanState else { return }
         clearCachedPlan()
+    }
+
+    /// Re-attempts the workout card after the person changed a setting or came back to the screen.
+    func retryWorkoutCard() {
+        WorkoutLiveActivityController.shared.retryPendingStartIfNeeded()
+        ensureWorkoutCard()
     }
 
     /// Starts the workout card when no card (including a rest card) exists. A card is started at
@@ -3005,6 +3014,9 @@ final class AppModel: ObservableObject {
             _ = apply(.operationSucceeded(updated))
             workoutRefreshGrace = true
             persistActiveWorkout()
+            // The watch mirrors the session: a set logged here must appear on the wrist before its
+            // next foreground refresh, or the two devices disagree for the whole rest.
+            pushExecutionToWatch()
             return true
         } catch {
             if shouldQueueOffline(error) {
@@ -3047,6 +3059,7 @@ final class AppModel: ObservableObject {
             _ = apply(.operationSucceeded(updated))
             workoutRefreshGrace = true
             persistActiveWorkout()
+            pushExecutionToWatch()
             return true
         } catch {
             if let api = error as? APIError, api.code == "late_event_rejected" {
@@ -3101,6 +3114,7 @@ final class AppModel: ObservableObject {
             _ = apply(.operationSucceeded(updated))
             workoutRefreshGrace = true
             persistActiveWorkout()
+            pushExecutionToWatch()
             return true
         } catch {
             if let api = error as? APIError,
@@ -3975,6 +3989,8 @@ final class AppModel: ObservableObject {
                 case .startWorkout, .addSet, .removeSet, .updateSet, .rateForm:
                     activeWorkout = try await client.replay(entry, session: session)
                     workoutRefreshGrace = true
+                    // A replayed set reached the server now, so the watch must see it now.
+                    pendingWatchPush = !pushExecutionToWatch()
                 case .executionChange:
                     let response: ExecutionChangeResponse = try await client.replay(
                         entry, session: session
@@ -4710,9 +4726,9 @@ final class AppModel: ObservableObject {
         return [deviceID]
     }
 
-    /// Nudges the watch with the new plan after a phone edit. Best effort and redundant by
-    /// design: the watch also refreshes on foreground and after each set (contract §10.2), so a
-    /// dropped payload costs one stale view, never a lost edit.
+    /// Nudges the watch with the phone's plan and recorded sets after an edit or a logged set.
+    /// Best effort and redundant by design: the watch also refreshes on foreground and on demand
+    /// (contract §10.2), so a dropped payload costs one stale view, never a lost edit or set.
     @discardableResult
     private func pushExecutionToWatch() -> Bool {
         guard let workout = activeWorkout else { return false }

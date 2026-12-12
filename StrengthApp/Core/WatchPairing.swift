@@ -436,20 +436,22 @@ final class WatchPairingCoordinator: ObservableObject {
         }
     }
 
-    /// Sends the frozen plan snapshot and the phone-authored execution view to the watch. Queued
-    /// rather than latest-wins so a nudge is not dropped while the watch is unreachable; the watch
-    /// merges the execution view by watermark and ignores a plan that is not newer
-    /// (contract §10.2, §10.5; DEC-RESOLVER-23). A workout the server did not stamp with a
-    /// plan revision cannot be pushed coherently. Best effort: the watch also refreshes on
-    /// foreground and after each set, so a lost nudge is recoverable.
+    /// Sends the frozen plan snapshot, the phone-authored execution view and the phone's recorded
+    /// sets to the watch. Queued rather than latest-wins so a nudge is not dropped while the watch
+    /// is unreachable; the watch merges the execution view by watermark, unions the sets by server
+    /// identity and ignores a plan that is not newer (contract §10.2, §10.5; DEC-RESOLVER-23).
+    /// Best effort: the watch also refreshes on foreground, so a lost nudge is recoverable.
     @discardableResult
     func pushExecution(_ workout: WorkoutDetail, execution: ExecutionView? = nil) -> Bool {
+        // A mutation response may omit the plan revision. The recorded sets must still reach the
+        // watch, and a zero revision can never move its plan backwards because only a newer
+        // revision is applied there.
+        let revision = workout.planRevision ?? 0
         guard isActive,
               link?.revoked != true,
               let connectivity,
               connectivity.activationState == .activated,
               connectivity.isWatchAppInstalled,
-              let revision = workout.planRevision,
               let payload = RemoteExecutionPayload(
                 workout: workout,
                 revision: revision,

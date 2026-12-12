@@ -111,7 +111,11 @@ the public Internet.
    visible before it is consumed. The server issues the plan; the phone never invents plan content.
    Starting on the phone also opens the same session on the Apple Watch: the watch adopts the
    running workout instead of offering a second start. This uses the local phone-watch link, so it
-   also works when the home server is unreachable; finishing on the phone stops the watch too.
+   also works when the home server is unreachable; finishing on the phone stops the watch too. A
+   set saved on either device is sent to the other: the phone pushes its recorded sets to the watch
+   on every save, and the watch relays its own sets to the phone. The wrist can take a moment to
+   show a phone set, and a set logged on the wrist reaches the phone as soon as the iPhone app can
+   answer the relay (the phone app must be reachable, not necessarily open on screen).
 4. Open an exercise and tap **Start set** before the set. The first set starts the exercise;
    the exercise stays open until you end it, and starting a set in another exercise leaves the
    first one open, which is how a superset is recorded. The exercise screen shows this exercise's
@@ -133,7 +137,9 @@ the public Internet.
    start time are kept locally and bound on the next sync. When an exercise is done, tap **End exercise**:
    it closes any running rest, records the exercise's completion and offers the optional 1–5 form
    rating. Leaving the screen does not end the exercise.
-9. Finish with session RPE or **Not recorded**, optional duration/notes and productivity.
+9. Tap **Finish workout**: a **Finish session** sheet asks session RPE (default 7, or **Not
+   recorded**), productivity (**Not recorded** by default), optional duration and notes, and confirms
+   before anything is sent. The session report opens after the sheet closes.
 10. Review the **Session report** that opens after completion: prescription adherence, velocity,
    session feedback, quality flags and evidence. It is read-only. If the Apple Watch still owes
    sets, the report says **Apple Watch data pending** and refreshes until the server settles the
@@ -200,8 +206,11 @@ The timer uses the prescription's rest seconds when available.
 - **Skip** ends the rest early.
 - **+15 s** extends the timer.
 - Starting the next set also ends the current rest.
-- When rest finishes, the timer dismisses itself, plays an audible chime, and the app records the
-  actual interval.
+- When rest finishes, the timer dismisses itself, plays an audible chime and the app records the
+  actual interval. If rest-end notifications are allowed, the **Rest complete** notification stays
+  in Notification Center with a **Done** action; tapping it later opens the app and clears it, and
+  starting the next rest replaces it. The notification's own sound is left to the in-app chime
+  while the app is in front, and plays when it is not.
 - The interval survives a relaunch: a rest that ended while the app was closed is recorded at the
   time it actually ended, not when the app next opened.
 
@@ -232,6 +241,11 @@ the Apple Watch uses one extra step for the first rest:
 The card is not a substitute for the watch: the wrist still shows and ends its own rest. If
 notifications are denied, the phone has no way to prompt you, but the watch notification and the
 watch screen still work.
+
+When the card cannot start, the workout screen says why in a **Workout card** section, with
+**Check again** to retry after a fix. The common cause is a system setting: **Settings → Apps →
+Strength → Live Activities** must be on. The Control Center control cannot show an error, so it
+records the reason there instead of doing nothing silently.
 
 Settings → Control Center (or the Action button) can host the **Strength** control. It opens the
 running workout; it does not record a set or change a rest on its own. There is also a **Workout

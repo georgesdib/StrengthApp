@@ -628,9 +628,12 @@ public final class WatchExecutionEngine {
             guard canAdoptOverCurrentRecord else { return false }
             return adopt(payload, deviceID: deviceID)
         }
+        // Sets travel independently of the plan revision: a set push never rewrites the plan, and
+        // a payload whose revision is not newer (or missing) must still show the recorded work.
+        let setsApplied = mergeRemoteSets(payload.sets)
         let executionApplied = applyExecutionIfNeeded(payload.execution)
         guard payload.planRevision > (sessionRecord?.planRevision ?? 0) else {
-            return executionApplied
+            return setsApplied || executionApplied
         }
         guard activeSet == nil else {
             deferredPlan = (payload.planRevision, payload.plan)
@@ -723,7 +726,9 @@ public final class WatchExecutionEngine {
             sessionType: nil,
             status: "in_progress",
             plan: payload.plan,
-            sets: [],
+            // A watch that joins mid-session shows the sets already recorded on the phone instead
+            // of an empty row until its first reconcile.
+            sets: payload.sets ?? [],
             forms: [],
             elapsedSeconds: 0,
             sessionRpe: nil,
@@ -764,6 +769,44 @@ public final class WatchExecutionEngine {
         applyRevisionIfNeeded(envelope)
         markOnline(session)
         return .allSent
+    }
+
+    /// Merges the phone's recorded sets into this watch's copy of the workout.
+    ///
+    /// The sets are the server's rows, not local captures, so they are adopted as they arrive; the
+    /// union keeps a set this watch wrote that the phone has not acknowledged yet. A payload for a
+    /// workout this watch is not running is ignored here and handled by adoption.
+    @discardableResult
+    private func mergeRemoteSets(_ remote: [WorkoutSet]?) -> Bool {
+        guard let remote, !remote.isEmpty, let workout else { return false }
+        let current = workout.sets ?? []
+        let merged = RemoteSetMerge.merge(remote, into: current)
+        guard merged.map(\.id) != current.map(\.id) else { return false }
+        let updated = WorkoutDetail(
+            workoutId: workout.workoutId,
+            prescriptionId: workout.prescriptionId,
+            forDate: workout.forDate,
+            sessionType: workout.sessionType,
+            status: workout.status,
+            plan: workout.plan,
+            sets: merged,
+            forms: workout.forms,
+            elapsedSeconds: workout.elapsedSeconds,
+            sessionRpe: workout.sessionRpe,
+            startedAt: workout.startedAt,
+            ownerDeviceId: workout.ownerDeviceId,
+            planRevision: workout.planRevision,
+            lastActivityAt: workout.lastActivityAt
+        )
+        do {
+            try mutate { capture in
+                capture.activeWorkout = updated
+            }
+            return true
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
     }
 
     /// Merges an execution view only when it is at least as new as the stored one. The view is a

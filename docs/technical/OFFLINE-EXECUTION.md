@@ -134,6 +134,28 @@ additions appear in its plan and can be logged. The watch does not author a new 
 (no watch-side catalogue picker); the performed set remains the durable record and the execution
 change is a phone-side view hint.
 
+## Set mirroring between phone and watch (2026-12-12)
+
+The execution payload describes the plan (substitutions and additions) and its watermark; it never
+carried performed work, and the watch's reconcile reads the analytics envelope, which has set
+timing but no load or reps. A watch running a phone-started session therefore showed the plan and
+its own sets but never the phone's, while starting and finishing — which travel as lifecycle
+messages and are followed by a reconcile — did appear to sync.
+
+- `RemoteExecutionPayload.sets` carries the phone's server-confirmed rows (local-only rows are
+  filtered out). It is an additive optional field: the schema stays at 2 and an older payload
+  decodes with no sets.
+- The watch unions the rows by set identity (`RemoteSetMerge`), so a set the wrist already wrote is
+  never erased by a phone snapshot that has not received it; a row both hold takes the payload's
+  values. Sets merge whatever the plan revision is, so a mutation response without a revision still
+  reaches the wrist; only a newer revision replaces the plan.
+- The phone pushes after every set save, correction, removal and replayed set, and the
+  phone-started announcement carries the sets recorded so far, so a watch that joins mid-session
+  starts from the real count.
+- The union cannot see a removal made on the phone as an absence; the watch learns it from its next
+  server reconcile. Watch-authored sets still reach the phone only through the relay, which needs
+  the iPhone app to be reachable.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23.** Physical-device user testing was done and owner-confirmed 2026-11-25
@@ -150,3 +172,5 @@ Accepted limitations:
   failed save leaves the server record intact and is shown in the session report and Settings.
 - The phone-committed watch relay cannot run while the watch app is suspended; queued work waits
   for the next active connection.
+- Phone-recorded sets reach the watch on the push that follows each save; a payload dropped while
+  the watch is unreachable costs one stale view until its next foreground refresh.

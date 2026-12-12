@@ -1,4 +1,5 @@
 import ActivityKit
+import Combine
 import Foundation
 import StrengthCore
 import UIKit
@@ -16,9 +17,22 @@ import os
 /// state: a rest started on the phone wins over a mirrored watch rest, and the wrist owns its own
 /// interval.
 @MainActor
-final class WorkoutLiveActivityController {
+final class WorkoutLiveActivityController: ObservableObject {
     static let shared = WorkoutLiveActivityController()
 
+    /// Why the card is not on screen. A disabled per-app setting or a refused request left the
+    /// session with no card and no explanation; the workout screen now names the cause.
+    @Published private(set) var lastProblem: String? {
+        didSet {
+            if let lastProblem {
+                defaults.set(lastProblem, forKey: WorkoutCardDiagnostics.key)
+            } else {
+                defaults.removeObject(forKey: WorkoutCardDiagnostics.key)
+            }
+        }
+    }
+
+    private let defaults: UserDefaults
     private var stored: Activity<WorkoutActivityAttributes>?
     private var currentState: WorkoutActivityAttributes.ContentState?
     /// A state that arrived while the first request was still being created, such as a rest
@@ -30,6 +44,13 @@ final class WorkoutLiveActivityController {
     /// lose its card for the rest of the session.
     private var retryPendingStart = false
     private let log = Logger(subsystem: "com.georgesdibpersonalteam.StrengthApp", category: "WorkoutActivity")
+
+    /// The Control Center intent runs before this object exists, so its recorded reason is adopted
+    /// here. A stored reason from an earlier session is only a hint; a started card clears it.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.lastProblem = WorkoutCardDiagnostics.load(defaults: defaults)
+    }
 
     /// The activity the system still lists. An activity ended outside this object — for example by
     /// the Live Activity's Skip button or by the person dismissing it — must not keep the next
@@ -78,6 +99,8 @@ final class WorkoutLiveActivityController {
         stored = first
         currentState = first.content.state
         retryPendingStart = false
+        // A card the system still lists means the last recorded reason is stale.
+        lastProblem = nil
         for extra in activities.dropFirst() {
             Task { await extra.end(nil, dismissalPolicy: .immediate) }
         }
@@ -129,6 +152,8 @@ final class WorkoutLiveActivityController {
             // The setting can be changed in iOS Settings while the app is parked; a later
             // foreground activation re-checks it instead of writing the rest off permanently.
             retryPendingStart = true
+            lastProblem = "Live Activities are off for Strength. Turn them on in Settings → "
+                + "Strength → Live Activities."
             log.error("Live Activities are disabled for Strength")
             return false
         }
@@ -138,6 +163,7 @@ final class WorkoutLiveActivityController {
             WatchRestNotifier.shared.cancel()
             currentState = state
             retryPendingStart = false
+            lastProblem = nil
             let content = content(for: state)
             Task { await current.update(content) }
             return true
@@ -151,6 +177,7 @@ final class WorkoutLiveActivityController {
             currentState = state
             pendingState = state
             retryPendingStart = true
+            lastProblem = "The workout card starts when Strength is in the foreground."
             log.debug("Workout card start deferred: the app is not active")
             return false
         }
@@ -179,6 +206,7 @@ final class WorkoutLiveActivityController {
                 self.stored = requested
                 self.isStarting = false
                 self.retryPendingStart = false
+                self.lastProblem = nil
                 self.log.info(
                     "Started workout Live Activity for \(state.workoutId, privacy: .public)"
                 )
@@ -193,6 +221,7 @@ final class WorkoutLiveActivityController {
                 self?.stored = nil
                 self?.isStarting = false
                 self?.retryPendingStart = true
+                self?.lastProblem = "The workout card could not start: " + error.localizedDescription
                 self?.log.error("Could not start the workout Live Activity: \(error.localizedDescription, privacy: .public)")
             }
         }

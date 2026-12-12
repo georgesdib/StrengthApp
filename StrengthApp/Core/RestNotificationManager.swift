@@ -113,12 +113,21 @@ final class RestNotificationManager {
         center.removeDeliveredNotifications(withIdentifiers: [identifier])
     }
 
-    func completeInApp() {
+    /// Records a rest that ended by itself, on the ticker, rather than one the person ended.
+    ///
+    /// The delivered notification is deliberately left alone. The system presents it on the very
+    /// tick the ticker fires, so removing it here made the banner appear and vanish in the same
+    /// instant; it now stays in Notification Center until the person taps it, the next rest
+    /// replaces it, or an explicit skip/finish cancels it. Only a still-pending request is dropped,
+    /// which can happen when the tick lands just before the trigger.
+    func completeNaturally() {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         // The in-app chime is independent of the notification grant: a rest that ends with the
         // app open must be audible even when notifications were denied.
         RestSoundPlayer.shared.playCompletion()
-        cancel()
+        if let identifier {
+            center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        }
     }
 
     func acknowledgeDelivered() {
@@ -157,6 +166,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        // A rest that ends with the app open is announced by the app's own chime, so the banner is
+        // shown without the notification's sound; everywhere else the system sound is kept.
+        if notification.request.content.categoryIdentifier
+            == RestNotificationManager.categoryIdentifier {
+            completionHandler([.banner, .list])
+            return
+        }
         completionHandler([.banner, .sound])
     }
 

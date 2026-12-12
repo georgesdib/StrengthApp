@@ -236,6 +236,12 @@ final class StrengthAppUITests: XCTestCase {
         let finish = app.buttons["finish-workout"]
         scrollTo(finish, in: app)
         finish.tap()
+        let confirmFinish = app.buttons["confirm-finish"]
+        XCTAssertTrue(
+            confirmFinish.waitForExistence(timeout: 10),
+            "finishing asks for session RPE and productivity before sending"
+        )
+        confirmFinish.tap()
         XCTAssertTrue(
             app.navigationBars["Session report"].waitForExistence(timeout: 20),
             "an acknowledged completion opens the report before returning to Today"

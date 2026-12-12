@@ -40,6 +40,11 @@ struct ActiveWorkoutView: View {
     @State private var showingOtherExercisePicker = false
     @State private var reportTarget: WorkoutReportTarget?
     @State private var finishAcknowledged = false
+    @State private var showingFinish = false
+    /// The workout whose report opens once the finish sheet has closed, so the two presentations
+    /// never race each other.
+    @State private var reportAfterFinish: String?
+    @ObservedObject private var liveActivity = WorkoutLiveActivityController.shared
 
     private var workout: WorkoutDetail? { model.activeWorkout }
 
@@ -102,6 +107,19 @@ struct ActiveWorkoutView: View {
                             LabeledContent("Status", value: Self.label(workout.status))
                             if let elapsed = workout.elapsedSeconds {
                                 LabeledContent("Elapsed", value: Self.durationLabel(elapsed))
+                            }
+                        }
+
+                        if let problem = liveActivity.lastProblem {
+                            Section("Workout card") {
+                                Label(problem, systemImage: "rectangle.on.rectangle.slash")
+                                    .font(.footnote)
+                                    .foregroundStyle(.orange)
+                                    .accessibilityIdentifier("workout-card-problem")
+                                Button("Check again") {
+                                    model.retryWorkoutCard()
+                                }
+                                .font(.footnote)
                             }
                         }
 
@@ -433,48 +451,26 @@ struct ActiveWorkoutView: View {
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }
-                            Picker("Session RPE", selection: $rpe) {
-                                Text("Not recorded").tag(Int?.none)
-                                ForEach(1...10, id: \.self) { value in
-                                    Text("\(value)").tag(Int?.some(value))
-                                }
-                            }
-                            .disabled(finishLocked)
-                            Picker("Productivity", selection: $productivity) {
-                                Text("Not recorded").tag(Int?.none)
-                                ForEach(1...5, id: \.self) { value in
-                                    Text(Self.productivityLabel(value)).tag(Int?.some(value))
-                                }
-                            }
-                            .disabled(finishLocked)
-                            LabeledContent("Duration (min)") {
-                                TextField("measured automatically", text: $durationText)
-                                    .keyboardType(.decimalPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .accessibilityIdentifier("finish-duration")
-                                    .disabled(finishLocked)
-                            }
-                            TextField("Notes", text: $notes, axis: .vertical)
-                                .lineLimit(2...4)
-                                .disabled(finishLocked)
-                            if let error = finishError {
-                                Text(error).foregroundStyle(.red)
-                            }
+                            Text(
+                                "Session RPE and productivity are asked before the session is sent."
+                            )
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                             Button {
-                                Task { await finish(workout) }
+                                finishError = nil
+                                showingFinish = true
                             } label: {
                                 HStack {
                                     Spacer()
-                                    if model.isSaving {
-                                        ProgressView()
-                                    } else {
-                                        Text(finishLocked ? "Retry finish" : "Finish workout")
-                                    }
+                                    Text(finishLocked ? "Retry finish" : "Finish workout")
                                     Spacer()
                                 }
                             }
                             .accessibilityIdentifier("finish-workout")
                             .disabled(model.isSaving)
+                            if let error = finishError, !showingFinish {
+                                Text(error).foregroundStyle(.red)
+                            }
                         }
 
                         Section {
@@ -537,6 +533,9 @@ struct ActiveWorkoutView: View {
                     Task { await addExtraWork(afterItemIndex: target.id, exerciseId: id) }
                 }
             }
+            .sheet(isPresented: $showingFinish, onDismiss: presentDeferredReport) {
+                finishSheet
+            }
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -564,6 +563,88 @@ struct ActiveWorkoutView: View {
                 WorkoutReportView(model: model, workoutId: target.id)
             }
             .sceneConfirmationAlert()
+    }
+
+    /// The finish questions. They are asked on every finish, so a session is never sent with a
+    /// default effort rating the person never saw; the report opens after this closes.
+    @ViewBuilder
+    private var finishSheet: some View {
+        NavigationStack {
+            Form {
+                Section("Session effort") {
+                    Picker("Session RPE", selection: $rpe) {
+                        Text("Not recorded").tag(Int?.none)
+                        ForEach(1...10, id: \.self) { value in
+                            Text("\(value)").tag(Int?.some(value))
+                        }
+                    }
+                    .disabled(finishLocked)
+                    Picker("Productivity", selection: $productivity) {
+                        Text("Not recorded").tag(Int?.none)
+                        ForEach(1...5, id: \.self) { value in
+                            Text(Self.productivityLabel(value)).tag(Int?.some(value))
+                        }
+                    }
+                    .disabled(finishLocked)
+                }
+                Section("Details") {
+                    LabeledContent("Duration (min)") {
+                        TextField("measured automatically", text: $durationText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .accessibilityIdentifier("finish-duration")
+                            .disabled(finishLocked)
+                    }
+                    TextField("Notes", text: $notes, axis: .vertical)
+                        .lineLimit(2...4)
+                        .disabled(finishLocked)
+                }
+                Section {
+                    if let error = finishError {
+                        Text(error).foregroundStyle(.red)
+                    }
+                    Button {
+                        Task { await finishWorkout() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if model.isSaving {
+                                ProgressView()
+                            } else {
+                                Text(finishLocked ? "Retry finish" : "Finish workout")
+                            }
+                            Spacer()
+                        }
+                    }
+                    .accessibilityIdentifier("confirm-finish")
+                    .disabled(model.isSaving)
+                }
+            }
+            .navigationTitle("Finish session")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showingFinish = false }
+                }
+            }
+        }
+        .interactiveDismissDisabled(model.isSaving)
+    }
+
+    /// Opens the report only once the finish sheet has finished dismissing, so the two
+    /// presentations never contend.
+    private func presentDeferredReport() {
+        guard let id = reportAfterFinish else { return }
+        reportAfterFinish = nil
+        reportTarget = WorkoutReportTarget(id: id)
+    }
+
+    private func finishWorkout() async {
+        guard let workout else {
+            finishError = "No workout is active any more."
+            return
+        }
+        await finish(workout)
     }
 
     private func hideKeyboard() {
@@ -738,9 +819,11 @@ struct ActiveWorkoutView: View {
             if model.offlineFinishPending {
                 // No authoritative summary exists until the queued finish syncs. The report
                 // remains reachable from History after that acknowledgement.
+                showingFinish = false
                 dismiss()
             } else {
-                reportTarget = WorkoutReportTarget(id: workout.workoutId)
+                reportAfterFinish = workout.workoutId
+                showingFinish = false
             }
         } else {
             finishAcknowledged = false

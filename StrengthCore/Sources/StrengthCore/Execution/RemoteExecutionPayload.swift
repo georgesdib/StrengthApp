@@ -18,6 +18,10 @@ public struct RemoteExecutionPayload: Codable, Sendable {
     /// The server-confirmed execution view at push time. The watch applies it only when the
     /// watermark is at least as new as its own (DEC-RESOLVER-23).
     public let execution: ExecutionView?
+    /// The phone's server-confirmed sets at push time. The execution view carries plan changes,
+    /// not performed work, so without this a watch running a phone-started session shows the plan
+    /// and its own sets but never the sets logged on the phone. Missing on older payloads.
+    public let sets: [WorkoutSet]?
 
     public init(
         workoutId: String,
@@ -26,7 +30,8 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         ownerDeviceId: String?,
         plan: PrescriptionPlan,
         startedAt: String? = nil,
-        execution: ExecutionView? = nil
+        execution: ExecutionView? = nil,
+        sets: [WorkoutSet]? = nil
     ) {
         self.schema = Self.schemaVersion
         self.workoutId = workoutId
@@ -36,6 +41,7 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         self.plan = plan
         self.startedAt = startedAt
         self.execution = execution
+        self.sets = sets
     }
 
     public init?(workout: WorkoutDetail, revision: Int, execution: ExecutionView? = nil) {
@@ -47,7 +53,10 @@ public struct RemoteExecutionPayload: Codable, Sendable {
             ownerDeviceId: workout.ownerDeviceId,
             plan: plan,
             startedAt: workout.startedAt,
-            execution: execution
+            execution: execution,
+            // Local-only rows have no server identity yet; the watch must never treat one as
+            // recorded work.
+            sets: workout.sets?.filter { !$0.isPendingLocal }
         )
     }
 

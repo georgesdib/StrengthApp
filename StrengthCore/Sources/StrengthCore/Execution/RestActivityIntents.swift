@@ -65,6 +65,25 @@ public struct SkipRestIntent: LiveActivityIntent {
     }
 }
 
+/// Why the workout card is not on screen, shared between the Control Center intent (which cannot
+/// show an error) and the app (which can). A disabled system setting or a refused start is written
+/// here instead of being swallowed, so the workout screen can name it.
+public enum WorkoutCardDiagnostics {
+    public static let key = "workoutCard.lastProblem"
+
+    public static func record(_ problem: String, defaults: UserDefaults = .standard) {
+        defaults.set(problem, forKey: key)
+    }
+
+    public static func clear(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key)
+    }
+
+    public static func load(defaults: UserDefaults = .standard) -> String? {
+        defaults.string(forKey: key)
+    }
+}
+
 /// Starts the workout card from Control Center or the Action button without opening the app.
 ///
 /// It first looks for a rest still running in the persisted interval, which is the case where a
@@ -82,8 +101,16 @@ public struct StartWorkoutCardIntent: LiveActivityIntent {
     public init() {}
 
     public func perform() async throws -> some IntentResult {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled,
-              Activity<WorkoutActivityAttributes>.activities.isEmpty else {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            // The card cannot start from any surface while the per-app setting is off; record it
+            // so the workout screen can name the fix instead of the control doing nothing.
+            WorkoutCardDiagnostics.record(
+                "Live Activities are off for Strength. Turn them on in Settings → Strength → Live Activities."
+            )
+            return .result()
+        }
+        guard Activity<WorkoutActivityAttributes>.activities.isEmpty else {
+            WorkoutCardDiagnostics.clear()
             return .result()
         }
         // A rest can be running while the app is closed, and the persisted interval is the
@@ -101,10 +128,7 @@ public struct StartWorkoutCardIntent: LiveActivityIntent {
                 state: state,
                 staleDate: rest.endsAt.addingTimeInterval(600)
             )
-            _ = try? Activity.request(
-                attributes: WorkoutActivityAttributes(),
-                content: content
-            )
+            Self.start(content)
             return .result()
         }
         // A rest running on the wrist is stored here when the background start was refused and a
@@ -125,14 +149,15 @@ public struct StartWorkoutCardIntent: LiveActivityIntent {
                 state: state,
                 staleDate: endsAt.addingTimeInterval(600)
             )
-            _ = try? Activity.request(
-                attributes: WorkoutActivityAttributes(),
-                content: content
-            )
+            Self.start(content)
             return .result()
         }
         guard let workout = (try? OfflineCaptureStore().load())?.activeWorkout,
               !workout.workoutId.isEmpty else {
+            // Nothing is knowable from a blank Today screen; say so rather than appearing broken.
+            WorkoutCardDiagnostics.record(
+                "The workout card needs an active workout on this phone. Open Strength once so a watch session is adopted."
+            )
             return .result()
         }
         let state = WorkoutActivityAttributes.ContentState(
@@ -144,8 +169,26 @@ public struct StartWorkoutCardIntent: LiveActivityIntent {
             state: state,
             staleDate: Date().addingTimeInterval(8 * 60 * 60)
         )
-        _ = try? Activity.request(attributes: WorkoutActivityAttributes(), content: content)
+        Self.start(content)
         return .result()
+    }
+
+    /// Starts the card and records the reason when ActivityKit refuses, which is otherwise an
+    /// invisible no-op from the Control Center button.
+    private static func start(
+        _ content: ActivityContent<WorkoutActivityAttributes.ContentState>
+    ) {
+        do {
+            _ = try Activity.request(
+                attributes: WorkoutActivityAttributes(),
+                content: content
+            )
+            WorkoutCardDiagnostics.clear()
+        } catch {
+            WorkoutCardDiagnostics.record(
+                "The workout card was refused: " + error.localizedDescription
+            )
+        }
     }
 
     /// Ownership is provenance after S5, so the workout's owner tells the card which device to

@@ -173,6 +173,96 @@ final class WatchMirrorTests: XCTestCase {
         XCTAssertEqual(engine.sessionRecord?.startedAt, clock)
     }
 
+    func testAnAdoptingWatchStartsWithThePhonesRecordedSets() throws {
+        let engine = makeEngine()
+        XCTAssertEqual(engine.completedSetCount, 0)
+
+        let payload = RemoteExecutionPayload(
+            workoutId: "workout-1",
+            status: "in_progress",
+            planRevision: 0,
+            ownerDeviceId: "phone-1",
+            plan: try plan(loadKg: 140),
+            sets: [recordedSet(1, loadKg: 150), recordedSet(2, loadKg: 145)]
+        )
+        XCTAssertTrue(engine.applyRemote(payload, deviceID: "watch-1"))
+
+        // Joining mid-session must show the work already logged on the phone, not an empty row.
+        XCTAssertEqual(engine.workout?.sets?.map(\.setId), [1, 2])
+        XCTAssertEqual(engine.completedSetCount, 2)
+        XCTAssertEqual(engine.setsDone(planItemIndex: 0), 2)
+    }
+
+    func testTheExecutionPayloadRoundTripsRecordedSets() throws {
+        let workout = WorkoutDetail(
+            workoutId: "workout-1",
+            prescriptionId: nil,
+            forDate: nil,
+            sessionType: nil,
+            status: "in_progress",
+            plan: try plan(loadKg: 140),
+            sets: [recordedSet(3, loadKg: 120)],
+            forms: [],
+            elapsedSeconds: 0,
+            sessionRpe: nil,
+            startedAt: "2026-11-08T10:00:00+00:00",
+            ownerDeviceId: "phone-1",
+            planRevision: 2
+        )
+        let payload = try XCTUnwrap(RemoteExecutionPayload(workout: workout, revision: 2))
+        let json = try XCTUnwrap(payload.encodedString())
+        let decoded = try XCTUnwrap(RemoteExecutionPayload.decode(json))
+
+        XCTAssertEqual(decoded.sets?.count, 1)
+        XCTAssertEqual(decoded.sets?.first?.setId, 3)
+        XCTAssertEqual(decoded.sets?.first?.loadKg, 120)
+        XCTAssertEqual(decoded.sets?.first?.exerciseId, "competition_squat")
+    }
+
+    func testAPhoneSetPushMergesSetsWithoutMovingThePlanBackwards() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertEqual(engine.sessionRecord?.planRevision, 0)
+        XCTAssertEqual(engine.completedSetCount, 0)
+
+        XCTAssertTrue(engine.applyRemote(
+            try push(revision: 2, loadKg: 150, sets: [recordedSet(1, loadKg: 150)]),
+            deviceID: "watch-1"
+        ))
+        XCTAssertEqual(engine.completedSetCount, 1)
+        XCTAssertEqual(engine.workout?.plan?.items.first?.loadKg, 150)
+
+        // A stale plan revision is still fresh work: the recorded sets must arrive even when the
+        // plan in the payload is older than the one on the wrist.
+        XCTAssertTrue(engine.applyRemote(
+            try push(
+                revision: 1,
+                loadKg: 140,
+                sets: [recordedSet(1, loadKg: 150), recordedSet(2, loadKg: 145)]
+            ),
+            deviceID: "watch-1"
+        ))
+        XCTAssertEqual(engine.completedSetCount, 2)
+        XCTAssertEqual(engine.workout?.plan?.items.first?.loadKg, 150)
+    }
+
+    func testASetPushKeepsASetOnlyTheWatchHasSeen() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        XCTAssertTrue(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, sets: [recordedSet(1), recordedSet(2)]),
+            deviceID: "watch-1"
+        ))
+        // The phone's snapshot lags behind a set the wrist already committed: a union never lets
+        // the stale snapshot erase recorded work.
+        XCTAssertFalse(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, sets: [recordedSet(1)]),
+            deviceID: "watch-1"
+        ))
+        XCTAssertEqual(engine.completedSetCount, 2)
+    }
+
     func testAFinishedPhoneSessionEndsTheWatchWithoutSaving() async throws {
         let engine = makeEngine()
         _ = await engine.start(issuedPlanID: "plan-1", session: session())
@@ -342,8 +432,16 @@ final class WatchMirrorTests: XCTestCase {
         XCTAssertEqual(payload.planRevision, 4)
         XCTAssertEqual(payload.workoutId, "workout-1")
 
-        // A workout the server did not stamp with a revision cannot be pushed coherently.
-        XCTAssertFalse(coordinator.pushExecution(try workout(owner: "watch-1", revision: nil)))
+        // A workout the server did not stamp with a revision is still pushed for its recorded
+        // sets: the zero revision is ignored by the watch's plan guard, so the plan cannot move
+        // backwards.
+        XCTAssertTrue(coordinator.pushExecution(try workout(owner: "watch-1", revision: nil)))
+        let unrevisioned = try XCTUnwrap(
+            RemoteExecutionPayload.decode(
+                try XCTUnwrap(connectivity.userInfos.last?["execution"] as? String)
+            )
+        )
+        XCTAssertEqual(unrevisioned.planRevision, 0)
     }
 
     func testAPhoneStartedWorkoutIsQueuedEvenWithoutARevision() throws {
@@ -469,14 +567,38 @@ final class WatchMirrorTests: XCTestCase {
         revision: Int,
         loadKg: Double,
         owner: String = "watch-1",
-        workoutId: String = "workout-1"
+        workoutId: String = "workout-1",
+        sets: [WorkoutSet]? = nil
     ) throws -> RemoteExecutionPayload {
         RemoteExecutionPayload(
             workoutId: workoutId,
             status: "in_progress",
             planRevision: revision,
             ownerDeviceId: owner,
-            plan: try plan(loadKg: loadKg)
+            plan: try plan(loadKg: loadKg),
+            sets: sets
+        )
+    }
+
+    /// A server-confirmed set as the phone's own read returns it.
+    private func recordedSet(
+        _ setId: Int,
+        loadKg: Double = 140,
+        reps: Int = 3,
+        rir: Int = 2
+    ) -> WorkoutSet {
+        WorkoutSet(
+            setId: setId,
+            exerciseId: "competition_squat",
+            setIndex: setId,
+            planItemIndex: 0,
+            loadKg: loadKg,
+            reps: reps,
+            rir: rir,
+            velocity: nil,
+            source: "device",
+            repsDetail: nil,
+            repSummary: nil
         )
     }
 

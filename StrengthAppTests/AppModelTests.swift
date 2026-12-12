@@ -437,6 +437,56 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(payload.execution?.substitutions.first?.exerciseId, "bench_press")
     }
 
+    func testSavingASetPushesTheServerSetToTheWatch() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        let addedSets = #"[{"set_id":7,"exercise_id":"competition_squat","set_index":1,"plan_item_index":0,"load_kg":100.0,"reps":5,"rir":2,"source":"device"}]"#
+        let addedWorkout = Fixtures.watchOwnedWorkout.replacingOccurrences(
+            of: #""sets": [],"#,
+            with: #""sets": "# + addedSets + #","#
+        )
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            case "/api/ios/v1/workouts/workout-1/sets":
+                return (200, Data(addedWorkout.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        let saved = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat",
+                loadKg: 100,
+                reps: 5,
+                rir: 2,
+                velocityMps: nil,
+                setIndex: 1,
+                planItemIndex: 0
+            ),
+            idempotencyKey: "set-7"
+        )
+        XCTAssertTrue(saved)
+
+        // The wrist mirrors the session: a phone set must reach it without waiting for its next
+        // foreground refresh.
+        let payloads = connectivity.userInfos
+            .compactMap { $0["execution"] as? String }
+            .compactMap(RemoteExecutionPayload.decode)
+        let pushed = try XCTUnwrap(payloads.last)
+        XCTAssertEqual(pushed.sets?.map(\.setId), [7])
+        XCTAssertEqual(pushed.sets?.first?.loadKg, 100)
+        XCTAssertEqual(pushed.sets?.first?.reps, 5)
+    }
+
     func testRejectedExecutionChangeIsKeptForTheWorkoutScreen() async throws {
         let journal = MutationJournal(fileURL: FileManager.default.temporaryDirectory
             .appendingPathComponent("execution-change-\(UUID().uuidString).json"))

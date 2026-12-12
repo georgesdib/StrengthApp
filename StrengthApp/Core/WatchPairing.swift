@@ -442,7 +442,11 @@ final class WatchPairingCoordinator: ObservableObject {
     /// identity and ignores a plan that is not newer (contract §10.2, §10.5; DEC-RESOLVER-23).
     /// Best effort: the watch also refreshes on foreground, so a lost nudge is recoverable.
     @discardableResult
-    func pushExecution(_ workout: WorkoutDetail, execution: ExecutionView? = nil) -> Bool {
+    func pushExecution(
+        _ workout: WorkoutDetail,
+        execution: ExecutionView? = nil,
+        visits: [ExerciseVisit]? = nil
+    ) -> Bool {
         // A mutation response may omit the plan revision. The recorded sets must still reach the
         // watch, and a zero revision can never move its plan backwards because only a newer
         // revision is applied there.
@@ -455,7 +459,8 @@ final class WatchPairingCoordinator: ObservableObject {
               let payload = RemoteExecutionPayload(
                 workout: workout,
                 revision: revision,
-                execution: execution
+                execution: execution,
+                visits: visits
               ),
               let json = payload.encodedString() else {
             return false

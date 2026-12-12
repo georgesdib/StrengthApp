@@ -115,7 +115,10 @@ the public Internet.
    set saved on either device is sent to the other: the phone pushes its recorded sets to the watch
    on every save, and the watch relays its own sets to the phone. The wrist can take a moment to
    show a phone set, and a set logged on the wrist reaches the phone as soon as the iPhone app can
-   answer the relay (the phone app must be reachable, not necessarily open on screen).
+   answer the relay (the phone app must be reachable, not necessarily open on screen). An exercise
+   is recorded once per visit: the first start and the first end win, so ending it on both devices
+   does not double the exercise in the report — the second tap only closes its own screen. Going
+   back to an exercise after ending it is recorded as a new visit.
 4. Open an exercise and tap **Start set** before the set. The first set starts the exercise;
    the exercise stays open until you end it, and starting a set in another exercise leaves the
    first one open, which is how a superset is recorded. The exercise screen shows this exercise's

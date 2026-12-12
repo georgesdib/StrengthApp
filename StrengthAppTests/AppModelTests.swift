@@ -598,6 +598,110 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(pushed.sets?.first?.reps, 5)
     }
 
+
+    func testAWatchVisitSuppressesThePhonesOwnStartAndEndEvents() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        let base = Date()
+        // The wrist opened this exercise and already closed it.
+        let visit = ExerciseVisit(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            startedAt: base.addingTimeInterval(-300),
+            endedAt: base.addingTimeInterval(-120)
+        )
+        let status = WatchWorkoutStatus(
+            workoutId: "workout-1",
+            sessionId: "session-1",
+            pendingCount: 0,
+            phase: "active",
+            finishAcknowledged: false,
+            visits: [visit]
+        )
+        connectivity.delegate?.watchConnectivityDidReceiveUserInfo(
+            try XCTUnwrap(status.message)
+        )
+        for _ in 0..<10 { await Task.yield() }
+
+        // The phone still shows the exercise, but its start and end belong to the visit the watch
+        // already recorded, so neither is uploaded twice.
+        model.startExercise(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            at: base.addingTimeInterval(-180)
+        )
+        XCTAssertTrue(model.isExerciseActive(
+            planItemIndex: 0, exerciseId: "competition_squat"
+        ))
+        XCTAssertTrue(model.endExercise(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            at: base.addingTimeInterval(60)
+        ))
+
+        XCTAssertTrue(try exerciseEvents(model).isEmpty)
+    }
+
+    func testAPhoneVisitIsRecordedWhenTheWatchDidNotRecordIt() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        let base = Date()
+        model.startExercise(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            at: base
+        )
+        XCTAssertTrue(model.endExercise(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            at: base.addingTimeInterval(300)
+        ))
+
+        XCTAssertEqual(
+            try exerciseEvents(model).map(\.eventType),
+            [.exerciseStarted, .exerciseCompleted]
+        )
+    }
+
+    private func exerciseEvents(_ model: AppModel) throws -> [ExecutionEvent] {
+        (model.offlineCapture?.operations ?? []).flatMap { operation -> [ExecutionEvent] in
+            guard case .executionEvents(let events) = operation.body else { return [] }
+            return events.filter {
+                $0.eventType == .exerciseStarted || $0.eventType == .exerciseCompleted
+            }
+        }
+    }
+
     func testRejectedExecutionChangeIsKeptForTheWorkoutScreen() async throws {
         let journal = MutationJournal(fileURL: FileManager.default.temporaryDirectory
             .appendingPathComponent("execution-change-\(UUID().uuidString).json"))

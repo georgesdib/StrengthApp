@@ -161,6 +161,23 @@ messages and are followed by a reconcile — did appear to sync.
   server reconcile. Watch-authored sets still reach the phone only through the relay, which needs
   the iPhone app to be reachable.
 
+## Exercise visits (2026-12-12)
+
+Each device used to record its own `exercise_started` and `exercise_completed`, so an exercise
+touched on both produced two windows and two completions. The devices now share one visit ledger
+per exercise key (plan slot, or the exercise when there is no slot):
+
+- The **first start** opens the window and the **first end** closes it, whichever device reported
+  it; the other device's start or end is not uploaded, so the report sees one window.
+- A start after the recorded end opens a new visit, which is how going back to an exercise is
+  recorded as its own window.
+- An end with no known start still records the window, because the device is then the only source.
+- The ledger travels in the execution payload (phone to watch) and in the status heartbeat (watch
+  to phone), and is persisted with the phone's active-exercise session and inside the watch's
+  session record.
+- Two devices that both end a visit while disconnected can still upload two completions. That
+  needs no connection between them and is accepted; a connected pair records one.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23.** Physical-device user testing was done and owner-confirmed 2026-11-25

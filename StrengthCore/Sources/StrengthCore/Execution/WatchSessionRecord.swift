@@ -92,6 +92,8 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
     public var offPlanNoted: Bool?
     /// The plan item whose exercise is currently in progress, for exercise telemetry.
     public var exerciseItemIndex: Int?
+    /// The shared exercise visits, so a start or end the phone already recorded is not repeated.
+    public var exerciseVisits: [ExerciseVisit]?
     /// local set id -> server set id, learned when the add-set is acknowledged. Used to attach
     /// `set_id` to telemetry and to correct or remove the right confirmed set.
     public var eventSetIDs: [String: Int]?
@@ -123,6 +125,7 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
         exerciseItemIndex: Int? = nil,
         offPlanNoted: Bool? = nil,
         execution: ExecutionView? = nil,
+        exerciseVisits: [ExerciseVisit]? = nil,
         remotelyEndedStatus: String? = nil,
         remoteHealth: RemoteHealthFinalization? = nil
     ) {
@@ -138,6 +141,7 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
         self.lastConfirmedLocalSetID = lastConfirmedLocalSetID
         self.selectedItemIndex = selectedItemIndex
         self.exerciseItemIndex = exerciseItemIndex
+        self.exerciseVisits = exerciseVisits
         self.offPlanNoted = offPlanNoted
         self.execution = execution
         self.remotelyEndedStatus = remotelyEndedStatus

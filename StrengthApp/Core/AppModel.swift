@@ -119,15 +119,20 @@ final class AppModel: ObservableObject {
     @Published private(set) var pairingError: String?
     @Published private(set) var activeWorkout: WorkoutDetail? {
         didSet {
-            // A different workout starts with no open exercises; the same workout keeps them.
+            // A different workout starts with no open exercises and no visits; the same workout
+            // keeps them.
             guard activeWorkout?.workoutId != oldValue?.workoutId else { return }
             activeExercises = []
+            exerciseVisits.clear()
             persistActiveExercises()
         }
     }
     /// Exercises the lifter started and has not ended. Supersets keep more than one open, and a
     /// set — not a screen — is what starts one.
     @Published private(set) var activeExercises: [ActiveExercise] = []
+    /// The shared exercise-visit ledger. It gates this device's start/end telemetry, so an
+    /// exercise opened on one device and closed on the other is recorded once.
+    private var exerciseVisits = ExerciseVisitLedger()
 
     /// The current execution substitutions and additions for the active workout. The plan is
     /// frozen at start, so this is the only mid-session change (DEC-RESOLVER-23).
@@ -2242,13 +2247,21 @@ final class AppModel: ObservableObject {
                 startedAt: date
             )
         )
-        persistActiveExercises()
-        recordExecutionEvent(ExecutionEvent(
-            eventType: .exerciseStarted,
-            occurredAt: ServerClock.encodedISO(date),
+        // The first start of a visit is recorded once, by whichever device started it.
+        if exerciseVisits.start(
             planItemIndex: planItemIndex,
-            payload: ["exercise_id": .string(exerciseId)]
-        ))
+            exerciseId: exerciseId,
+            at: date
+        ) {
+            recordExecutionEvent(ExecutionEvent(
+                eventType: .exerciseStarted,
+                occurredAt: ServerClock.encodedISO(date),
+                planItemIndex: planItemIndex,
+                payload: ["exercise_id": .string(exerciseId)]
+            ))
+        }
+        persistActiveExercises()
+        pushExecutionToWatch()
     }
 
     @discardableResult
@@ -2259,16 +2272,25 @@ final class AppModel: ObservableObject {
         }
         let exercise = activeExercises[position]
         // Record before clearing the state: if the telemetry write fails the exercise is still
-        // open and can be ended again.
-        recordExecutionEvent(ExecutionEvent(
-            eventType: .exerciseCompleted,
-            occurredAt: ServerClock.encodedISO(date),
+        // open and can be ended again. The first end of a visit wins, so the other device's
+        // earlier end suppresses this one.
+        if exerciseVisits.end(
             planItemIndex: exercise.planItemIndex,
-            payload: ["exercise_id": .string(exercise.exerciseId)]
-        ))
+            exerciseId: exercise.exerciseId,
+            at: date,
+            startedAt: exercise.startedAt
+        ) {
+            recordExecutionEvent(ExecutionEvent(
+                eventType: .exerciseCompleted,
+                occurredAt: ServerClock.encodedISO(date),
+                planItemIndex: exercise.planItemIndex,
+                payload: ["exercise_id": .string(exercise.exerciseId)]
+            ))
+        }
         activeExercises.remove(at: position)
         persistActiveExercises()
         closeRest(for: exercise)
+        pushExecutionToWatch()
         return true
     }
 
@@ -2282,12 +2304,19 @@ final class AppModel: ObservableObject {
     func endAllExercises(at date: Date = Date()) {
         guard !activeExercises.isEmpty else { return }
         for exercise in activeExercises {
-            recordExecutionEvent(ExecutionEvent(
-                eventType: .exerciseCompleted,
-                occurredAt: ServerClock.encodedISO(date),
+            if exerciseVisits.end(
                 planItemIndex: exercise.planItemIndex,
-                payload: ["exercise_id": .string(exercise.exerciseId)]
-            ))
+                exerciseId: exercise.exerciseId,
+                at: date,
+                startedAt: exercise.startedAt
+            ) {
+                recordExecutionEvent(ExecutionEvent(
+                    eventType: .exerciseCompleted,
+                    occurredAt: ServerClock.encodedISO(date),
+                    planItemIndex: exercise.planItemIndex,
+                    payload: ["exercise_id": .string(exercise.exerciseId)]
+                ))
+            }
         }
         activeExercises = []
         persistActiveExercises()
@@ -2302,11 +2331,17 @@ final class AppModel: ObservableObject {
     }
 
     private func persistActiveExercises() {
-        guard let workoutId = activeWorkout?.workoutId, !activeExercises.isEmpty else {
+        let visits = exerciseVisits.all
+        guard let workoutId = activeWorkout?.workoutId,
+              !activeExercises.isEmpty || !visits.isEmpty else {
             UserDefaults.standard.removeObject(forKey: Self.activeExerciseKey)
             return
         }
-        let session = ActiveExerciseSession(workoutId: workoutId, exercises: activeExercises)
+        let session = ActiveExerciseSession(
+            workoutId: workoutId,
+            exercises: activeExercises,
+            visits: visits.isEmpty ? nil : visits
+        )
         if let data = try? JSONEncoder().encode(session) {
             UserDefaults.standard.set(data, forKey: Self.activeExerciseKey)
         }
@@ -2321,10 +2356,15 @@ final class AppModel: ObservableObject {
               saved.workoutId == workout.workoutId else {
             UserDefaults.standard.removeObject(forKey: Self.activeExerciseKey)
             activeExercises = []
+            exerciseVisits.clear()
             _ = restTimer.restore(workoutId: nil)
             return
         }
         activeExercises = saved.exercises
+        exerciseVisits = ExerciseVisitLedger(visits: Dictionary(
+            (saved.visits ?? []).map { ($0.key, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        ))
         if let result = restTimer.restore(workoutId: workout.workoutId) {
             recordRestResult(result)
         }
@@ -4808,6 +4848,15 @@ final class AppModel: ObservableObject {
     /// A synced watch has nothing left to send, so settle the window explicitly instead of
     /// leaving the finished session "pending" for the rest of the seven days.
     private func settleWatchReconciliation(_ status: WatchWorkoutStatus) async {
+        // The wrist's exercise visits gate this phone's start/end telemetry, so an exercise it
+        // already closed is not recorded twice.
+        if let visits = status.visits, !visits.isEmpty {
+            let before = exerciseVisits
+            exerciseVisits.observe(visits)
+            if exerciseVisits != before {
+                persistActiveExercises()
+            }
+        }
         guard let session,
               let workout = activeWorkout,
               workout.status == "completed",
@@ -4845,7 +4894,11 @@ final class AppModel: ObservableObject {
     @discardableResult
     private func pushExecutionToWatch() -> Bool {
         guard let workout = activeWorkout else { return false }
-        return watchPairing.pushExecution(workout, execution: effectiveExecutionView)
+        return watchPairing.pushExecution(
+            workout,
+            execution: effectiveExecutionView,
+            visits: exerciseVisits.all
+        )
     }
 
     private func permitsMutation(kind: MutationKind, operationId: String) -> Bool {

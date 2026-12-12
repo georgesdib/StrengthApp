@@ -193,6 +193,26 @@ final class WatchMirrorTests: XCTestCase {
         XCTAssertEqual(engine.setsDone(planItemIndex: 0), 2)
     }
 
+    func testTheExecutionPayloadRoundTripsExerciseVisits() throws {
+        let visit = ExerciseVisit(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            startedAt: clock,
+            endedAt: clock.addingTimeInterval(300)
+        )
+        let payload = RemoteExecutionPayload(
+            workoutId: "workout-1",
+            status: "in_progress",
+            planRevision: 1,
+            ownerDeviceId: "watch-1",
+            plan: try plan(loadKg: 140),
+            visits: [visit]
+        )
+        let json = try XCTUnwrap(payload.encodedString())
+        let decoded = try XCTUnwrap(RemoteExecutionPayload.decode(json))
+        XCTAssertEqual(decoded.visits, [visit])
+    }
+
     func testTheExecutionPayloadRoundTripsRecordedSets() throws {
         let workout = WorkoutDetail(
             workoutId: "workout-1",
@@ -261,6 +281,74 @@ final class WatchMirrorTests: XCTestCase {
             deviceID: "watch-1"
         ))
         XCTAssertEqual(engine.completedSetCount, 2)
+    }
+
+    func testAPhoneStartedVisitSuppressesTheWatchesDuplicateStart() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        let phoneStart = clock.addingTimeInterval(-120)
+        let visit = ExerciseVisit(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            startedAt: phoneStart
+        )
+        XCTAssertTrue(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, visits: [visit]),
+            deviceID: "watch-1"
+        ))
+
+        try engine.beginSet(exerciseId: "competition_squat", planItemIndex: 0)
+
+        XCTAssertEqual(try exerciseEvents(), [], "the phone already started this visit")
+        XCTAssertEqual(engine.sessionRecord?.exerciseVisits, [visit])
+    }
+
+    func testTheWatchClosesAVisitThePhoneLeftOpen() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        let visit = ExerciseVisit(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            startedAt: clock.addingTimeInterval(-120)
+        )
+        XCTAssertTrue(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, visits: [visit]),
+            deviceID: "watch-1"
+        ))
+
+        try engine.beginSet(exerciseId: "competition_squat", planItemIndex: 0)
+        try engine.doneWithExercise()
+
+        // The first end wins: the wrist's end closes the phone's window and is the only one
+        // recorded, so the phone's later end is the one that gets suppressed.
+        XCTAssertEqual(try exerciseEvents(), ["exercise_completed:0"])
+        XCTAssertEqual(
+            engine.sessionRecord?.exerciseVisits?.first?.endedAt,
+            clock,
+            "the watch's End exercise closes the visit the phone opened"
+        )
+    }
+
+    func testASetAfterARemoteCloseOpensTheWatchesOwnVisit() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        let closed = ExerciseVisit(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            startedAt: clock.addingTimeInterval(-300),
+            endedAt: clock.addingTimeInterval(-120)
+        )
+        XCTAssertTrue(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, visits: [closed]),
+            deviceID: "watch-1"
+        ))
+
+        try engine.beginSet(exerciseId: "competition_squat", planItemIndex: 0)
+
+        // Going back after a finish is a new window, not a duplicate.
+        XCTAssertEqual(try exerciseEvents(), ["exercise_started:0"])
+        XCTAssertEqual(engine.sessionRecord?.exerciseVisits?.first?.startedAt, clock)
+        XCTAssertNil(engine.sessionRecord?.exerciseVisits?.first?.endedAt)
     }
 
     func testAFinishedPhoneSessionEndsTheWatchWithoutSaving() async throws {
@@ -568,7 +656,8 @@ final class WatchMirrorTests: XCTestCase {
         loadKg: Double,
         owner: String = "watch-1",
         workoutId: String = "workout-1",
-        sets: [WorkoutSet]? = nil
+        sets: [WorkoutSet]? = nil,
+        visits: [ExerciseVisit]? = nil
     ) throws -> RemoteExecutionPayload {
         RemoteExecutionPayload(
             workoutId: workoutId,
@@ -576,8 +665,22 @@ final class WatchMirrorTests: XCTestCase {
             planRevision: revision,
             ownerDeviceId: owner,
             plan: try plan(loadKg: loadKg),
-            sets: sets
+            sets: sets,
+            visits: visits
         )
+    }
+
+    /// The exercise start/end events this watch has queued, as "type:planIndex".
+    private func exerciseEvents() throws -> [String] {
+        let capture = try store.load()
+        return capture.operations.flatMap { operation -> [String] in
+            guard case .executionEvents(let events) = operation.body else { return [] }
+            return events.compactMap { event in
+                guard event.eventType == .exerciseStarted
+                        || event.eventType == .exerciseCompleted else { return nil }
+                return event.eventType.rawValue + ":" + String(event.planItemIndex ?? -1)
+            }
+        }
     }
 
     /// A server-confirmed set as the phone's own read returns it.

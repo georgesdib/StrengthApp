@@ -628,12 +628,14 @@ public final class WatchExecutionEngine {
             guard canAdoptOverCurrentRecord else { return false }
             return adopt(payload, deviceID: deviceID)
         }
-        // Sets travel independently of the plan revision: a set push never rewrites the plan, and
-        // a payload whose revision is not newer (or missing) must still show the recorded work.
+        // Sets and exercise visits travel independently of the plan revision: a set push never
+        // rewrites the plan, and a payload whose revision is not newer (or missing) must still
+        // show the recorded work and the visits the phone already closed.
         let setsApplied = mergeRemoteSets(payload.sets)
+        let visitsApplied = mergeRemoteVisits(payload.visits)
         let executionApplied = applyExecutionIfNeeded(payload.execution)
         guard payload.planRevision > (sessionRecord?.planRevision ?? 0) else {
-            return setsApplied || executionApplied
+            return setsApplied || visitsApplied || executionApplied
         }
         guard activeSet == nil else {
             deferredPlan = (payload.planRevision, payload.plan)
@@ -717,7 +719,8 @@ public final class WatchExecutionEngine {
             startedAt: startedAt,
             planRevision: payload.planRevision,
             clockOffsetSeconds: clock?.offset,
-            execution: payload.execution
+            execution: payload.execution,
+            exerciseVisits: payload.visits
         )
         let detail = WorkoutDetail(
             workoutId: payload.workoutId,
@@ -801,6 +804,28 @@ public final class WatchExecutionEngine {
         do {
             try mutate { capture in
                 capture.activeWorkout = updated
+            }
+            return true
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+    }
+
+    /// Merges the phone's exercise visits: the earliest start and the earliest end win, so a
+    /// start or end this watch already recorded is not repeated from the other side.
+    @discardableResult
+    private func mergeRemoteVisits(_ remote: [ExerciseVisit]?) -> Bool {
+        guard let remote, !remote.isEmpty, let record = sessionRecord else { return false }
+        var ledger = visitLedger(record)
+        let before = ledger
+        ledger.observe(remote)
+        guard ledger != before else { return false }
+        do {
+            try mutate { capture in
+                guard var current = capture.session else { return }
+                current.exerciseVisits = ledger.all
+                capture.session = current
             }
             return true
         } catch {
@@ -2134,27 +2159,47 @@ public final class WatchExecutionEngine {
         workout: WorkoutDetail
     ) throws {
         guard var record = capture.session, record.exerciseItemIndex != itemIndex else { return }
+        var ledger = visitLedger(record)
         if let previous = record.exerciseItemIndex {
             record.exerciseItemIndex = nil
             capture.session = record
-            try append([ExecutionEvent(
-                eventId: UUID().uuidString.lowercased(),
-                eventType: .exerciseCompleted,
-                occurredAt: ServerClock.encodedISO(stamp),
+            // The shared ledger decides: the phone may already have closed this visit.
+            if ledger.end(
                 planItemIndex: previous,
-                payload: nil
-            )], to: &capture, workout: workout)
+                exerciseId: exerciseId(forPlanItem: previous, in: workout),
+                at: stamp,
+                startedAt: record.startedAt
+            ) {
+                try append([ExecutionEvent(
+                    eventId: UUID().uuidString.lowercased(),
+                    eventType: .exerciseCompleted,
+                    occurredAt: ServerClock.encodedISO(stamp),
+                    planItemIndex: previous,
+                    payload: nil
+                )], to: &capture, workout: workout)
+            }
             record = capture.session ?? record
         }
         record.exerciseItemIndex = itemIndex
+        // Persist the selection before appending: the append rewrites the capture, and a later
+        // re-read must not resurrect the pre-append session.
         capture.session = record
-        try append([ExecutionEvent(
-            eventId: UUID().uuidString.lowercased(),
-            eventType: .exerciseStarted,
-            occurredAt: ServerClock.encodedISO(stamp),
+        if ledger.start(
             planItemIndex: itemIndex,
-            payload: nil
-        )], to: &capture, workout: workout)
+            exerciseId: exerciseId(forPlanItem: itemIndex, in: workout),
+            at: stamp
+        ) {
+            try append([ExecutionEvent(
+                eventId: UUID().uuidString.lowercased(),
+                eventType: .exerciseStarted,
+                occurredAt: ServerClock.encodedISO(stamp),
+                planItemIndex: itemIndex,
+                payload: nil
+            )], to: &capture, workout: workout)
+        }
+        record = capture.session ?? record
+        record.exerciseVisits = ledger.all
+        capture.session = record
     }
 
     private func closeExercise(
@@ -2163,15 +2208,39 @@ public final class WatchExecutionEngine {
         workout: WorkoutDetail
     ) throws {
         guard var record = capture.session, let itemIndex = record.exerciseItemIndex else { return }
+        var ledger = visitLedger(record)
         record.exerciseItemIndex = nil
         capture.session = record
-        try append([ExecutionEvent(
-            eventId: UUID().uuidString.lowercased(),
-            eventType: .exerciseCompleted,
-            occurredAt: ServerClock.encodedISO(stamp),
+        if ledger.end(
             planItemIndex: itemIndex,
-            payload: nil
-        )], to: &capture, workout: workout)
+            exerciseId: exerciseId(forPlanItem: itemIndex, in: workout),
+            at: stamp,
+            startedAt: record.startedAt
+        ) {
+            try append([ExecutionEvent(
+                eventId: UUID().uuidString.lowercased(),
+                eventType: .exerciseCompleted,
+                occurredAt: ServerClock.encodedISO(stamp),
+                planItemIndex: itemIndex,
+                payload: nil
+            )], to: &capture, workout: workout)
+        }
+        record = capture.session ?? record
+        record.exerciseVisits = ledger.all
+        capture.session = record
+    }
+
+    /// The plan's exercise for a slot, for the visit key and transport. Empty when the plan has
+    /// no such item; the visit key falls back to the plan slot, which still identifies it.
+    private func exerciseId(forPlanItem index: Int, in workout: WorkoutDetail) -> String {
+        workout.plan?.items.first { ($0.orderIndex ?? -1) == index }?.exerciseId ?? ""
+    }
+
+    private func visitLedger(_ record: WatchSessionRecord) -> ExerciseVisitLedger {
+        ExerciseVisitLedger(visits: Dictionary(
+            (record.exerciseVisits ?? []).map { ($0.key, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        ))
     }
 
     private func stampedNow() -> Date {

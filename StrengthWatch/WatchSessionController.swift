@@ -100,12 +100,30 @@ final class WatchSessionController: NSObject, ObservableObject {
 
     var isPhoneReachable: Bool { session?.isReachable ?? false }
 
-    private var lastSentStatus: (String?, String?, Int, String, Bool, Bool)?
+    /// The last status sent, so an unchanged one is not queued again. The exercise visits are
+    /// part of the key: a start or end changes nothing else in the status.
+    private struct StatusKey: Equatable {
+        let workoutId: String?
+        let sessionId: String?
+        let pendingCount: Int
+        let phase: String
+        let finishAcknowledged: Bool
+        let healthKitActive: Bool
+        let visits: String
+    }
+
+    private var lastSentStatus: StatusKey?
 
     func sendStatus(_ status: WatchWorkoutStatus) {
-        let key = (status.workoutId, status.sessionId, status.pendingCount,
-                   status.phase, status.finishAcknowledged,
-                   status.healthKitActive ?? false)
+        let key = StatusKey(
+            workoutId: status.workoutId,
+            sessionId: status.sessionId,
+            pendingCount: status.pendingCount,
+            phase: status.phase,
+            finishAcknowledged: status.finishAcknowledged,
+            healthKitActive: status.healthKitActive ?? false,
+            visits: Self.visitSignature(status.visits)
+        )
         guard lastSentStatus == nil
                 || lastSentStatus! != key else {
             return
@@ -118,6 +136,17 @@ final class WatchSessionController: NSObject, ObservableObject {
         lastSentStatus = key
         pendingStatus = nil
         session.transferUserInfo(message)
+    }
+
+    /// A compact signature for the visit list, so a start or end resends the status.
+    private static func visitSignature(_ visits: [ExerciseVisit]?) -> String {
+        guard let visits, !visits.isEmpty else { return "" }
+        return visits.map { visit in
+            let start = visit.startedAt.timeIntervalSinceReferenceDate
+            let end = visit.endedAt?.timeIntervalSinceReferenceDate
+            return visit.key + "@" + String(format: "%.3f", start)
+                + (end.map { ">".appending(String(format: "%.3f", $0)) } ?? "")
+        }.joined(separator: "|")
     }
 
     /// Sends the status held while the session was still activating.

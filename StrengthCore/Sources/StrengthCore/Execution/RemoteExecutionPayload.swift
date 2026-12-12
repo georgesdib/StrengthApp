@@ -22,6 +22,9 @@ public struct RemoteExecutionPayload: Codable, Sendable {
     /// not performed work, so without this a watch running a phone-started session shows the plan
     /// and its own sets but never the sets logged on the phone. Missing on older payloads.
     public let sets: [WorkoutSet]?
+    /// The shared exercise-visit ledger. The watch uses it to suppress a start or end the phone
+    /// already recorded for the same visit. Missing on older payloads.
+    public let visits: [ExerciseVisit]?
 
     public init(
         workoutId: String,
@@ -31,7 +34,8 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         plan: PrescriptionPlan,
         startedAt: String? = nil,
         execution: ExecutionView? = nil,
-        sets: [WorkoutSet]? = nil
+        sets: [WorkoutSet]? = nil,
+        visits: [ExerciseVisit]? = nil
     ) {
         self.schema = Self.schemaVersion
         self.workoutId = workoutId
@@ -42,9 +46,15 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         self.startedAt = startedAt
         self.execution = execution
         self.sets = sets
+        self.visits = visits
     }
 
-    public init?(workout: WorkoutDetail, revision: Int, execution: ExecutionView? = nil) {
+    public init?(
+        workout: WorkoutDetail,
+        revision: Int,
+        execution: ExecutionView? = nil,
+        visits: [ExerciseVisit]? = nil
+    ) {
         guard let plan = workout.plan else { return nil }
         self.init(
             workoutId: workout.workoutId,
@@ -56,7 +66,8 @@ public struct RemoteExecutionPayload: Codable, Sendable {
             execution: execution,
             // Local-only rows have no server identity yet; the watch must never treat one as
             // recorded work.
-            sets: workout.sets?.filter { !$0.isPendingLocal }
+            sets: workout.sets?.filter { !$0.isPendingLocal },
+            visits: visits
         )
     }
 

@@ -81,3 +81,31 @@ Run these on the phone and watch after installing the same build on both:
 - The union merge cannot see a removal made on the phone as an absence; the watch learns it from its
   next server reconcile.
 - A session finished on the watch while the phone was closed cannot ask the phone for RPE afterwards.
+## Exercise visits (recorded once, 2026-12-12)
+
+The owner reported the follow-on: ending an exercise on the watch did not end it on the phone, and
+vice versa, so an exercise touched on both devices produced two `exercise_completed` events and
+two windows. The watch also forces **End exercise** to leave an exercise, so the duplicate is not a
+corner case.
+
+Implemented and unit-tested the same day: the devices share one visit ledger per exercise key, the
+first start and the first end win, and the second device's start/end is not uploaded (it still
+closes its own screen). The ledger travels in the execution payload and the status heartbeat and is
+persisted with both session records. A start after the recorded end opens a new visit.
+
+Automated:
+
+- [x] `ExerciseVisitTests` (12 cases: first start, first end, going back, late start, end with no
+      start, out-of-order observation, keying, Codable round trip).
+- [x] `WatchMirrorTests`: a phone visit suppresses the watch's duplicate start, the watch closes a
+      visit the phone left open, a set after a remote close opens a new visit, and the payload
+      round-trips visits.
+- [x] `AppModelTests`: a watch visit suppresses the phone's own start and end; a phone visit is
+      recorded normally when the watch did not.
+- [x] Full `scripts/ci.sh` gate: 720 tests, 4 skipped, 0 failures; both schemes build with zero
+      compiler warnings.
+
+Physical device — not run:
+
+- [ ] Open and end the same exercise on both devices: the report shows one exercise window.
+- [ ] End on the phone, then log a set on the watch: the report shows a second, later window.

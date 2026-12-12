@@ -1239,7 +1239,8 @@ final class WatchExecutionController: ObservableObject {
             healthKitActive: liveness.isRunning,
             // Read from this bundle: on the watch, BuildStamp describes the watch app, so the
             // phone can tell whether an install actually reached the wrist.
-            build: BuildStamp.current
+            build: BuildStamp.current,
+            visits: engine.sessionRecord?.exerciseVisits
         )
         onStatusChanged?(status)
     }

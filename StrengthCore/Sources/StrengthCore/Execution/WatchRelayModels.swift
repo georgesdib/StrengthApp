@@ -93,6 +93,9 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
     /// the phone has no way to name the build actually installed on the wrist. Optional: a watch
     /// built before the stamp existed simply omits it.
     public let build: String?
+    /// The watch's exercise-visit ledger, so the phone suppresses a start or end it already
+    /// recorded for the same visit. Optional: a watch built before it existed omits it.
+    public let visits: [ExerciseVisit]?
     public let updatedAt: String
 
     public init(
@@ -103,6 +106,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         finishAcknowledged: Bool,
         healthKitActive: Bool? = nil,
         build: String? = nil,
+        visits: [ExerciseVisit]? = nil,
         updatedAt: String = ExecutionEvent.nowISO()
     ) {
         self.workoutId = workoutId
@@ -112,6 +116,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         self.finishAcknowledged = finishAcknowledged
         self.healthKitActive = healthKitActive
         self.build = build
+        self.visits = visits
         self.updatedAt = updatedAt
     }
 

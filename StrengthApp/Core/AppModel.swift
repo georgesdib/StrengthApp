@@ -170,6 +170,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Non-execution writes that also block the next mutation. The workout screen lists them so
+    /// a lost response can be retried or discarded without sending the athlete to Today.
+    var blockingPendingMutations: [PendingMutation] {
+        pendingMutations.filter { $0.kind != .executionChange }
+    }
+
+    /// Optimistic execution changes the server definitively refused. They stay visible until the
+    /// athlete discards them; otherwise the plan row would keep a change the server never recorded.
+    var rejectedExecutionChanges: [ExecutionChange] {
+        (offlineCapture?.localExecutionChanges ?? []).filter {
+            $0.localState == "rejected"
+        }
+    }
+
     /// Server-acknowledged sets a watch-owned session could not attach to a plan item. The server
     /// keeps them as extra work; in a mirror they normally mean the set was captured before a
     /// phone-authored substitution reached the watch.
@@ -400,6 +414,10 @@ final class AppModel: ObservableObject {
     private let nudges = NudgeScheduler.shared
     private var offlineRetryTask: Task<Void, Never>?
     private var offlineRetryAttempt = 0
+    /// Bounded replay of a journaled write whose response was lost, so the athlete does not
+    /// have to relaunch the app before the next write is accepted.
+    private var mutationRetryTask: Task<Void, Never>?
+    private var mutationRetryAttempt = 0
     private let exerciseCatalogueCache: ExerciseCatalogueCache
     private let automation: WorkoutAutomation
     private let phoneHealthKitWriter: any PhoneHealthKitWorkoutWriting
@@ -1358,11 +1376,19 @@ final class AppModel: ObservableObject {
         // gets another chance.
         ensureWorkoutCard()
         await recheckServerSelection()
+        // A failed read used to leave `isOffline` set until the app was relaunched: foreground
+        // and network recovery re-routed but never re-read. Read again before touching a queue.
+        if isOffline {
+            await refresh()
+        }
         // The phone is unlocked now, so a store that could not be read in the background can be
         // read, migrated and written again before anything else tries to use it.
         if offlineStorageLocked || offlineRecoveryError != nil {
             retryOfflineRecovery()
         }
+        // A journaled write is older than any outbox operation that depends on it. Replay it
+        // before the outbox so a change cannot arrive after the sets logged against it.
+        await recoverPendingMutations()
         await syncOfflineCapture()
         if phase == .paired, let session {
             await watchPairing.foreground(session: session, homeBaseURL: store.homeServerURL)
@@ -3357,11 +3383,15 @@ final class AppModel: ObservableObject {
             pushExecutionToWatch()
             return true
         } catch {
-            // A transport failure keeps the optimistic row and the journal entry. The athlete
-            // sees the change now; it syncs when the server is reachable.
-            if let api = error as? APIError, api.isTransport {
+            // A transport, decoding or 5xx failure keeps the optimistic row and the journal
+            // entry: the server may have committed the change even though no usable answer
+            // came back. The athlete sees the change now; it syncs when the server is
+            // reachable. Only a definitive 4xx is a rejection.
+            if Self.isAmbiguous(error) {
+                isOffline = true
                 mutationError = "Saved on this iPhone; it will sync when the server is reachable."
                 refreshPendingMutations()
+                scheduleMutationRetry()
                 pushExecutionToWatch()
                 return local != nil
             }
@@ -3945,6 +3975,7 @@ final class AppModel: ObservableObject {
         pendingMutations = entries
         guard !entries.isEmpty else {
             recoveryMessage = nil
+            resetMutationRetry()
             return
         }
         isRecovering = true
@@ -4047,6 +4078,15 @@ final class AppModel: ObservableObject {
         }
         recoveryMessage = message
         await refresh()
+        // The deferred refresh reads the journal again; use the same read to decide whether a
+        // retry is still owed. Conflicts and expired entries are not retried.
+        let remaining = client.pendingMutations(for: session)
+        pendingMutations = remaining
+        if remaining.contains(where: { $0.state == .pending }) {
+            scheduleMutationRetry()
+        } else {
+            resetMutationRetry()
+        }
         // If the active workout was not loaded when the change replayed, try the nudge once the
         // authoritative read has restored it. A successful early push is not sent twice.
         if pendingWatchPush {
@@ -4060,8 +4100,11 @@ final class AppModel: ObservableObject {
 
     func discardPendingMutations() {
         guard let session else { return }
+        let discarded = Set(pendingMutations.map(\.operationId))
         client.discardAll(for: session)
         pendingMutations = []
+        discardLocalExecutionChanges(for: discarded)
+        resetMutationRetry()
         recoveryMessage = nil
         mutationError = nil
         mutationFailureAmbiguous = false
@@ -4070,7 +4113,39 @@ final class AppModel: ObservableObject {
     /// Drops one queued plan change without touching the other pending operations.
     func discardPendingMutation(_ entry: PendingMutation) {
         client.discard(entry)
+        discardLocalExecutionChanges(for: [entry.operationId])
         refreshPendingMutations()
+    }
+
+    /// Removes every optimistic change the server refused and restores its execution view.
+    /// Without this the rejected row had no exit and stayed on screen across launches.
+    func discardRejectedExecutionChanges() async {
+        let changes = offlineCapture?.localExecutionChanges ?? []
+        let kept = changes.filter { $0.localState != "rejected" }
+        guard kept.count != changes.count else {
+            executionChangeRejection = nil
+            return
+        }
+        persistLocalExecutionChanges(kept)
+        executionChangeRejection = nil
+        if let workoutID = activeWorkout?.workoutId {
+            await refreshExecutionView(workoutId: workoutID)
+        }
+    }
+
+    /// Removes the optimistic execution rows owned by journal entries that were just discarded.
+    /// Leaving them behind made a discarded change stay on screen as pending or rejected.
+    private func discardLocalExecutionChanges(for operationIds: Set<String>) {
+        let changes = offlineCapture?.localExecutionChanges ?? []
+        let kept = changes.filter { change in
+            guard let id = change.localOperationId else { return true }
+            return !operationIds.contains(id)
+        }
+        guard kept.count != changes.count else { return }
+        persistLocalExecutionChanges(kept)
+        if executionChangeRejection?.workoutID == activeWorkout?.workoutId {
+            executionChangeRejection = nil
+        }
     }
 
     func dismissExecutionChangeRejection() {
@@ -4377,6 +4452,16 @@ final class AppModel: ObservableObject {
 
     func syncOfflineCapture() async {
         guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return }
+        // A journaled write precedes any outbox operation that depends on it (a substitution
+        // precedes the sets logged against it). Replay it first; flushing the outbox ahead of it
+        // made the server see the sets before the change and reject the change as late.
+        if !pendingMutations.isEmpty {
+            await recoverPendingMutations()
+            guard pendingMutations.isEmpty else {
+                scheduleMutationRetry()
+                return
+            }
+        }
         guard !isSaving, !isSyncingOffline,
               let session, let cached = activeWorkout,
               hasPendingOfflineCapture else { return }
@@ -4573,6 +4658,27 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Replays a journaled write after a lost response. Without this the entry waited for the
+    /// next launch, and every write in between was refused as an unconfirmed previous write.
+    private func scheduleMutationRetry() {
+        guard pendingMutations.contains(where: { $0.state == .pending }),
+              mutationRetryAttempt < 4 else { return }
+        let delay = [2, 5, 10, 30][mutationRetryAttempt]
+        mutationRetryAttempt += 1
+        mutationRetryTask?.cancel()
+        mutationRetryTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.recoverPendingMutations()
+        }
+    }
+
+    private func resetMutationRetry() {
+        mutationRetryAttempt = 0
+        mutationRetryTask?.cancel()
+        mutationRetryTask = nil
+    }
+
     func discardOfflineOperation(_ operationId: String) async -> Bool {
         guard let operation = pendingOfflineOperations.first(where: {
             $0.operationId == operationId
@@ -4748,7 +4854,7 @@ final class AppModel: ObservableObject {
         }) {
             return true
         }
-        mutationError = "A previous write was not confirmed. Retry or discard it on Today before starting another."
+        mutationError = "A previous write was not confirmed. Retry or discard it before starting another."
         return false
     }
 
@@ -4885,6 +4991,12 @@ final class AppModel: ObservableObject {
                 message: message(for: error),
                 ambiguous: Self.isAmbiguous(error)
             ))
+            // A mutation the client could not confirm may still be in the journal. Retry it in
+            // the background instead of leaving every later write blocked until a relaunch.
+            if Self.isAmbiguous(error) {
+                refreshPendingMutations()
+                scheduleMutationRetry()
+            }
         }
     }
 

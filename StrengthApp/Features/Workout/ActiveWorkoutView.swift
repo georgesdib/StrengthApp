@@ -129,11 +129,17 @@ struct ActiveWorkoutView: View {
                                 Text(rejection.message)
                                     .font(.footnote)
                                     .foregroundStyle(.red)
-                                Text("The session keeps the sets already recorded. Refresh to load the current plan.")
+                                Text("The session keeps the sets already recorded. Discard the change to return to the server's plan, or dismiss this message to keep the row visible as unresolved.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                                Button("Dismiss") {
-                                    model.dismissExecutionChangeRejection()
+                                HStack {
+                                    Button("Discard change", role: .destructive) {
+                                        Task { await model.discardRejectedExecutionChanges() }
+                                    }
+                                    .disabled(model.isSaving)
+                                    Button("Dismiss") {
+                                        model.dismissExecutionChangeRejection()
+                                    }
                                 }
                             }
                             .accessibilityIdentifier("execution-change-rejection")
@@ -193,6 +199,35 @@ struct ActiveWorkoutView: View {
                             .accessibilityIdentifier("conflicted-plan-change")
                         }
 
+                        if !model.blockingPendingMutations.isEmpty {
+                            Section("Pending write") {
+                                Text("A request was sent but not confirmed. Retry or discard it before another write.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                ForEach(model.blockingPendingMutations) { entry in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(entry.kind.label)
+                                            .font(.subheadline)
+                                        Text("\(entry.state == .conflict ? "Conflict" : "Awaiting confirmation") · \(entry.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        HStack {
+                                            Button("Retry now") {
+                                                Task { await model.retryPendingMutations() }
+                                            }
+                                            .disabled(model.isRecovering || model.isSaving)
+                                            Button("Discard", role: .destructive) {
+                                                model.discardPendingMutation(entry)
+                                            }
+                                            .disabled(model.isRecovering || model.isSaving)
+                                        }
+                                        .font(.caption)
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("pending-write")
+                        }
+
                         Section {
                             let planItems = workout.plan?.items ?? []
                             ForEach(Array(planItems.enumerated()), id: \.offset) { index, item in
@@ -217,6 +252,7 @@ struct ActiveWorkoutView: View {
                                                 model.isSaving || exercise.isEmpty
                                                     || (workout.sets ?? []).contains {
                                                         $0.planItemIndex == identity
+                                                            || $0.substitutesPlanItemIndex == identity
                                                     }
                                             )
                                             Button("Add extra work after…") {

@@ -381,7 +381,7 @@ final class AppModelTests: XCTestCase {
             }
         }
         let journal = MutationJournal(fileURL: FileManager.default.temporaryDirectory
-            .appendingPathComponent("execution-change-(UUID().uuidString).json"))
+            .appendingPathComponent("execution-change-\(UUID().uuidString).json"))
         let (model, suite) = executionChangeModel(transport: transport, journal: journal)
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
 
@@ -397,6 +397,117 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.effectiveExecutionView.substitutions.first?.localState, "rejected")
         XCTAssertTrue(model.executionRows.contains { $0.change?.localState == "rejected" })
         XCTAssertNotNil(model.mutationError)
+    }
+
+    func testDiscardingAPendingExecutionChangeRemovesItsOptimisticRow() async throws {
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            case "/api/ios/v1/workouts/workout-1/execution":
+                throw URLError(.notConnectedToInternet)
+            default:
+                return (404, Data())
+            }
+        }
+        let journal = MutationJournal(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("execution-change-\(UUID().uuidString).json"))
+        let (model, suite) = executionChangeModel(transport: transport, journal: journal)
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        let recorded = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            planItemIndex: 0,
+            exerciseId: "bench_press",
+            idempotencyKey: "change-discard-pending"
+        )
+        XCTAssertTrue(recorded)
+        let entry = try XCTUnwrap(model.pendingExecutionChanges.first)
+
+        model.discardPendingMutation(entry)
+
+        XCTAssertTrue(model.pendingMutations.isEmpty)
+        XCTAssertTrue(model.effectiveExecutionView.substitutions.isEmpty)
+        XCTAssertFalse(model.executionRows.contains { $0.change != nil })
+    }
+
+    func testDiscardingARejectedExecutionChangeRevertsTheRow() async {
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            case "/api/ios/v1/workouts/workout-1/execution":
+                return (409, Data(#"{"error":"already substituted","code":"execution_change_conflict"}"#.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let journal = MutationJournal(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("execution-change-\(UUID().uuidString).json"))
+        let (model, suite) = executionChangeModel(transport: transport, journal: journal)
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        _ = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            planItemIndex: 0,
+            exerciseId: "bench_press",
+            idempotencyKey: "change-discard-rejected"
+        )
+        XCTAssertEqual(model.rejectedExecutionChanges.count, 1)
+
+        await model.discardRejectedExecutionChanges()
+
+        XCTAssertNil(model.executionChangeRejection)
+        XCTAssertTrue(model.rejectedExecutionChanges.isEmpty)
+        XCTAssertTrue(model.effectiveExecutionView.substitutions.isEmpty)
+        XCTAssertFalse(model.executionRows.contains { $0.change?.localState == "rejected" })
+    }
+
+    func testAppBecameActiveReplaysAPendingExecutionChange() async {
+        var offline = true
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            case "/api/ios/v1/workouts/workout-1/execution":
+                if offline { throw URLError(.notConnectedToInternet) }
+                return (200, Data(executionChangeResponse.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let journal = MutationJournal(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("execution-change-\(UUID().uuidString).json"))
+        let (model, suite) = executionChangeModel(transport: transport, journal: journal)
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        let recorded = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            planItemIndex: 0,
+            exerciseId: "bench_press",
+            idempotencyKey: "change-activation"
+        )
+        XCTAssertTrue(recorded)
+        XCTAssertEqual(model.pendingExecutionChanges.count, 1)
+
+        offline = false
+        await model.appBecameActive()
+
+        XCTAssertTrue(model.pendingMutations.isEmpty)
+        XCTAssertEqual(
+            model.effectiveExecutionView.substitutions.first?.exerciseId,
+            "bench_press"
+        )
+        XCTAssertNil(model.executionChangeRejection)
     }
 
     func testReplayedExecutionChangePushesThePlanAndFlagsOffPlanSets() async throws {

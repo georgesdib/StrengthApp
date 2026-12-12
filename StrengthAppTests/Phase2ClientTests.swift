@@ -1086,6 +1086,84 @@ final class Phase2AppModelTests: XCTestCase {
         })
     }
 
+    func testPendingJournalWriteReplaysBeforeTheOfflineOutbox() async throws {
+        var online = true
+        let activeToday = #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutInProgress + "}"
+        let transport = StubTransport { request in
+            guard online else { return (500, Data()) }
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(activeToday.utf8))
+            case "/api/ios/v1/prescriptions":
+                return (202, Data(Fixtures.planAck.utf8))
+            case "/api/ios/v1/plans/current":
+                return (200, Data(Fixtures.plansReady.utf8))
+            case "/api/ios/v1/workouts":
+                return (200, Data(Fixtures.workoutInProgress.utf8))
+            case "/api/ios/v1/workouts/workout-1/sets":
+                return (200, Data(Fixtures.workoutWithSet.utf8))
+            case "/api/ios/v1/workouts/workout-1/execution":
+                return (200, Data(#"{"execution":{"workout_id":"workout-1","watermark":1,"substitutions":[{"event_id":1,"kind":"substitution","plan_item_index":0,"exercise_id":"bench_press"}],"additions":[]}}"#.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let offlineURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("journal-order-\(UUID().uuidString).json")
+        let journalURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("journal-order-mutations-\(UUID().uuidString).json")
+        defer {
+            try? FileManager.default.removeItem(at: offlineURL)
+            try? FileManager.default.removeItem(at: journalURL)
+        }
+        let journal = MutationJournal(fileURL: journalURL)
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport,
+            journal: journal,
+            offlineStore: OfflineCaptureStore(fileURL: offlineURL)
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        await model.issuePrescription(idempotencyKey: "issue-order")
+        let started = await model.startWorkout(idempotencyKey: "start-order")
+        XCTAssertTrue(started)
+
+        online = false
+        let add = AddSetRequest(
+            exerciseId: "competition_squat", loadKg: 140, reps: 3,
+            rir: 2, velocityMps: nil, setIndex: 1, planItemIndex: 0
+        )
+        let queued = await model.addSet(add, idempotencyKey: "order-set")
+        XCTAssertTrue(queued)
+        XCTAssertEqual(model.pendingOfflineCount, 1)
+        let changed = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            planItemIndex: 0,
+            exerciseId: "bench_press",
+            idempotencyKey: "order-change"
+        )
+        XCTAssertTrue(changed)
+        XCTAssertEqual(model.activeWorkout?.workoutId, "workout-1")
+        XCTAssertEqual(model.pendingMutations.count, 1)
+        XCTAssertEqual(model.pendingMutations.first?.targetId, "workout-1")
+        XCTAssertEqual(model.pendingExecutionChanges.count, 1)
+
+        online = true
+        let before = transport.requests.count
+        await model.syncOfflineCapture()
+
+        let paths = transport.requests
+            .dropFirst(before)
+            .compactMap(\.url?.path)
+        let change = try XCTUnwrap(paths.firstIndex(of: "/api/ios/v1/workouts/workout-1/execution"))
+        let set = try XCTUnwrap(paths.firstIndex(of: "/api/ios/v1/workouts/workout-1/sets"))
+        XCTAssertLessThan(change, set)
+        XCTAssertTrue(model.pendingMutations.isEmpty)
+        XCTAssertEqual(model.pendingOfflineCount, 0)
+    }
+
     func testOfflineCaptureSyncDoesNotApplyToAnotherWorkout() async throws {
         var online = true
         let transport = StubTransport { request in

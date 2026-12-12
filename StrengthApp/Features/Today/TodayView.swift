@@ -91,8 +91,14 @@ struct TodayView: View {
                         Text("The workout kept the sets already recorded.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                        Button("Dismiss") {
-                            model.dismissExecutionChangeRejection()
+                        HStack {
+                            Button("Discard change", role: .destructive) {
+                                Task { await model.discardRejectedExecutionChanges() }
+                            }
+                            .disabled(model.isSaving)
+                            Button("Dismiss") {
+                                model.dismissExecutionChangeRejection()
+                            }
                         }
                     }
                 }

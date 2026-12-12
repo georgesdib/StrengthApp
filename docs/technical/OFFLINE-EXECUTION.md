@@ -89,8 +89,13 @@ portfolio repository; this file records only what the app does.
   sets through the late-reconciliation window.
 - **Optimistic execution changes.** A substitution or addition is persisted and applied to the
   local execution view before the server answers, including its catalogue load, set groups, set
-  cap and VBT target. A transport failure keeps it marked `pending`; a server rejection keeps it
-  marked `rejected` and visible. The server response replaces it on acknowledgement.
+  cap and VBT target. A transport, decoding or 5xx failure keeps it marked `pending`; a
+  definitive 4xx keeps it marked `rejected` and visible until the athlete discards it. The
+  journal replays on launch, foreground, network recovery and a bounded retry, always before the
+  offline outbox, so a change cannot arrive after the sets logged against it. The server accepts
+  a late change when every set already on that slot is an annotated substitution to the same
+  exercise; a planned or different-substitute set still rejects it. The server response replaces
+  the optimistic row on acknowledgement, and **Discard change** removes a rejected one.
 - **Complete catalogue contract.** Swift decodes `dose_load_kg`, `dose_sets_cap` and
   `vbt_target`. A live erector dose wins over the ordinary base, caps sets and uses straight sets,
   matching Python's `prescription_from_catalogue`. Parity tests cover ordinary, dose and

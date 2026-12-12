@@ -110,7 +110,20 @@ public struct StartWorkoutCardIntent: LiveActivityIntent {
             return .result()
         }
         guard Activity<WorkoutActivityAttributes>.activities.isEmpty else {
-            WorkoutCardDiagnostics.clear()
+            // A card can stay listed after the system stopped drawing it: once its stale date has
+            // passed it is retired from the Lock Screen and the Island but is not ended. Returning
+            // here made the control do nothing at the one moment it was needed. Re-publish an
+            // active card with a fresh stale date; a resting card keeps its countdown.
+            var healed = false
+            for activity in Activity<WorkoutActivityAttributes>.activities {
+                guard activity.content.state.phase == .active else { continue }
+                await activity.update(ActivityContent(
+                    state: activity.content.state,
+                    staleDate: Date().addingTimeInterval(8 * 60 * 60)
+                ))
+                healed = true
+            }
+            if healed { WorkoutCardDiagnostics.clear() }
             return .result()
         }
         // A rest can be running while the app is closed, and the persisted interval is the

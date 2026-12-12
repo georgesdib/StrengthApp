@@ -28,8 +28,12 @@ below from a real training session on build 1.209 (commit `2e9de28`, installed 2
   when Live Activities are off for the app, so a disabled setting or a refused request looked exactly
   like a broken feature. The controller now publishes the reason, the Control Center intent records
   it (it cannot show an error), and the workout screen shows a **Workout card** section with
-  **Check again**. The card logic itself is unchanged; the device run must confirm whether the cause
-  was the system setting.
+  **Check again**. The Control Center control no longer returns early when a card is merely
+  *listed*: a card whose stale date has passed is retired from the Lock Screen and the Island but is
+  not ended, and the control now re-publishes an active card with a fresh stale date so tapping it
+  still puts the card back. The start *decision* is otherwise unchanged; the owner confirmed the
+  Live Activities setting was on, so the device run must say whether the request was never made or
+  the card was retired.
 - **Rest alert.** `completeNaturally()` replaced the in-app completion's `cancel()`: the ticker fires
   on the same tick as the notification trigger, so removing the request also removed the banner the
   system had just presented. The natural path now clears only a still-pending request; the banner
@@ -62,7 +66,9 @@ Run these on the phone and watch after installing the same build on both:
       the set. Lock the phone and log a set: the phone shows it when the app next becomes reachable.
 - [ ] Open the watch app mid-session (after two phone sets): it starts with those two sets visible.
 - [ ] Start a workout: the card appears. If it does not, the workout screen names the reason and
-      **Check again** starts it after the setting is changed.
+      **Check again** starts it; **Copy diagnostics** in Settings carries a `workout card:` line
+      (running/absent plus the recorded reason) for the report. With a card already listed, tapping
+      the Control Center **Workout card** control re-publishes it instead of doing nothing.
 - [ ] Let a rest end with the app open: one chime, a **Rest complete** banner that stays in
       Notification Center, and no flash. Tap **Done**: the app clears it.
 - [ ] Tap **Finish workout**: the **Finish session** sheet asks RPE and productivity; the report

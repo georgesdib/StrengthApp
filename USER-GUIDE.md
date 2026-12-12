@@ -250,7 +250,8 @@ records the reason there instead of doing nothing silently.
 Settings → Control Center (or the Action button) can host the **Strength** control. It opens the
 running workout; it does not record a set or change a rest on its own. There is also a **Workout
 card** control: it starts the workout card without opening the app, but only when the phone already
-knows about an active workout (it does nothing on a blank Today screen). Starting the card this way
+knows about an active workout (it does nothing on a blank Today screen). If a card still exists but
+has gone stale, that control brings it back rather than ignoring the tap. Starting the card this way
 means later watch rests update it in the background with no notification tap.
 
 The timer is descriptive. It does not change the next prescription or declare the session

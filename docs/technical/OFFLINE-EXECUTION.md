@@ -212,8 +212,9 @@ entry in P2. Until then their optimistic row keeps the change; only the stall re
 
 ## Status and accepted limitations
 
-**Closed 2026-11-23.** Physical-device user testing was done and owner-confirmed 2026-11-25
-([record](../acceptance/device/14-offline-execution.md)).
+**Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed
+2026-11-25 ([record](../acceptance/device/14-offline-execution.md)). The 2026-12-13 follow-up
+(P6 above, and the packages after it) is not covered by that closure.
 The server is deployed at `34e7f29` and the app build is installed and user-tested (owner-confirmed 2026-11-25). Keep old app installs short-lived: they cannot request a new plan or substitute.
 
 Accepted limitations:

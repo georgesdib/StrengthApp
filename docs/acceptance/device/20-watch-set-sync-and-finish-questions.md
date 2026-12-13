@@ -116,3 +116,20 @@ one row; a deliberate same-device revision still appends.
 - [x] `ExerciseFormRatingTests` (5 cases), engine suppression and phone suppression/send tests.
 - [ ] Physical: rate 5 on the watch at **End exercise**, then end on the phone — the phone shows
       "Rated 5 / 5 on Apple Watch" and the server gains one `workout_form_rating` row.
+## Owner confirmation (2026-12-13)
+
+Confirmed on hardware after installing the visit and form-rating build on both devices:
+
+- Sets sync in both directions, including a set logged on the watch reaching the phone.
+- Ending the same exercise on both devices records **one** exercise window (verified in the server
+  log: one `exercise_started`, one `exercise_completed`, three sets split 2 phone / 1 watch).
+- The rest-end alert stays in Notification Center instead of flashing away.
+- **Finish workout** asks session RPE and productivity, and the report records the chosen values.
+- One form rating per exercise: the second device shows the recorded value and the server keeps one
+  row for a single rating action.
+
+Device and build identifiers were not recorded, per the record's convention.
+
+Not separately exercised, covered by the same ledger rules and unit tests: opening the watch app
+mid-session on a fresh session, and ending on the phone before logging a later set on the watch (the
+second-visit case).

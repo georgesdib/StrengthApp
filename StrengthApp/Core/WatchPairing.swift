@@ -1128,10 +1128,6 @@ final class WatchPairingCoordinator: ObservableObject {
                 return try await relayStart(request, session: commitSession, coders: coders)
             case .addSet:
                 return try await relayAddSet(request, session: commitSession, coders: coders)
-            case .updateSet:
-                return try await relayUpdateSet(request, session: commitSession, coders: coders)
-            case .removeSet:
-                return try await relayRemoveSet(request, session: commitSession, coders: coders)
             case .executionEvents:
                 return try await relayExecutionEvents(
                     request, session: commitSession, coders: coders
@@ -1239,44 +1235,6 @@ final class WatchPairingCoordinator: ObservableObject {
                 setId: setId
             )
         }
-        onRelayedWorkout?(value)
-        return relaySuccess(request, payload: coders.encode(value))
-    }
-
-    /// Relays a correction to a set the watch already logged.
-    private func relayUpdateSet(
-        _ request: WatchRelayRequest,
-        session: IOSSession,
-        coders: RelayCoders
-    ) async throws -> WatchRelayResponse {
-        guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
-            throw APIError.http(status: 400, message: "correction relay is incomplete", fields: [:])
-        }
-        let value = try await client.updateSet(
-            workoutId: workoutId,
-            body: try coders.payload(UpdateSetRequest.self, from: request),
-            session: session,
-            idempotencyKey: key
-        )
-        onRelayedWorkout?(value)
-        return relaySuccess(request, payload: coders.encode(value))
-    }
-
-    /// Relays a removal the watch requested.
-    private func relayRemoveSet(
-        _ request: WatchRelayRequest,
-        session: IOSSession,
-        coders: RelayCoders
-    ) async throws -> WatchRelayResponse {
-        guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
-            throw APIError.http(status: 400, message: "removal relay is incomplete", fields: [:])
-        }
-        let value = try await client.removeSet(
-            workoutId: workoutId,
-            body: try coders.payload(RemoveSetRequest.self, from: request),
-            session: session,
-            idempotencyKey: key
-        )
         onRelayedWorkout?(value)
         return relaySuccess(request, payload: coders.encode(value))
     }

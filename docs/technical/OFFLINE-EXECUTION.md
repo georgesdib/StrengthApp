@@ -128,9 +128,10 @@ portfolio repository; this file records only what the app does.
   is open. The takeover button, its confirmation sheet and the takeover request are gone.
 - The watch no longer turns read-only because another device owns the session.
 - The watch keeps its read-only credential. Execution writes no longer go direct: the watch
-  sends each start, set, correction, removal, form, event batch and finish to the phone, which
-  commits it with its own credential. If the phone is unreachable the operation stays in the
-  watch ledger for the next connection. Reads still use the watch credential.
+  sends each start, set, form, event batch and finish to the phone, which commits it with its own
+  credential. If the phone is unreachable the operation stays in the watch ledger for the next
+  connection. Reads still use the watch credential. The wrist has no correction or removal
+  affordance, so its relay cases for those two operations were removed on 2026-12-13.
 
 ## S3 completeness
 

@@ -1975,22 +1975,11 @@ public final class WatchExecutionEngine {
                 journaling: false,
                 preferRelay: phoneReachable?() == true
             )
-        case .updateSet(let body):
-            // A watch-authored correction travels through the same phone relay as a set; the
-            // client decides whether this process is the phone or the wrist.
-            return try await client.updateSet(
-                workoutId: operation.workoutId,
-                body: body,
-                session: session,
-                idempotencyKey: operation.operationId
-            )
-        case .removeSet(let body):
-            return try await client.removeSet(
-                workoutId: operation.workoutId,
-                body: body,
-                session: session,
-                idempotencyKey: operation.operationId
-            )
+        case .updateSet, .removeSet:
+            // The wrist has no correction or removal affordance, so this cannot be queued here.
+            // The cases exist because the ledger body is shared with the phone; refusing them is
+            // better than a default that would silently swallow a future kind.
+            throw APIError.transport("The watch cannot correct or remove a set.")
         case .completeWorkout(let body):
             return try await client.completeWorkout(
                 workoutId: operation.workoutId,

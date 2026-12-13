@@ -1670,6 +1670,148 @@ final class Phase2AppModelTests: XCTestCase {
         })
     }
 
+    /// A transport that serves the standard bundles until `failing` turns true, then fails at the
+    /// network layer the way an unreachable home server does.
+    private func offlineSwitchableTransport(
+        failing: @escaping () -> Bool
+    ) -> StubTransport {
+        StubTransport { request in
+            if failing() { throw URLError(.notConnectedToInternet) }
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            case "/api/ios/v1/prescriptions":
+                return (202, Data(Fixtures.planAck.utf8))
+            case "/api/ios/v1/plans/current":
+                return (200, Data(Fixtures.plansReady.utf8))
+            case "/api/ios/v1/workouts":
+                return (200, Data(Fixtures.workoutInProgress.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+    }
+
+    /// A ready plan that carries an execution id, which is what an offline start binds to.
+    private func readyPlanState(executionId: String) throws -> PlansStateResponse {
+        let plan = try JSONDecoder().decode(
+            PrescriptionPlan.self,
+            from: Data(#"""
+            {"items":[{"order_index":1,"exercise_id":"competition_squat",
+              "sets":3,"reps_low":3,"reps_high":3,"rir_target":2}]}
+            """#.utf8)
+        )
+        return PlansStateResponse(
+            status: "ready",
+            issuedPlanId: "plan-1",
+            executionId: executionId,
+            forDate: "2026-11-07",
+            elapsedSeconds: 0,
+            requestExpiresAt: nil,
+            planExpiresAt: nil,
+            retryAfterMs: nil,
+            settings: nil,
+            sessionType: nil,
+            plan: plan,
+            loadCatalogue: nil,
+            illness: nil,
+            warnings: nil,
+            error: nil
+        )
+    }
+
+    func testOfflineStartSkipsARequestThatCannotLand() async throws {
+        var failing = false
+        let transport = offlineSwitchableTransport(failing: { failing })
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        model.applyPlanState(try readyPlanState(executionId: "exec-offline-1"))
+        failing = true
+        _ = await model.refresh()
+        let startsBefore = transport.requests.filter {
+            $0.httpMethod == "POST" && $0.url?.path == "/api/ios/v1/workouts"
+        }.count
+
+        let started = await model.startWorkout(idempotencyKey: "start-known-offline")
+
+        XCTAssertTrue(started)
+        XCTAssertEqual(
+            transport.requests.filter {
+                $0.httpMethod == "POST" && $0.url?.path == "/api/ios/v1/workouts"
+            }.count,
+            startsBefore,
+            "a start while the server is known to be unreachable must not wait for the request"
+        )
+        XCTAssertEqual(model.activeWorkout?.workoutId, "exec-offline-1")
+        XCTAssertEqual(model.activeWorkout?.status, "in_progress")
+    }
+
+    func testForcedStartStillAsksTheServerWhileKnownOffline() async throws {
+        var failing = false
+        let transport = offlineSwitchableTransport(failing: { failing })
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        model.applyPlanState(try readyPlanState(executionId: "exec-offline-1"))
+        failing = true
+        _ = await model.refresh()
+
+        let started = await model.startWorkout(
+            idempotencyKey: "start-manual-refresh",
+            forceNetwork: true
+        )
+
+        XCTAssertTrue(started, "the forced attempt falls back to the queued start")
+        XCTAssertTrue(transport.requests.contains {
+            $0.httpMethod == "POST" && $0.url?.path == "/api/ios/v1/workouts"
+        }, "an explicit refresh asks the server even when the app believes it is offline")
+        XCTAssertEqual(model.activeWorkout?.workoutId, "exec-offline-1")
+    }
+
+    func testHistoryAnswersImmediatelyWhileKnownOffline() async throws {
+        var failing = false
+        let transport = offlineSwitchableTransport(failing: { failing })
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        failing = true
+        _ = await model.refresh()
+        let historyRequestsBefore = transport.requests.filter {
+            $0.url?.path == "/api/ios/v1/exercises/competition_squat/history"
+        }.count
+
+        await model.loadExerciseHistory(exerciseId: "competition_squat", reset: true)
+
+        XCTAssertEqual(
+            transport.requests.filter {
+                $0.url?.path == "/api/ios/v1/exercises/competition_squat/history"
+            }.count,
+            historyRequestsBefore
+        )
+        XCTAssertNotNil(model.exerciseHistoryError)
+        XCTAssertEqual(
+            model.exerciseHistoryError,
+            "History needs the server. It will load when it is reachable."
+        )
+
+        await model.loadExerciseHistory(
+            exerciseId: "competition_squat",
+            reset: true,
+            forceNetwork: true
+        )
+
+        XCTAssertGreaterThan(
+            transport.requests.filter {
+                $0.url?.path == "/api/ios/v1/exercises/competition_squat/history"
+            }.count,
+            historyRequestsBefore,
+            "an explicit refresh asks the server for the history it could not show"
+        )
+    }
+
     private func pairedModel(
         transport: HTTPTransport,
         journal: MutationJournal? = nil,

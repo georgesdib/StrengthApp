@@ -440,6 +440,9 @@ final class AppModel: ObservableObject {
     /// have to relaunch the app before the next write is accepted.
     private var mutationRetryTask: Task<Void, Never>?
     private var mutationRetryAttempt = 0
+    /// Short-lived evidence that the server could not be reached, so the next action can take its
+    /// durable local path instead of paying the request timeout first (plan §22.5 P6).
+    private var offlineHint = OfflineHint()
     private let exerciseCatalogueCache: ExerciseCatalogueCache
     private let automation: WorkoutAutomation
     private let phoneHealthKitWriter: any PhoneHealthKitWorkoutWriting
@@ -613,6 +616,14 @@ final class AppModel: ObservableObject {
     }
 
     var offlineCaptureActive: Bool { isOffline || hasPendingOfflineCapture }
+
+    /// Whether the app already believes the server is unreachable.
+    ///
+    /// Wider than `offlineCaptureActive`: it also covers the minute after a failed request, when
+    /// nothing has been queued yet. Reaching the server is the only thing it skips — what is
+    /// recorded, where it is stored and how it is replayed are unchanged, and an explicit user
+    /// refresh bypasses it.
+    var knownOffline: Bool { offlineCaptureActive || offlineHint.isRecent() }
 
     var canPrescribe: Bool {
         bootstrap?.capabilities.prescription == true
@@ -1848,12 +1859,14 @@ final class AppModel: ObservableObject {
             let reconciled = reconcileActiveWorkout(newToday: newToday)
             _ = apply(.activeWorkoutChanged(reconciled))
             isOffline = false
+            offlineHint.noteSuccess()
             scheduleNudgeRefresh()
             settleHealthKitState()
             errorMessage = nil
             return .success
         } catch {
             isOffline = true
+            noteOfflineHint(for: error)
             if activeWorkout == nil, let cached = offlineCapture?.activeWorkout {
                 _ = apply(.activeWorkoutChanged(cached))
             }
@@ -3097,7 +3110,10 @@ final class AppModel: ObservableObject {
     ///
     /// A cached plan sends the athlete's recorded start; a transport failure with a known
     /// execution id queues the start locally instead of losing it.
-        func startWorkout(idempotencyKey: String) async -> Bool {
+    ///
+    /// - Parameter forceNetwork: ask the server even when the app already believes it is offline.
+    ///   The manual refresh uses this; every ordinary start leaves it false.
+    func startWorkout(idempotencyKey: String, forceNetwork: Bool = false) async -> Bool {
         guard !isSaving, let session, case .issued(let issued) = prescriptionState else {
             return false
         }
@@ -3111,6 +3127,20 @@ final class AppModel: ObservableObject {
         _ = apply(.operationBegan)
         defer { _ = apply(.operationEnded) }
         let recordedStart = Date()
+        // A start that would queue anyway can skip the request that cannot land. Queueing can be
+        // refused (local recovery is blocked), in which case the request below decides as before.
+        if !forceNetwork, knownOffline,
+           let executionID = issued.executionID ?? planExecutionID,
+           !executionID.isEmpty,
+           await queueStart(
+               issued: issued,
+               executionID: executionID,
+               startedAt: recordedStart,
+               idempotencyKey: idempotencyKey
+           ) {
+            RestNotificationManager.shared.requestAuthorizationIfNeeded()
+            return true
+        }
         do {
             let workout = try await client.startWorkout(
                 issuedPlanId: issued.issuedPlanId,
@@ -3177,6 +3207,7 @@ final class AppModel: ObservableObject {
         recordedStart: Date,
         idempotencyKey: String
     ) async -> Bool {
+        noteOfflineHint(for: error)
         if let api = error as? APIError, api.isAuthenticationFailure {
             handle(error)
             return false
@@ -3220,7 +3251,7 @@ final class AppModel: ObservableObject {
     func addSet(_ body: AddSetRequest, idempotencyKey: String) async -> Bool {
         guard !isSaving, let session, let workout = activeWorkout else { return false }
         let body = body.withOriginDeviceId(session.deviceID)
-        if offlineCaptureActive {
+        if knownOffline {
             return queueAddSet(body, idempotencyKey: idempotencyKey, workout: workout)
         }
         guard permitsMutation(kind: .addSet, operationId: idempotencyKey) else {
@@ -3367,7 +3398,7 @@ final class AppModel: ObservableObject {
            existing.source != .phone {
             return true
         }
-        if offlineCaptureActive {
+        if knownOffline {
             let queued = queueForm(body, idempotencyKey: idempotencyKey, workout: workout)
             if queued { recordFormRating(body) }
             return queued
@@ -3454,6 +3485,7 @@ final class AppModel: ObservableObject {
             try? exerciseCatalogueCache.save(serverURL: server, exercises: exercises)
             await ExerciseSpotlightIndexer.index(exercises)
         } catch {
+            noteOfflineHint(for: error)
             if exerciseCatalogue.isEmpty {
                 exerciseCatalogueError = message(for: error)
             }
@@ -3463,9 +3495,18 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func loadExerciseDetail(exerciseId: String) async {
+    /// - Parameter forceNetwork: ask the server even when the app already believes it is offline.
+    func loadExerciseDetail(exerciseId: String, forceNetwork: Bool = false) async {
         guard let session else { return }
         exerciseDetail = exerciseDetailCache[exerciseId]
+        // No durable detail cache exists yet (P0 adds one), so answering immediately beats a
+        // ten-second wait for a request that cannot land. Whatever is already shown stays shown.
+        if !forceNetwork, knownOffline {
+            if exerciseDetail == nil {
+                exerciseDetailError = "This exercise's detail needs the server. It will load when it is reachable."
+            }
+            return
+        }
         guard !isLoadingExerciseDetail else { return }
         isLoadingExerciseDetail = true
         exerciseDetailError = nil
@@ -3476,7 +3517,9 @@ final class AppModel: ObservableObject {
             )
             exerciseDetailCache[exerciseId] = detail
             exerciseDetail = detail
+            offlineHint.noteSuccess()
         } catch {
+            noteOfflineHint(for: error)
             exerciseDetailError = message(for: error)
             if let api = error as? APIError, api.isAuthenticationFailure {
                 forgetLocally(message: api.errorDescription)
@@ -3488,7 +3531,10 @@ final class AppModel: ObservableObject {
     /// another exercise's sessions while its own request is in flight.
     var exerciseHistoryExerciseID: String? { exerciseHistoryExerciseId }
 
-    func loadExerciseHistory(exerciseId: String, reset: Bool = false) async {
+    /// - Parameter forceNetwork: ask the server even when the app already believes it is offline.
+    func loadExerciseHistory(
+        exerciseId: String, reset: Bool = false, forceNetwork: Bool = false
+    ) async {
         guard let session else { return }
         if reset || exerciseHistoryExerciseId != exerciseId {
             exerciseHistoryExerciseId = exerciseId
@@ -3501,6 +3547,14 @@ final class AppModel: ObservableObject {
         // A reset may replace a request for a different exercise; only pagination is blocked
         // while another page is in flight. The response is applied only if this exercise is
         // still the one on screen, so a slow reply cannot overwrite another screen's history.
+        // No durable history cache exists yet (P0 adds one), so an immediate answer beats a
+        // ten-second wait for a request that cannot land.
+        if !forceNetwork, knownOffline {
+            if exerciseHistorySessions.isEmpty {
+                exerciseHistoryError = "History needs the server. It will load when it is reachable."
+            }
+            return
+        }
         guard !isLoadingExerciseHistory || reset else { return }
         isLoadingExerciseHistory = true
         if reset {
@@ -3527,8 +3581,10 @@ final class AppModel: ObservableObject {
             exerciseHistoryIncluded = response.includedExercises
             exerciseHistoryTotal = response.total
             exerciseHistoryHasMore = response.hasMore
+            offlineHint.noteSuccess()
         } catch {
             guard exerciseHistoryExerciseId == exerciseId else { return }
+            noteOfflineHint(for: error)
             exerciseHistoryError = message(for: error)
             if let api = error as? APIError, api.isAuthenticationFailure {
                 forgetLocally(message: api.errorDescription)
@@ -3894,7 +3950,7 @@ final class AppModel: ObservableObject {
         if hasPendingOfflineCapture {
             await syncOfflineCapture()
         }
-        if offlineCaptureActive {
+        if knownOffline {
             restTimer.dismiss()
             WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
             let queued = await queueFinishAndHandOff(
@@ -4547,8 +4603,15 @@ final class AppModel: ObservableObject {
         pendingMutations = client.pendingMutations(for: session)
     }
 
-    /// A new mutation may proceed only when there is no unresolved operation, or when this is
-    /// the exact operation being retried. This keeps the journal bounded and ordered.
+    /// Remember that a request never reached the server, so the next action can skip it.
+    ///
+    /// Only a transport failure counts: a 4xx, a 5xx or a decoding failure means the server
+    /// answered, and the next request deserves a real attempt.
+    private func noteOfflineHint(for error: Error) {
+        guard let api = error as? APIError, case .transport(_) = api else { return }
+        offlineHint.noteTransportFailure()
+    }
+
     private func shouldQueueOffline(_ error: Error) -> Bool {
         guard let api = error as? APIError else { return true }
         switch api {
@@ -5243,6 +5306,8 @@ final class AppModel: ObservableObject {
         )
     }
 
+    /// A new mutation may proceed only when there is no unresolved operation, or when this is
+    /// the exact operation being retried. This keeps the journal bounded and ordered.
     private func permitsMutation(kind: MutationKind, operationId: String) -> Bool {
         // A HealthKit import is read-derived, idempotent and independent of queued writes. Blocking
         // it behind an unrelated pending operation would strand the owner with nothing to retry.
@@ -5422,6 +5487,7 @@ final class AppModel: ObservableObject {
     }
 
     private func handleMutation(_ error: Error) {
+        noteOfflineHint(for: error)
         if let api = error as? APIError, api.isAuthenticationFailure {
             _ = apply(.mutationErrorCleared)
             forgetLocally(message: api.errorDescription)
@@ -5455,6 +5521,7 @@ final class AppModel: ObservableObject {
     }
 
     private func handle(_ error: Error) {
+        noteOfflineHint(for: error)
         if let api = error as? APIError, api.isAuthenticationFailure {
             forgetLocally(message: api.errorDescription)
         } else {

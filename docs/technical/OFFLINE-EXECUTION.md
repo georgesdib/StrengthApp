@@ -183,6 +183,33 @@ value ("Rated 5 on Apple Watch") instead of offering a second one, and only the 
 it can revise it. The server keeps its append-only history, so a deliberate revision still appends
 and the report shows the newest value; a second *device* no longer appends.
 
+## Known-offline fast path (2026-12-13, P6)
+
+A request that cannot land used to be discovered the slow way: the app tried the server, waited
+out the ten-second request timeout, and only then wrote the same durable local copy it already
+had. In the gym that was a stall before the first set, and again for a form rating, a finish or an
+exercise history screen.
+
+- `OfflineHint` (StrengthCore) records that a request failed at the transport layer and keeps the
+  app on its local-first path for 60 seconds. A 4xx, a 5xx or a decoding failure is deliberately
+  not recorded: the server answered, so the network is working and the next request deserves a
+  real attempt.
+- `AppModel.knownOffline` is `offlineCaptureActive` plus that hint. Start, add-set, form rating,
+  finish, exercise history and exercise detail consult it before the request.
+- A known-offline start queues the plan's `execution_id` and the athlete's `started_at`
+  immediately, exactly as a failed start does, so the first sync binds by the athlete's start.
+- History and detail answer from what is already on screen and say the server is needed, instead
+  of waiting. A durable cache for both is P0, not this change.
+- Add-set, form and finish already queued; they now take that path immediately instead of after a
+  timeout. What is recorded, where it is stored and how it is replayed are unchanged.
+- `forceNetwork` bypasses the hint for one action. The manual refresh (P0) is the only caller
+  that passes it: a refresh the athlete asked for must always try the network, because they
+  usually know the network came back before the app does.
+
+Not yet covered: **substitution and add-exercise** still await the POST. The journal that holds
+them is not an offline queue, so their short-circuit arrives with the `.executionChange` ledger
+entry in P2. Until then their optimistic row keeps the change; only the stall remains.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23.** Physical-device user testing was done and owner-confirmed 2026-11-25

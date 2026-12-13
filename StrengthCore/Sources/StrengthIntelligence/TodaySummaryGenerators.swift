@@ -29,6 +29,7 @@ public struct GeneratedTodaySummary {
     }
 }
 
+/// The on-device today-summary generator built on the system language model.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct FoundationTodaySummaryGenerator: TodaySummaryGenerating {
     public init() {}
@@ -75,6 +76,7 @@ public struct FoundationTodaySummaryGenerator: TodaySummaryGenerating {
     }
 }
 #else
+/// The today-summary generator used when the system language model is unavailable at compile time.
 public struct FoundationTodaySummaryGenerator: TodaySummaryGenerating {
     public init() {}
 
@@ -126,6 +128,7 @@ public struct DeepSeekTodaySummaryGenerator: TodaySummaryGenerating {
         return try Self.parse(text)
     }
 
+    /// The JSON summary object parsed from the model's text.
     private struct SummaryPayload: Decodable {
         let overview: String
         let encouragement: String

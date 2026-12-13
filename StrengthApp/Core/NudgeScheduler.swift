@@ -14,6 +14,7 @@ protocol NudgeCenter: AnyObject {
     func pendingIdentifiers() async -> [String]
 }
 
+/// The production nudge centre, backed by the system notification centre.
 @MainActor
 final class LiveNudgeCenter: NudgeCenter {
     private let center = UNUserNotificationCenter.current()
@@ -83,12 +84,40 @@ final class NudgeScheduler {
         await authorizer.ensureAuthorized()
     }
 
-    /// Rebuilds the horizon when the time, the day set or the rendered message changed.
+    /// Rebuilds the horizon when the time, the day set, the rendered message or the installed
+    /// requests changed.
+    ///
+    /// The ordering is deliberate and idempotent:
+    ///
+    /// 1. Authorization gates everything. Without it the existing horizon is cleared and the
+    ///    signature forgotten, so a revoked permission cannot leave ghost reminders behind.
+    /// 2. Occurrences are rendered and suppression resolved before any system call. Only the
+    ///    nearest occurrence that lands today may compose a model message; later days use a live
+    ///    cue or the generic copy.
+    /// 3. The centre's actual pending identifiers are compared with the intended set. A matching
+    ///    signature alone is not enough: requests can disappear after an interrupted rebuild or a
+    ///    system-side rejection.
+    /// 4. The replacement is installed *before* the old horizon is removed, so a failure leaves
+    ///    the previous schedule intact.
+    /// 5. The signature is saved last, only after the centre is observed to hold the horizon.
+    ///
+    /// Every early failure removes only the requests this pass newly installed and returns
+    /// without saving the signature; the next refresh therefore retries instead of believing it
+    /// is done.
+    ///
+    /// - Parameters:
+    ///   - enabled: The owner's reminder switch.
+    ///   - hour: Preferred hour of day in ``calendar``.
+    ///   - minute: Preferred minute of the hour.
+    ///   - facts: Today's server facts used for suppression, cues and the composed message.
+    ///   - now: The reference instant for occurrences and suppression.
     func refresh(enabled: Bool, hour: Int, minute: Int, facts: NudgeFacts?, now: Date = Date()) async {
+        // Clearing also forgets the signature, so a later re-enable rebuilds from scratch.
         guard enabled, await isAuthorized else {
             await clear()
             return
         }
+        // Ask for extra days because suppression can skip some; the loop stops at the horizon.
         let occurrences = NudgeSchedule.occurrences(
             hour: hour, minute: minute, count: Self.horizon + 3, now: now, calendar: calendar
         )
@@ -97,6 +126,8 @@ final class NudgeScheduler {
             if isSuppressed(date, facts: facts, now: now) { continue }
             let message: NudgeMessage
             if planned.isEmpty, let facts, calendar.isDate(date, inSameDayAs: now) {
+                // Only the nearest occurrence on today's date may use the model: it is the one
+                // whose message is still true when it fires.
                 let composition = await NudgeComposer.compose(facts: facts, generator: generator)
                 message = composition.message
                 record(composition)
@@ -147,7 +178,11 @@ final class NudgeScheduler {
             center.removePending(withIdentifiers: installed.filter { !existing.contains($0) })
             return
         }
+        // Only now cancel what the new horizon does not want; the centre's pending set decides
+        // what is removed, never the intended dates that were not installed.
         center.removePending(withIdentifiers: Array(existing.subtracting(expected)))
+        // Saved last: an interrupted rebuild above has already returned without writing this, so
+        // the next refresh re-runs instead of trusting a horizon that is not installed.
         defaults.set(signature, forKey: Self.signatureKey)
     }
 

@@ -3,6 +3,8 @@ import Foundation
 import StrengthCore
 import StrengthIntents
 
+/// Resolves the active workout an intent may write to, including the durable offline path the
+/// phone is allowed to record into when the server cannot be reached.
 @MainActor
 enum WorkoutWriteIntentSupport {
     static func activeWorkout(
@@ -118,6 +120,20 @@ enum WorkoutWriteIntentSupport {
     }
 }
 
+/// The validated performed-work values dictated for one set.
+private struct LogSetInput {
+    let exercise: ExerciseEntity
+    let loadKg: Double
+    let reps: Int
+    let rir: Int
+}
+
+/// The validated log-set values, or the dialog to answer instead.
+private enum LogSetInputOutcome {
+    case valid(LogSetInput)
+    case unanswered(String)
+}
+
 /// Records explicitly dictated performed-work values through the app's normal offline-aware path.
 @AppIntent(.tool)
 struct LogSetIntent: AppIntent {
@@ -143,19 +159,22 @@ struct LogSetIntent: AppIntent {
         Summary("Log a set of \(\.$exercise)")
     }
 
+    /// Records the dictated set after validating and confirming it, then reports which path
+    /// accepted it.
+    ///
+    /// - Throws: The intent service error when the workout cannot be read, and the confirmation
+    ///   failure when Siri cannot complete the interaction.
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         guard let model = PhoneIntentBridge.model else {
             return IntentAnswer.text("Open StrengthApp first.")
         }
-        guard let exercise, let loadKg, let reps, let rir else {
-            return IntentAnswer.text("State the exercise, actual load in kilograms, repetitions, and RIR. Nothing was recorded.")
-        }
-        guard (0...6).contains(rir) else {
-            return IntentAnswer.text("RIR must be 0-6. Nothing was recorded.")
-        }
-        guard loadKg.isFinite, loadKg >= 0, reps >= 0 else {
-            return IntentAnswer.text("Load and repetitions cannot be negative. Nothing was recorded.")
+        let input: LogSetInput
+        switch parsedInput() {
+        case .valid(let value):
+            input = value
+        case .unanswered(let message):
+            return IntentAnswer.text(message)
         }
 
         let workout = try await WorkoutWriteIntentSupport.activeWorkout(
@@ -164,7 +183,7 @@ struct LogSetIntent: AppIntent {
         )
         // Resolve against the effective execution view, not just the frozen prescription.
         // This preserves the original slot when the performed exercise is a substitution.
-        let matchingRows = model.executionRows.filter { $0.exerciseId == exercise.id }
+        let matchingRows = model.executionRows.filter { $0.exerciseId == input.exercise.id }
         guard matchingRows.count <= 1 else {
             return IntentAnswer.text("This exercise matches more than one workout row. Open the workout and choose the row there; nothing was recorded.")
         }
@@ -172,8 +191,9 @@ struct LogSetIntent: AppIntent {
         let planItemIndex = executionRow?.planItemIndex
         let substitutesPlanItemIndex = executionRow?.substitutesPlanItemIndex
 
-        let readBack = "Record \(loadKg.formatted()) kilograms for \(reps) reps at RIR \(rir) on \(exercise.name)."
-        try await requestConfirmation(dialog: IntentDialog(stringLiteral: readBack))
+        try await requestConfirmation(
+            dialog: IntentDialog(stringLiteral: confirmationText(for: input))
+        )
 
         let currentWorkout = try await WorkoutWriteIntentSupport.activeWorkout(
             model: model,
@@ -182,7 +202,7 @@ struct LogSetIntent: AppIntent {
         guard currentWorkout.workoutId == workout.workoutId else {
             return IntentAnswer.text("The active workout changed before the set was recorded. Open StrengthApp and try again.")
         }
-        let currentMatchingRows = model.executionRows.filter { $0.exerciseId == exercise.id }
+        let currentMatchingRows = model.executionRows.filter { $0.exerciseId == input.exercise.id }
         guard currentMatchingRows.count == matchingRows.count,
               currentMatchingRows.first?.planItemIndex == planItemIndex,
               currentMatchingRows.first?.substitutesPlanItemIndex == substitutesPlanItemIndex else {
@@ -191,13 +211,8 @@ struct LogSetIntent: AppIntent {
 
         model.clearMutationError()
         let saved = await model.addSet(
-            AddSetRequest(
-                exerciseId: exercise.id,
-                loadKg: loadKg,
-                reps: reps,
-                rir: rir,
-                velocityMps: nil,
-                setIndex: nil,
+            addSetRequest(
+                for: input,
                 planItemIndex: planItemIndex,
                 substitutesPlanItemIndex: substitutesPlanItemIndex
             ),
@@ -206,10 +221,72 @@ struct LogSetIntent: AppIntent {
         guard saved else {
             return IntentAnswer.text(model.mutationError ?? "The set was not recorded.")
         }
-        if WorkoutWriteIntentSupport.queued(model, kind: .addSet) {
-            return IntentAnswer.text("The set is saved on this iPhone and queued to sync. It has not yet been confirmed by the server.")
+        return IntentAnswer.text(outcomeText(for: input, model: model))
+    }
+
+    /// Validates the dictated exercise and performed-work values.
+    ///
+    /// - Returns: The parsed input, or the dialog to answer when a value is missing or out of
+    ///   range.
+    @MainActor
+    private func parsedInput() -> LogSetInputOutcome {
+        guard let exercise, let loadKg, let reps, let rir else {
+            return .unanswered("State the exercise, actual load in kilograms, repetitions, and RIR. Nothing was recorded.")
         }
-        return IntentAnswer.text("The server recorded \(loadKg.formatted()) kilograms for \(reps) reps at RIR \(rir) on \(exercise.name).")
+        guard (0...6).contains(rir) else {
+            return .unanswered("RIR must be 0-6. Nothing was recorded.")
+        }
+        guard loadKg.isFinite, loadKg >= 0, reps >= 0 else {
+            return .unanswered("Load and repetitions cannot be negative. Nothing was recorded.")
+        }
+        return .valid(LogSetInput(exercise: exercise, loadKg: loadKg, reps: reps, rir: rir))
+    }
+
+    /// Builds the read-back the athlete confirms before the set is recorded.
+    ///
+    /// - Parameter input: The validated set values.
+    /// - Returns: The confirmation dialog text.
+    @MainActor
+    private func confirmationText(for input: LogSetInput) -> String {
+        "Record \(input.loadKg.formatted()) kilograms for \(input.reps) reps at RIR \(input.rir) on \(input.exercise.name)."
+    }
+
+    /// Builds the add-set request for the resolved execution slot.
+    ///
+    /// - Parameters:
+    ///   - input: The validated set values.
+    ///   - planItemIndex: The planned slot the set belongs to, or `nil`.
+    ///   - substitutesPlanItemIndex: The substituted slot the set belongs to, or `nil`.
+    /// - Returns: The request the app records through its offline-aware path.
+    private func addSetRequest(
+        for input: LogSetInput,
+        planItemIndex: Int?,
+        substitutesPlanItemIndex: Int?
+    ) -> AddSetRequest {
+        AddSetRequest(
+            exerciseId: input.exercise.id,
+            loadKg: input.loadKg,
+            reps: input.reps,
+            rir: input.rir,
+            velocityMps: nil,
+            setIndex: nil,
+            planItemIndex: planItemIndex,
+            substitutesPlanItemIndex: substitutesPlanItemIndex
+        )
+    }
+
+    /// Formats the dialog for how the set was accepted.
+    ///
+    /// - Parameters:
+    ///   - input: The set values that were recorded.
+    ///   - model: The app model holding the resulting pending operations.
+    /// - Returns: The dialog text for the recorded set.
+    @MainActor
+    private func outcomeText(for input: LogSetInput, model: AppModel) -> String {
+        if WorkoutWriteIntentSupport.queued(model, kind: .addSet) {
+            return "The set is saved on this iPhone and queued to sync. It has not yet been confirmed by the server."
+        }
+        return "The server recorded \(input.loadKg.formatted()) kilograms for \(input.reps) reps at RIR \(input.rir) on \(input.exercise.name)."
     }
 }
 
@@ -236,6 +313,27 @@ struct SetCorrectionValues: TransientAppEntity, Sendable {
         reps = nil
         rir = nil
     }
+}
+
+/// The dictated parameters of one set correction.
+private struct CorrectSetInput {
+    let exercise: ExerciseEntity?
+    let recordedLoadKg: Double?
+    let recordedReps: Int?
+    let recordedRir: Int?
+    let values: SetCorrectionValues
+}
+
+/// The validated correction parameters, or the dialog to answer instead.
+private enum CorrectSetInputOutcome {
+    case valid(CorrectSetInput)
+    case unanswered(String)
+}
+
+/// The recorded set a correction targets, or the dialog to answer instead.
+private enum CorrectSetTarget {
+    case resolved(WorkoutSet)
+    case unanswered(String)
 }
 
 /// Corrects one uniquely resolved server set and preserves every field not explicitly changed.
@@ -266,53 +364,33 @@ struct CorrectSetIntent: AppIntent {
         Summary("Correct a set of \(\.$exercise)")
     }
 
+    /// Validates the dictated parameters and corrects one uniquely resolved server set.
+    ///
+    /// - Throws: The intent service error when the workout cannot be read, and the choice or
+    ///   confirmation failure when Siri cannot complete the interaction.
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         guard let model = PhoneIntentBridge.model else {
             return IntentAnswer.text("Open StrengthApp first.")
         }
-        guard let correctedValues,
-              correctedValues.loadKg != nil || correctedValues.reps != nil || correctedValues.rir != nil else {
-            return IntentAnswer.text("State at least one exact corrected value. Nothing was changed.")
-        }
-        if let correctedLoadKg = correctedValues.loadKg, !correctedLoadKg.isFinite {
-            return IntentAnswer.text("The corrected load is not a valid finite number. Nothing was changed.")
+        let input: CorrectSetInput
+        switch parsedInput() {
+        case .valid(let value):
+            input = value
+        case .unanswered(let message):
+            return IntentAnswer.text(message)
         }
 
         let workout = try await WorkoutWriteIntentSupport.activeWorkout(
             model: model,
             allowDurableOfflineCapture: false
         )
-        let candidates = WorkoutWriteIntentSupport.matchingServerSets(
-            in: workout,
-            exerciseId: exercise?.id,
-            loadKg: recordedLoadKg,
-            reps: recordedReps,
-            rir: recordedRir
-        )
-        guard !candidates.isEmpty else {
-            return IntentAnswer.text("I couldn't match that to a server-recorded set in the active workout. Nothing was changed.")
-        }
-
         let target: WorkoutSet
-        if candidates.count == 1 {
-            target = candidates[0]
-        } else {
-            let labels = candidates.map {
-                WorkoutWriteIntentSupport.setLabel($0, exerciseName: exercise?.name)
-            }
-            guard Set(labels).count == labels.count else {
-                return IntentAnswer.text("Several recorded sets are indistinguishable by the available details. Open StrengthApp and select the set; nothing was changed.")
-            }
-            let options = labels.map { IntentChoiceOption(title: LocalizedStringResource(stringLiteral: $0)) }
-            let choice = try await requestChoice(
-                between: options,
-                dialog: IntentDialog(stringLiteral: "Which recorded set do you mean?")
-            )
-            guard let index = options.firstIndex(of: choice) else {
-                return IntentAnswer.text("No set was selected. Nothing was changed.")
-            }
-            target = candidates[index]
+        switch try await resolvedTarget(in: workout, matching: input) {
+        case .resolved(let set):
+            target = set
+        case .unanswered(let message):
+            return IntentAnswer.text(message)
         }
         guard let setId = target.setId, setId > 0 else {
             return IntentAnswer.text("That set does not have a server-issued identity. Nothing was changed.")
@@ -320,17 +398,17 @@ struct CorrectSetIntent: AppIntent {
 
         guard let correction = WorkoutWriteIntentSupport.correctionRequest(
             for: target,
-            loadKg: correctedValues.loadKg,
-            reps: correctedValues.reps,
-            rir: correctedValues.rir
+            loadKg: input.values.loadKg,
+            reps: input.values.reps,
+            rir: input.values.rir
         ) else {
             return IntentAnswer.text("That set does not have a server-issued identity. Nothing was changed.")
         }
-        let proposedLoad = correction.loadKg
-        let proposedReps = correction.reps
-        let proposedRir = correction.rir
-        let readBack = "Set \(WorkoutWriteIntentSupport.setLabel(target, exerciseName: exercise?.name)). Change it to \(proposedLoad?.formatted() ?? "load not recorded") kilograms, \(proposedReps.map { String($0) } ?? "repetitions not recorded") reps, RIR \(proposedRir.map { String($0) } ?? "not recorded")?"
-        try await requestConfirmation(dialog: IntentDialog(stringLiteral: readBack))
+        try await requestConfirmation(
+            dialog: IntentDialog(
+                stringLiteral: confirmationText(for: target, correction: correction, exercise: input.exercise)
+            )
+        )
 
         let latestWorkout = try await WorkoutWriteIntentSupport.activeWorkout(
             model: model,
@@ -351,11 +429,119 @@ struct CorrectSetIntent: AppIntent {
         guard saved else {
             return IntentAnswer.text(model.mutationError ?? "The correction was not saved.")
         }
-        guard let corrected = model.activeWorkout?.sets?.first(where: { $0.setId == setId }) else {
-            return IntentAnswer.text("The correction was accepted. Open StrengthApp to verify the updated set.")
-        }
-        return IntentAnswer.text("Corrected the recorded set: \(WorkoutWriteIntentSupport.setLabel(corrected, exerciseName: exercise?.name)).")
+        return IntentAnswer.text(
+            outcomeText(for: setId, exercise: input.exercise, model: model)
+        )
     }
+
+    /// Validates the dictated correction parameters.
+    ///
+    /// - Returns: The parsed input, or the dialog to answer when a required value is missing or
+    ///   invalid.
+    @MainActor
+    private func parsedInput() -> CorrectSetInputOutcome {
+        guard let correctedValues,
+              correctedValues.loadKg != nil || correctedValues.reps != nil || correctedValues.rir != nil else {
+            return .unanswered("State at least one exact corrected value. Nothing was changed.")
+        }
+        if let correctedLoadKg = correctedValues.loadKg, !correctedLoadKg.isFinite {
+            return .unanswered("The corrected load is not a valid finite number. Nothing was changed.")
+        }
+        return .valid(
+            CorrectSetInput(
+                exercise: exercise,
+                recordedLoadKg: recordedLoadKg,
+                recordedReps: recordedReps,
+                recordedRir: recordedRir,
+                values: correctedValues
+            )
+        )
+    }
+
+    /// Resolves the single recorded set the correction targets.
+    ///
+    /// - Parameters:
+    ///   - workout: The freshly refreshed active workout.
+    ///   - input: The validated correction parameters.
+    /// - Returns: The matching set, or the dialog to answer when it cannot be resolved uniquely.
+    @MainActor
+    private func resolvedTarget(
+        in workout: WorkoutDetail,
+        matching input: CorrectSetInput
+    ) async throws -> CorrectSetTarget {
+        let candidates = WorkoutWriteIntentSupport.matchingServerSets(
+            in: workout,
+            exerciseId: input.exercise?.id,
+            loadKg: input.recordedLoadKg,
+            reps: input.recordedReps,
+            rir: input.recordedRir
+        )
+        guard !candidates.isEmpty else {
+            return .unanswered("I couldn't match that to a server-recorded set in the active workout. Nothing was changed.")
+        }
+        guard candidates.count > 1 else {
+            return .resolved(candidates[0])
+        }
+        let labels = candidates.map {
+            WorkoutWriteIntentSupport.setLabel($0, exerciseName: input.exercise?.name)
+        }
+        guard Set(labels).count == labels.count else {
+            return .unanswered("Several recorded sets are indistinguishable by the available details. Open StrengthApp and select the set; nothing was changed.")
+        }
+        let options = labels.map { IntentChoiceOption(title: LocalizedStringResource(stringLiteral: $0)) }
+        let choice = try await requestChoice(
+            between: options,
+            dialog: IntentDialog(stringLiteral: "Which recorded set do you mean?")
+        )
+        guard let index = options.firstIndex(of: choice) else {
+            return .unanswered("No set was selected. Nothing was changed.")
+        }
+        return .resolved(candidates[index])
+    }
+
+    /// Builds the read-back the athlete confirms before the correction is sent.
+    ///
+    /// - Parameters:
+    ///   - target: The recorded set being corrected.
+    ///   - correction: The request whose resulting values are read back.
+    ///   - exercise: The dictated exercise, used to label the set.
+    /// - Returns: The confirmation dialog text.
+    @MainActor
+    private func confirmationText(
+        for target: WorkoutSet,
+        correction: UpdateSetRequest,
+        exercise: ExerciseEntity?
+    ) -> String {
+        let proposedLoad = correction.loadKg
+        let proposedReps = correction.reps
+        let proposedRir = correction.rir
+        return "Set \(WorkoutWriteIntentSupport.setLabel(target, exerciseName: exercise?.name)). Change it to \(proposedLoad?.formatted() ?? "load not recorded") kilograms, \(proposedReps.map { String($0) } ?? "repetitions not recorded") reps, RIR \(proposedRir.map { String($0) } ?? "not recorded")?"
+    }
+
+    /// Formats the dialog for the correction the server accepted.
+    ///
+    /// - Parameters:
+    ///   - setId: The server-issued set identifier that was corrected.
+    ///   - exercise: The dictated exercise, used to label the set.
+    ///   - model: The app model holding the updated workout.
+    /// - Returns: The dialog text describing the corrected set.
+    @MainActor
+    private func outcomeText(
+        for setId: Int,
+        exercise: ExerciseEntity?,
+        model: AppModel
+    ) -> String {
+        guard let corrected = model.activeWorkout?.sets?.first(where: { $0.setId == setId }) else {
+            return "The correction was accepted. Open StrengthApp to verify the updated set."
+        }
+        return "Corrected the recorded set: \(WorkoutWriteIntentSupport.setLabel(corrected, exerciseName: exercise?.name))."
+    }
+}
+
+/// The server-recorded set a removal targets, or the dialog to answer instead.
+private enum RemoveSetTarget {
+    case resolved(WorkoutSet)
+    case unanswered(String)
 }
 
 /// Removes only a server-issued set selected from the fresh active-workout response.
@@ -383,6 +569,11 @@ struct RemoveSetIntent: AppIntent {
         Summary("Remove a set of \(\.$exercise)")
     }
 
+    /// Resolves and confirms one recorded set, removes it, and reports the server result.
+    ///
+    /// - Throws: The intent service error when the workout cannot be read, the choice failure when
+    ///   Siri cannot complete the selection, and the confirmation failure when Siri cannot complete
+    ///   the interaction.
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         guard let model = PhoneIntentBridge.model else {
@@ -392,43 +583,19 @@ struct RemoveSetIntent: AppIntent {
             model: model,
             allowDurableOfflineCapture: false
         )
-        let candidates = WorkoutWriteIntentSupport.matchingServerSets(
-            in: workout,
-            exerciseId: exercise?.id,
-            loadKg: recordedLoadKg,
-            reps: recordedReps,
-            rir: recordedRir
-        )
-        guard !candidates.isEmpty else {
-            return IntentAnswer.text("I couldn't match that to a server-recorded set in the active workout. Nothing was removed.")
-        }
-
         let target: WorkoutSet
-        if candidates.count == 1 {
-            target = candidates[0]
-        } else {
-            let labels = candidates.map {
-                WorkoutWriteIntentSupport.setLabel($0, exerciseName: exercise?.name)
-            }
-            guard Set(labels).count == labels.count else {
-                return IntentAnswer.text("Several recorded sets are indistinguishable by the available details. Open StrengthApp and select the set; nothing was removed.")
-            }
-            let options = labels.map { IntentChoiceOption(title: LocalizedStringResource(stringLiteral: $0)) }
-            let choice = try await requestChoice(
-                between: options,
-                dialog: IntentDialog(stringLiteral: "Which recorded set do you mean?")
-            )
-            guard let index = options.firstIndex(of: choice) else {
-                return IntentAnswer.text("No set was selected. Nothing was removed.")
-            }
-            target = candidates[index]
+        switch try await resolvedTarget(in: workout) {
+        case .resolved(let set):
+            target = set
+        case .unanswered(let message):
+            return IntentAnswer.text(message)
         }
         guard let setId = target.setId, setId > 0 else {
             return IntentAnswer.text("That set does not have a server-issued identity. Nothing was removed.")
         }
 
         try await requestConfirmation(
-            dialog: IntentDialog(stringLiteral: "Remove \(WorkoutWriteIntentSupport.setLabel(target, exerciseName: exercise?.name)) from the active workout?")
+            dialog: IntentDialog(stringLiteral: confirmationText(for: target))
         )
         let latestWorkout = try await WorkoutWriteIntentSupport.activeWorkout(
             model: model,
@@ -450,6 +617,53 @@ struct RemoveSetIntent: AppIntent {
             return IntentAnswer.text(model.mutationError ?? "The set was not removed.")
         }
         return IntentAnswer.text("The server removed the selected set from the active workout.")
+    }
+
+    /// Resolves the single server-recorded set the removal targets.
+    ///
+    /// - Parameter workout: The freshly refreshed active workout.
+    /// - Returns: The matching set, or the dialog to answer when it cannot be identified
+    ///   uniquely.
+    /// - Throws: The choice failure when Siri cannot complete the selection.
+    @MainActor
+    private func resolvedTarget(in workout: WorkoutDetail) async throws -> RemoveSetTarget {
+        let candidates = WorkoutWriteIntentSupport.matchingServerSets(
+            in: workout,
+            exerciseId: exercise?.id,
+            loadKg: recordedLoadKg,
+            reps: recordedReps,
+            rir: recordedRir
+        )
+        guard !candidates.isEmpty else {
+            return .unanswered("I couldn't match that to a server-recorded set in the active workout. Nothing was removed.")
+        }
+        guard candidates.count > 1 else {
+            return .resolved(candidates[0])
+        }
+        let labels = candidates.map {
+            WorkoutWriteIntentSupport.setLabel($0, exerciseName: exercise?.name)
+        }
+        guard Set(labels).count == labels.count else {
+            return .unanswered("Several recorded sets are indistinguishable by the available details. Open StrengthApp and select the set; nothing was removed.")
+        }
+        let options = labels.map { IntentChoiceOption(title: LocalizedStringResource(stringLiteral: $0)) }
+        let choice = try await requestChoice(
+            between: options,
+            dialog: IntentDialog(stringLiteral: "Which recorded set do you mean?")
+        )
+        guard let index = options.firstIndex(of: choice) else {
+            return .unanswered("No set was selected. Nothing was removed.")
+        }
+        return .resolved(candidates[index])
+    }
+
+    /// Builds the read-back the athlete confirms before the set is removed.
+    ///
+    /// - Parameter target: The recorded set being removed.
+    /// - Returns: The confirmation dialog text.
+    @MainActor
+    private func confirmationText(for target: WorkoutSet) -> String {
+        "Remove \(WorkoutWriteIntentSupport.setLabel(target, exerciseName: exercise?.name)) from the active workout?"
     }
 }
 
@@ -534,6 +748,21 @@ struct RecordFormIntent: AppIntent {
     }
 }
 
+/// The validated values dictated for finishing the active workout.
+private struct FinishWorkoutInput {
+    let sessionRpe: Double?
+    let notRecorded: Bool
+    let durationMin: Double?
+    let productivity: Int?
+    let note: String?
+}
+
+/// The validated finish values, or the dialog to answer instead.
+private enum FinishWorkoutInputOutcome {
+    case valid(FinishWorkoutInput)
+    case unanswered(String)
+}
+
 /// Completes an active workout only after reading the proposed completion back and confirming it.
 @AppIntent(.tool)
 struct FinishWorkoutIntent: AppIntent {
@@ -579,38 +808,32 @@ struct FinishWorkoutIntent: AppIntent {
         Summary("Finish the active workout")
     }
 
+    /// Validates and confirms the dictated finish values, then reports how completion was
+    /// accepted.
+    ///
+    /// - Throws: The intent service error when the workout cannot be read, and the confirmation
+    ///   failure when Siri cannot complete the interaction.
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
         guard let model = PhoneIntentBridge.model else {
             return IntentAnswer.text("Open StrengthApp first.")
         }
-        guard (sessionRpe != nil) != (notRecorded == true) else {
-            return IntentAnswer.text("Give a session RPE from 1 to 10, or explicitly mark it not recorded. Nothing was finished.")
-        }
-        if let sessionRpe, !sessionRpe.isFinite || !(1.0...10.0).contains(sessionRpe) {
-            return IntentAnswer.text("Session RPE must be from 1 to 10. Nothing was finished.")
-        }
-        if let durationMin, !durationMin.isFinite || durationMin <= 0 {
-            return IntentAnswer.text("A stated duration must be a positive number of minutes. Nothing was finished.")
-        }
-        if let productivity, !(1...5).contains(productivity) {
-            return IntentAnswer.text("Productivity must be from 1 to 5. Nothing was finished.")
+        let input: FinishWorkoutInput
+        switch parsedInput() {
+        case .valid(let value):
+            input = value
+        case .unanswered(let message):
+            return IntentAnswer.text(message)
         }
 
-        let dictatedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let exactNote = dictatedNote?.isEmpty == false ? dictatedNote : nil
         let workout = try await WorkoutWriteIntentSupport.activeWorkout(
             model: model,
             allowDurableOfflineCapture: true
         )
 
-        let rpeReadBack = sessionRpe.map { "session RPE \($0.formatted())" }
-            ?? "session RPE explicitly marked not recorded"
-        var readBack = "Finish the active workout with \(rpeReadBack)."
-        if let durationMin { readBack += " Stated duration: \(durationMin.formatted()) minutes." }
-        if let productivity { readBack += " Productivity: \(productivity) out of 5." }
-        if let exactNote { readBack += " Note: \(exactNote)" }
-        try await requestConfirmation(dialog: IntentDialog(stringLiteral: readBack))
+        try await requestConfirmation(
+            dialog: IntentDialog(stringLiteral: confirmationText(for: input))
+        )
 
         let latestWorkout = try await WorkoutWriteIntentSupport.activeWorkout(
             model: model,
@@ -622,29 +845,95 @@ struct FinishWorkoutIntent: AppIntent {
 
         model.clearMutationError()
         let outcome = await model.completeWorkoutWithOutcome(
-            CompleteWorkoutRequest(
-                sessionRpe: sessionRpe,
-                notRecorded: notRecorded == true,
-                durationMin: durationMin,
-                notes: exactNote,
-                productivity: productivity
-            ),
+            completionRequest(for: input),
             idempotencyKey: UUID().uuidString.lowercased()
         )
         guard let outcome else {
             return IntentAnswer.text(model.mutationError ?? "The workout was not finished.")
         }
+        return IntentAnswer.text(outcomeText(for: outcome))
+    }
+
+    /// Validates the dictated session RPE, duration, productivity and note.
+    ///
+    /// - Returns: The parsed input, or the dialog to answer when a required value is missing or
+    ///   out of range.
+    @MainActor
+    private func parsedInput() -> FinishWorkoutInputOutcome {
+        guard (sessionRpe != nil) != (notRecorded == true) else {
+            return .unanswered("Give a session RPE from 1 to 10, or explicitly mark it not recorded. Nothing was finished.")
+        }
+        if let sessionRpe, !sessionRpe.isFinite || !(1.0...10.0).contains(sessionRpe) {
+            return .unanswered("Session RPE must be from 1 to 10. Nothing was finished.")
+        }
+        if let durationMin, !durationMin.isFinite || durationMin <= 0 {
+            return .unanswered("A stated duration must be a positive number of minutes. Nothing was finished.")
+        }
+        if let productivity, !(1...5).contains(productivity) {
+            return .unanswered("Productivity must be from 1 to 5. Nothing was finished.")
+        }
+
+        let dictatedNote = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .valid(
+            FinishWorkoutInput(
+                sessionRpe: sessionRpe,
+                notRecorded: notRecorded == true,
+                durationMin: durationMin,
+                productivity: productivity,
+                note: dictatedNote?.isEmpty == false ? dictatedNote : nil
+            )
+        )
+    }
+
+    /// Builds the read-back the athlete confirms before completion is sent.
+    ///
+    /// - Parameter input: The validated finish values.
+    /// - Returns: The confirmation dialog text.
+    @MainActor
+    private func confirmationText(for input: FinishWorkoutInput) -> String {
+        let rpeReadBack = input.sessionRpe.map { "session RPE \($0.formatted())" }
+            ?? "session RPE explicitly marked not recorded"
+        var readBack = "Finish the active workout with \(rpeReadBack)."
+        if let durationMin = input.durationMin {
+            readBack += " Stated duration: \(durationMin.formatted()) minutes."
+        }
+        if let productivity = input.productivity {
+            readBack += " Productivity: \(productivity) out of 5."
+        }
+        if let note = input.note { readBack += " Note: \(note)" }
+        return readBack
+    }
+
+    /// Builds the completion request from the validated values.
+    ///
+    /// - Parameter input: The validated finish values.
+    /// - Returns: The request the app completes the workout with.
+    private func completionRequest(for input: FinishWorkoutInput) -> CompleteWorkoutRequest {
+        CompleteWorkoutRequest(
+            sessionRpe: input.sessionRpe,
+            notRecorded: input.notRecorded,
+            durationMin: input.durationMin,
+            notes: input.note,
+            productivity: input.productivity
+        )
+    }
+
+    /// Formats the dialog for how the completion was accepted.
+    ///
+    /// - Parameter outcome: The server acknowledgement or the durable offline queue result.
+    /// - Returns: The dialog text for that outcome.
+    private func outcomeText(for outcome: WorkoutCompletionOutcome) -> String {
         switch outcome {
         case .durablyQueued:
-            return IntentAnswer.text("The finish is saved on this iPhone and queued to sync. The server has not yet confirmed completion.")
+            return "The finish is saved on this iPhone and queued to sync. The server has not yet confirmed completion."
         case .serverAcknowledged(let completed):
             guard completed.status == "completed" else {
-                return IntentAnswer.text("The server returned workout status \(completed.status); I can't report that it is complete yet.")
+                return "The server returned workout status \(completed.status); I can't report that it is complete yet."
             }
             if let recordedRpe = completed.sessionRpe {
-                return IntentAnswer.text("The server confirmed the workout is complete and recorded session RPE \(recordedRpe.formatted()).")
+                return "The server confirmed the workout is complete and recorded session RPE \(recordedRpe.formatted())."
             }
-            return IntentAnswer.text("The server confirmed the workout is complete with session RPE not recorded.")
+            return "The server confirmed the workout is complete with session RPE not recorded."
         }
     }
 }

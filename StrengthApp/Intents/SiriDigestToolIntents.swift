@@ -2,6 +2,8 @@ import AppIntents
 import StrengthIntents
 import SwiftUI
 
+/// The result card and spoken answer for a read-only Siri query. Its text is composed only from
+/// facts the server returned.
 @AppEntity(.generable)
 struct TrainingDigestCard: TransientAppEntity, SnippetRepresentableEntity, Sendable {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Training result")
@@ -43,6 +45,7 @@ struct TrainingDigestCard: TransientAppEntity, SnippetRepresentableEntity, Senda
     }
 }
 
+/// The card rendering of a `TrainingDigestCard` inside a Siri snippet.
 struct TrainingDigestCardView: View {
     let card: TrainingDigestCard
 
@@ -73,6 +76,7 @@ struct TrainingDigestCardView: View {
     }
 }
 
+/// Summarises recent training from the athlete's own server: sessions, adherence and volume.
 @AppIntent(.tool)
 struct TrainingOverviewToolIntent: AppIntent {
     static var title: LocalizedStringResource = "Training Overview"
@@ -97,6 +101,7 @@ struct TrainingOverviewToolIntent: AppIntent {
     }
 }
 
+/// Reports the athlete's most recent completed workout from the server.
 @AppIntent(.tool)
 struct LastWorkoutToolIntent: AppIntent {
     static var title: LocalizedStringResource = "Last Workout"
@@ -134,6 +139,7 @@ struct LastWorkoutToolIntent: AppIntent {
     }
 }
 
+/// Reports average session duration over a lookback window, including the sample size behind it.
 @AppIntent(.tool)
 struct AverageSessionDurationToolIntent: AppIntent {
     static var title: LocalizedStringResource = "Average Session Time"
@@ -171,6 +177,7 @@ struct AverageSessionDurationToolIntent: AppIntent {
     }
 }
 
+/// Describes one exercise's strength trend and the session count behind it.
 @AppIntent(.tool)
 struct ExerciseProgressionToolIntent: AppIntent {
     static var title: LocalizedStringResource = "Exercise Progression"
@@ -227,6 +234,7 @@ struct ExerciseProgressionToolIntent: AppIntent {
     }
 }
 
+/// Reviews the last completed training week: sessions, working sets and the strongest movement.
 @AppIntent(.tool)
 struct WeeklyReviewToolIntent: AppIntent {
     static var title: LocalizedStringResource = "Weekly Review"

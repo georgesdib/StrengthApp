@@ -49,11 +49,13 @@ public enum NarrativeDetail: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// Which explanation surface is being generated.
 public enum NarrativeKind: String, Sendable {
     case weeklyReview
     case overview
 }
 
+/// Whether the on-device model can run, with the athlete-facing reason when it cannot.
 public enum NarrativeAvailability: Equatable, Sendable {
     case available
     case unavailable(String)
@@ -67,6 +69,7 @@ public enum NarrativeAvailability: Equatable, Sendable {
 }
 
 #if canImport(FoundationModels) && os(iOS)
+/// The explanation model's guided output, before validation.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 @Generable
 public struct GeneratedNarrative {
@@ -95,6 +98,7 @@ public struct GeneratedNarrative {
     }
 }
 #else
+/// The explanation shape used when the system language model is unavailable at compile time.
 public struct GeneratedNarrative: Sendable {
     public var headline: String
     public var observations: [String]
@@ -115,6 +119,7 @@ public struct GeneratedNarrative: Sendable {
 }
 #endif
 
+/// The facts and length limits one explanation is generated within.
 public struct NarrativeContext: Sendable {
     public let kind: NarrativeKind
     public let facts: String
@@ -135,11 +140,13 @@ public struct NarrativeContext: Sendable {
     }
 }
 
+/// The explanation generator boundary satisfied by the on-device and fallback implementations.
 public protocol NarrativeGenerating: Sendable {
     func availability() -> NarrativeAvailability
     func generate(_ context: NarrativeContext) async throws -> GeneratedNarrative
 }
 
+/// Explanation failures mapped to athlete-facing text.
 public enum NarrativeError: LocalizedError {
     case unavailable(String)
     case notGrounded(String)
@@ -157,6 +164,8 @@ public enum NarrativeError: LocalizedError {
     }
 }
 
+/// Length validation and the grounding report for one explanation; a computed number is
+/// labelled, not thrown.
 public enum NarrativeValidator {
     /// Length only. A model-computed number may appear in the prose once it is labelled in
     /// `estimates` (`ADR-INT-025`), so an ungrounded number is reported rather than thrown: the
@@ -381,6 +390,7 @@ public extension NarrativeContext {
 }
 
 #if canImport(FoundationModels) && os(iOS)
+/// The on-device explanation generator built on the system language model.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct FoundationNarrativeGenerator: NarrativeGenerating {
     public init() {}

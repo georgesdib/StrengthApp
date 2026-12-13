@@ -6,6 +6,7 @@ import StrengthCore
 /// Prose only. It never computes a metric, and the numbers in it come from the facts the server
 /// already produced.
 public struct TodaySummary: Sendable, Equatable {
+    /// Which model wrote the summary.
     public enum Model: String, Sendable, Equatable {
         case onDevice
         case deepSeek
@@ -124,6 +125,7 @@ public struct TodaySummaryFacts: Sendable, Equatable {
     }
 }
 
+/// The instructions and prompt text for today's summary.
 public enum TodaySummaryPrompt {
     public static let instructions = "You write two short passages about an athlete's training day. "
         + "Passage one is an analysis of where they stand: interpret the facts in plain language, "
@@ -148,6 +150,7 @@ public enum TodaySummaryPrompt {
     }
 }
 
+/// Rejects a summary that is empty or over the card's length limits.
 public enum TodaySummaryValidator {
     /// Length only. The owner allowed numbers outside the explanation surfaces, and a summary that
     /// overflows is unreadable on the Today card.
@@ -193,6 +196,7 @@ public enum TodaySummaryValidator {
     }
 }
 
+/// The today-summary generator boundary.
 public protocol TodaySummaryGenerating: Sendable {
     func availability() -> NarrativeAvailability
     func generate(facts: TodaySummaryFacts) async throws -> TodaySummary

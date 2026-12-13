@@ -1,6 +1,7 @@
 import StrengthCore
 import SwiftUI
 
+/// The Settings section for the paired Apple Watch: status, installation, pairing and revocation.
 struct WatchSettingsSection: View {
     @ObservedObject var watch: WatchPairingCoordinator
     @State private var confirmingRevoke = false

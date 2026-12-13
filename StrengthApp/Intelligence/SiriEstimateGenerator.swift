@@ -5,12 +5,16 @@ import StrengthIntelligence
 import StrengthIntents
 import os
 
+/// The seam that produces a non-authoritative estimate from server facts. Estimates never replace
+/// the server's value; they are shown beside it.
 @MainActor
 protocol SiriEstimateModelGenerating {
     var modelName: String { get }
     func generate(facts: SiriEstimateFacts) async throws -> ModelEstimateDraft
 }
 
+/// Produces estimates with Apple's on-device Foundation model. The generator refuses to run when
+/// the model is unavailable rather than falling back to a heuristic.
 @MainActor
 struct FoundationSiriEstimateGenerator: SiriEstimateModelGenerating {
     let modelName = ModelEstimate.onDeviceName
@@ -57,6 +61,8 @@ struct FoundationSiriEstimateGenerator: SiriEstimateModelGenerating {
     }
 }
 
+/// Produces estimates with the configured DeepSeek model. The response must be one JSON object for
+/// the requested field; anything else is rejected rather than coerced.
 @MainActor
 struct DeepSeekSiriEstimateGenerator: SiriEstimateModelGenerating {
     let modelName = ModelEstimate.deepSeekName
@@ -110,6 +116,8 @@ struct DeepSeekSiriEstimateGenerator: SiriEstimateModelGenerating {
     }
 }
 
+/// A model estimate that could not be produced: the model is unavailable, its answer was invalid,
+/// or the request timed out.
 enum SiriEstimateModelError: LocalizedError {
     case unavailable
     case invalidResponse
@@ -127,6 +135,8 @@ enum SiriEstimateModelError: LocalizedError {
     }
 }
 
+/// Runs a generator under the estimate timeout and converts its draft into a displayable estimate,
+/// treating any failure as "no estimate" rather than blocking the intent.
 enum SiriEstimateModelSupport {
     @MainActor
     static func generate(
@@ -219,6 +229,8 @@ enum SiriEstimateModelSupport {
     )
 }
 
+/// Chooses the estimate generator the athlete's settings allow, or `nil` when estimates are off,
+/// no API key is stored, or the chosen model cannot answer this field.
 @MainActor
 enum SiriEstimateModelFactory {
     static func configuredGenerator(

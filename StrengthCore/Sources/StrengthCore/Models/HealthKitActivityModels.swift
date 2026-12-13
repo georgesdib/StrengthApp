@@ -41,6 +41,8 @@ public struct HealthKitActivityWorkout: Encodable, Equatable {
     }
 }
 
+/// One HealthKit sample attached to an uploaded workout. `key` is the HealthKit sample UUID in hex,
+/// which is what makes a repeated upload idempotent.
 public struct HealthKitActivitySample: Encodable, Equatable {
     public let key: String            // HealthKit sample UUID as hex
     public let workoutKey: String
@@ -66,11 +68,13 @@ public struct HealthKitActivitySample: Encodable, Equatable {
     }
 }
 
+/// The request body of the workout upload call.
 public struct HealthKitActivityWorkoutsBody: Encodable {
     public let workouts: [HealthKitActivityWorkout]
     public init(workouts: [HealthKitActivityWorkout]) { self.workouts = workouts }
 }
 
+/// One standalone HealthKit metric, currently VO2 max, uploaded alongside the samples.
 public struct HealthKitActivityMetric: Encodable, Equatable {
     public let key: String            // HealthKit UUID as hex
     public let kind: String           // vo2max
@@ -87,6 +91,8 @@ public struct HealthKitActivityMetric: Encodable, Equatable {
     }
 }
 
+/// The request body of the samples upload call, carrying the heart-rate samples and any standalone
+/// metrics.
 public struct HealthKitActivitySamplesBody: Encodable {
     public let samples: [HealthKitActivitySample]
     public let metrics: [HealthKitActivityMetric]
@@ -147,6 +153,8 @@ public struct HealthKitActivityUploadResult: Decodable, Equatable {
     public var isPartial: Bool { rejected > 0 || skippedMetrics > 0 }
 }
 
+/// Per-item outcome for the metrics in a samples upload. `skipped` counts items the server declined
+/// to store.
 public struct HealthKitActivityMetricUploadResult: Decodable, Equatable {
     public let written: Int
     public let skipped: Int
@@ -157,6 +165,8 @@ public struct HealthKitActivityMetricUploadResult: Decodable, Equatable {
     }
 }
 
+/// One incremental upload batch of workouts, samples and metrics collected from HealthKit.
+/// `isEmpty` lets the caller skip a call that would carry nothing.
 public struct HealthKitActivityBatch {
     public let workouts: [HealthKitActivityWorkout]
     public let samples: [HealthKitActivitySample]

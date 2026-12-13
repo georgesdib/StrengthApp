@@ -4,6 +4,7 @@ import StrengthCore
 /// Everything a daily reminder is allowed to say about. Assembled by the app from data it already
 /// holds; no metric is computed here and no training decision is made.
 public struct NudgeFacts: Sendable, Equatable {
+    /// The planned-session summary that nudge copy may reference.
     public struct PlannedSession: Sendable, Equatable {
         public let label: String
         public let exerciseCount: Int
@@ -78,6 +79,8 @@ public struct NudgeFacts: Sendable, Equatable {
 
 /// One rendered reminder. Presentation only: it carries no training data beyond the sentence.
 public struct NudgeMessage: Sendable, Equatable {
+    /// Where the nudge text came from: the on-device model, the server cue, or the
+    /// deterministic template.
     public enum Origin: String, Sendable, Equatable {
         case onDeviceModel
         case server
@@ -150,6 +153,7 @@ public enum NudgeCopy {
 /// The rendered message plus why the model was not used, so the app can say so instead of
 /// silently shipping the template.
 public struct NudgeComposition: Sendable, Equatable {
+    /// Why the model text was not used, kept so the panel can explain the fallback.
     public enum Fallback: Sendable, Equatable {
         case modelUnavailable(String)
         case modelFailed(String)
@@ -183,11 +187,14 @@ public struct NudgeComposition: Sendable, Equatable {
     }
 }
 
+/// The nudge text generator boundary.
 public protocol NudgeGenerating: Sendable {
     func availability() -> NarrativeAvailability
     func generate(facts: NudgeFacts) async throws -> NudgeMessage
 }
 
+/// Chooses model text, then the server cue, then deterministic copy; no cloud model is
+/// reachable here.
 public enum NudgeComposer {
     /// Model text when it arrives, the server cue or deterministic copy otherwise. The cue is the
     /// fallback when it exists; the old template remains for a day with no cue. No cloud model is

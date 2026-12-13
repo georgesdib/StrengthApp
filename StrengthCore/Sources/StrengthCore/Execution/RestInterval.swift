@@ -1,5 +1,6 @@
 import Foundation
 
+/// How a rest ended: run to completion or skipped by the lifter.
 public enum RestOutcome: String, Codable, Sendable {
     case completed
     case skipped

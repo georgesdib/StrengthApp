@@ -8,6 +8,8 @@ extension Notification.Name {
     static let restNotificationDone = Notification.Name("restNotificationDone")
 }
 
+/// Owns the single local notification that announces the end of a rest, including its Done action
+/// and the cleanup of a notification the athlete already handled in the app.
 @MainActor
 final class RestNotificationManager {
     static let shared = RestNotificationManager()
@@ -143,6 +145,8 @@ final class RestNotificationManager {
     }
 }
 
+/// The UIKit delegate entry point. It registers the notification category and starts background
+/// services before the SwiftUI scene exists so a queued watch delivery is never missed.
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(
         _ application: UIApplication,

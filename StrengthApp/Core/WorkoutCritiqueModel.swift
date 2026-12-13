@@ -8,6 +8,7 @@ import StrengthIntelligence
 /// conversation over the same facts.
 @MainActor
 final class WorkoutCritiqueModel: ObservableObject {
+    /// The critique's state: idle, loading, a generated critique, or why it is unavailable.
     enum Phase: Equatable {
         case idle
         case loading

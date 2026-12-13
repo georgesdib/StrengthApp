@@ -454,6 +454,7 @@ public struct WeeklyReviewView: View {
     }
 }
 
+/// A small capsule badge used by the weekly review rows.
 private struct ReviewBadge: View {
     let text: String
     let systemImage: String

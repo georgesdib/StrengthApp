@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import StrengthCore
 
+/// The Today tab: readiness, review nudges, the issued plan and the entry point to a workout.
 struct TodayView: View {
     @ObservedObject var model: AppModel
     @State private var lastIssueKey: String?
@@ -591,69 +592,89 @@ struct TodayView: View {
         }
     }
 
+    /// The issued-plan card: the readiness confirmation, server warnings, any omission note and
+    /// the review/replace actions.
     @ViewBuilder
     private func readyCard(_ issued: IssuedPlanResponse) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Workout ready", systemImage: "checkmark.circle.fill")
-                .font(.headline)
-                .foregroundStyle(.green)
-                .accessibilityIdentifier("workout-ready")
-            Text("\(Self.label(issued.sessionType)) · \(issued.forDate)")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Text("\(issued.plan.items.count) exercise\(issued.plan.items.count == 1 ? "" : "s")")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            readyHeading(issued)
             if !issued.warnings.isEmpty {
                 Text(issued.warnings.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
             if let modified = Self.modification(for: issued.plan), modified.applied == true {
-                let injury = Self.isInjuryModified(issued.plan)
-                Divider()
-                Label(
-                    injury ? "Injury-modified session" : (modified.label ?? "Modified session"),
-                    systemImage: injury ? "bandage.fill" : "exclamationmark.triangle.fill"
-                )
-                .font(.subheadline)
-                .foregroundStyle(.orange)
-                .accessibilityIdentifier(injury ? "injury-modified" : "modified-session")
-                if let slots = modified.omittedSlots, !slots.isEmpty {
-                    Text("Omitted: \(slots.map { Self.label($0.slot) }.joined(separator: ", ")). Main lift unchanged.")
-                        .font(.caption)
+                modificationNotice(modified, injury: Self.isInjuryModified(issued.plan))
+            }
+            readyActions()
+        }
+    }
+
+    /// The "Workout ready" title, the session identity and the exercise count.
+    @ViewBuilder
+    private func readyHeading(_ issued: IssuedPlanResponse) -> some View {
+        Label("Workout ready", systemImage: "checkmark.circle.fill")
+            .font(.headline)
+            .foregroundStyle(.green)
+            .accessibilityIdentifier("workout-ready")
+        Text("\(Self.label(issued.sessionType)) · \(issued.forDate)")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+        Text("\(issued.plan.items.count) exercise\(issued.plan.items.count == 1 ? "" : "s")")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    /// The server's omission note. `injury` selects the injury wording, icon and identifier;
+    /// otherwise the server's neutral label is shown.
+    @ViewBuilder
+    private func modificationNotice(_ modified: SessionModification, injury: Bool) -> some View {
+        Divider()
+        Label(
+            injury ? "Injury-modified session" : (modified.label ?? "Modified session"),
+            systemImage: injury ? "bandage.fill" : "exclamationmark.triangle.fill"
+        )
+        .font(.subheadline)
+        .foregroundStyle(.orange)
+        .accessibilityIdentifier(injury ? "injury-modified" : "modified-session")
+        if let slots = modified.omittedSlots, !slots.isEmpty {
+            Text("Omitted: \(slots.map { Self.label($0.slot) }.joined(separator: ", ")). Main lift unchanged.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ForEach(slots, id: \.slot) { slot in
+                if let reason = slot.reason, !reason.isEmpty {
+                    Text("\(Self.label(slot.slot)): \(reason)")
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
-                    ForEach(slots, id: \.slot) { slot in
-                        if let reason = slot.reason, !reason.isEmpty {
-                            Text("\(Self.label(slot.slot)): \(reason)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
                 }
             }
-            // Borderless keeps the two buttons independent; the default list style made
-            // either tap fire both of them.
-            Button {
-                showingReview = true
-            } label: {
-                Label("Review workout", systemImage: "list.bullet.clipboard")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier("review-workout")
-            Button {
-                startPrescription()
-            } label: {
-                Label("Request another workout", systemImage: "arrow.triangle.2.circlepath")
-            }
-            .buttonStyle(.borderless)
-            .accessibilityIdentifier("replace-workout")
-            .disabled(model.isSaving || model.isOffline || model.hasPendingOfflineCapture)
-            if model.isOffline || model.hasPendingOfflineCapture {
-                Text("Replacing the workout requires the server.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+        }
+    }
+
+    /// Review and replace actions. Borderless keeps the two buttons independent; the default list
+    /// style made either tap fire both of them. Replacing needs the server, so it is disabled
+    /// while offline or while an offline capture is pending.
+    @ViewBuilder
+    private func readyActions() -> some View {
+        Button {
+            showingReview = true
+        } label: {
+            Label("Review workout", systemImage: "list.bullet.clipboard")
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("review-workout")
+        Button {
+            startPrescription()
+        } label: {
+            Label("Request another workout", systemImage: "arrow.triangle.2.circlepath")
+        }
+        .buttonStyle(.borderless)
+        .accessibilityIdentifier("replace-workout")
+        .disabled(model.isSaving || model.isOffline || model.hasPendingOfflineCapture)
+        if model.isOffline || model.hasPendingOfflineCapture {
+            Text("Replacing the workout requires the server.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -963,6 +984,7 @@ struct PlanSettingsView: View {
     var onRequest: () -> Void
     @Environment(\.dismiss) private var dismiss
 
+    /// One selectable session type in plan settings.
     private struct SessionOption: Identifiable {
         let id: String
         let label: String
@@ -982,6 +1004,7 @@ struct PlanSettingsView: View {
     private let minimumTargets = [30, 45, 60]
     private let defaultMinimumTarget = 45
 
+    /// The top-set structures the server accepts, in the athlete's wording.
     private enum MainLiftStructure: String, CaseIterable, Identifiable {
         case server = "Server default"
         case preferred = "Prefer top set + back-off"
@@ -1095,6 +1118,8 @@ struct PlanSettingsView: View {
 }
 
 
+/// The programme header: trained week, competition and duplicate warnings, and the scheduled-deload
+/// decision or postpone actions.
 private struct ProgrammeHeaderSection: View {
     let header: ProgrammeHeader
     var onDecide: (String) -> Void = { _ in }

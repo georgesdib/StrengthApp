@@ -152,6 +152,8 @@ public final class URLSessionTransport: HTTPTransport {
 /// the original request's origin with the redirect target's origin: same scheme
 /// (case-insensitive), same host (case-insensitive) and same effective port.
 public nonisolated enum RedirectPolicy {
+    /// A scheme, host and effective port compared as a whole, so a redirect cannot silently
+    /// change server or transport security.
     public struct Origin: Equatable {
         let scheme: String
         let host: String
@@ -240,6 +242,7 @@ public enum ServerProbeResult: Equatable, Sendable {
         }
     }
 }
+/// A transport error whose `URLError` code decides whether a retry may help.
 private struct TransportFailure: Error {
     let code: URLError.Code
     let message: String
@@ -551,6 +554,7 @@ public final class IOSAPIClient {
         date: String,
         session: IOSSession
     ) async throws -> NudgeResponse {
+        /// The dismissal or snooze decision posted for one nudge.
         struct NudgeDecisionRequest: Encodable {
             let action: String
             let key: String
@@ -1134,6 +1138,7 @@ public final class IOSAPIClient {
         question: String,
         session: IOSSession
     ) async throws -> ExplainResponse {
+        /// The single-question body sent to the Explain endpoint.
         struct Body: Encodable { let question: String }
         return try await post(
             path: "api/intelligence/explain",
@@ -1318,11 +1323,13 @@ public final class IOSAPIClient {
 
     // MARK: Requests
 
+    /// Pairing request body: the one-time code and the label shown for this device.
     private struct PairRequest: Encodable {
         let code: String
         let label: String
     }
 
+    /// Watch token mint body; the label identifies the watch in the pairing list.
     private struct WatchMintRequest: Encodable {
         let label: String
     }

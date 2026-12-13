@@ -55,12 +55,14 @@ public enum PlanQuery {
     }
 }
 
+/// The plan facts a chat can additionally load when a question needs them.
 public protocol PlanFactsProviding: Sendable {
     func prescription(query: String) async throws -> String
     func programmeSummary(query: String) async throws -> String
     func adherence(query: String) async throws -> String
 }
 
+/// A capability call's failure, classified from the API error so the chat can explain it.
 public enum CapabilityFailure: String, Sendable, Equatable, CaseIterable {
     case notFound
     case invalidIdentifier
@@ -122,6 +124,7 @@ public final class ToolFailureLog: @unchecked Sendable {
     }
 }
 
+/// Why the on-device model cannot run, with the athlete-facing message for each reason.
 public enum NarrativeUnavailableReason: String, Sendable {
     case deviceNotEligible
     case appleIntelligenceNotEnabled
@@ -139,6 +142,7 @@ public enum NarrativeUnavailableReason: String, Sendable {
     }
 }
 
+/// Token estimation and fact trimming that keep a prompt inside the model's context.
 public enum NarrativeBudget {
     public static func estimateTokens(_ text: String) -> Int {
         (text.count + 3) / 4
@@ -161,6 +165,7 @@ public enum NarrativeBudget {
 }
 
 #if canImport(FoundationModels) && os(iOS)
+/// The single optional hint every narrative tool accepts.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 @Generable
 public struct NarrativeToolQuery {
@@ -172,6 +177,7 @@ public struct NarrativeToolQuery {
     }
 }
 
+/// Builds the read-only tools offered to the on-device model.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public enum IntelligenceTools {
     public static func make(
@@ -203,6 +209,7 @@ public enum IntelligenceTools {
     }
 }
 
+/// The `training_overview` tool: a read-only four-week overview.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct TrainingOverviewTool: Tool {
     public typealias Arguments = NarrativeToolQuery
@@ -234,6 +241,7 @@ public struct TrainingOverviewTool: Tool {
     }
 }
 
+/// The `longevity` tool: read-only aerobic and VO2max facts.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct LongevityTool: Tool {
     public typealias Arguments = NarrativeToolQuery
@@ -265,6 +273,7 @@ public struct LongevityTool: Tool {
     }
 }
 
+/// The `exercise_progression` tool: read-only e1RM progression for one exercise.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct ExerciseProgressionTool: Tool {
     public typealias Arguments = NarrativeToolQuery
@@ -301,6 +310,7 @@ public struct ExerciseProgressionTool: Tool {
     }
 }
 
+/// The `weekly_review` tool: the deterministic Monday-to-Sunday review.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct WeeklyReviewTool: Tool {
     public typealias Arguments = NarrativeToolQuery
@@ -332,6 +342,7 @@ public struct WeeklyReviewTool: Tool {
     }
 }
 
+/// The `session_details` tool: read-only detail for one completed workout.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct SessionDetailsTool: Tool {
     public typealias Arguments = NarrativeToolQuery
@@ -366,6 +377,7 @@ public struct SessionDetailsTool: Tool {
     }
 }
 
+/// The `prescription` tool: a read-only prescription for a date or identifier.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct PrescriptionTool: Tool {
     public typealias Arguments = NarrativeToolQuery
@@ -396,6 +408,7 @@ public struct PrescriptionTool: Tool {
     }
 }
 
+/// The `programme_summary` tool: a read-only programme block summary.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct ProgrammeSummaryTool: Tool {
     public typealias Arguments = NarrativeToolQuery
@@ -426,6 +439,7 @@ public struct ProgrammeSummaryTool: Tool {
     }
 }
 
+/// The `adherence` tool: read-only adherence analysis over a window.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct AdherenceTool: Tool {
     public typealias Arguments = NarrativeToolQuery

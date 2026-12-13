@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import StrengthCore
 
+/// The outcome of one rest interval, recorded as an execution event by `AppModel`.
 struct RestTimerResult: Equatable {
     let startedAt: Date
     let endedAt: Date
@@ -310,6 +311,7 @@ final class RestTimerModel: ObservableObject {
     }
 }
 
+/// The compact rest countdown shown above the tab shell, visible from any screen.
 struct RestTimerBar: View {
     @ObservedObject var timer: RestTimerModel
 

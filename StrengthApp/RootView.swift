@@ -1,6 +1,8 @@
 import SwiftUI
 import StrengthCore
 
+/// Root of the iPhone scene: owns the single `AppModel` and shows the loading, pairing, or tab
+/// shell for the current phase.
 struct RootView: View {
     @StateObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase

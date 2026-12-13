@@ -79,74 +79,111 @@ struct WatchExerciseView: View {
 
     // MARK: - Sections
 
+    /// The selected exercise's header: navigation, set progress, live vitals and the current
+    /// prescription. Each line is its own subview so the ones with conditionals stay readable.
     private func header(_ row: ExecutionRow) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                if execution.canLeaveExercise {
-                    Button {
-                        execution.backToList()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                    }
-                    .accessibilityIdentifier("watch-back-to-list")
-                }
-                Text(execution.selectedExerciseName)
-                    .font(.headline)
-                Spacer()
+            headerNavigation
+            setProgressText(row)
+            headerVitals
+            headerLoad
+            headerEffort
+            headerNotes(row)
+        }
+    }
+
+    /// Back, exercise name, plan and session buttons. The back button appears only when the watch
+    /// may leave this exercise.
+    @ViewBuilder
+    private var headerNavigation: some View {
+        HStack {
+            if execution.canLeaveExercise {
                 Button {
-                    showingPlan = true
+                    execution.backToList()
                 } label: {
-                    Image(systemName: "list.bullet")
+                    Image(systemName: "chevron.left")
                 }
-                .accessibilityIdentifier("watch-plan")
-                Button {
-                    showingSession = true
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
-                .accessibilityIdentifier("watch-session")
+                .accessibilityIdentifier("watch-back-to-list")
             }
-            Text(
-                row.kind == .added
-                    ? "Extra work · set \(execution.selectedSetNumber)"
-                    : "Set \(execution.selectedSetNumber) of \(execution.selectedPlannedSets)"
-            )
+            Text(execution.selectedExerciseName)
+                .font(.headline)
+            Spacer()
+            Button {
+                showingPlan = true
+            } label: {
+                Image(systemName: "list.bullet")
+            }
+            .accessibilityIdentifier("watch-plan")
+            Button {
+                showingSession = true
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .accessibilityIdentifier("watch-session")
+        }
+    }
+
+    /// "Set n of m", or "Extra work · set n" for a set added beyond the plan.
+    private func setProgressText(_ row: ExecutionRow) -> some View {
+        Text(
+            row.kind == .added
+                ? "Extra work · set \(execution.selectedSetNumber)"
+                : "Set \(execution.selectedSetNumber) of \(execution.selectedPlannedSets)"
+        )
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+    }
+
+    /// Heart rate when the watch has it, and the session clock.
+    @ViewBuilder
+    private var headerVitals: some View {
+        HStack(spacing: 8) {
+            if let heartRate = execution.heartRate {
+                Label("\(heartRate) bpm", systemImage: "heart.fill")
+                    .foregroundStyle(.red)
+            }
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                Label(
+                    formattedDuration(execution.elapsed(at: context.date)),
+                    systemImage: "timer"
+                )
+            }
+            .foregroundStyle(.secondary)
+            .accessibilityIdentifier("watch-total-time")
+        }
+        .font(.caption)
+        .monospacedDigit()
+    }
+
+    /// The load and reps this set will be logged with, as the plan or the draft names them.
+    private var headerLoad: some View {
+        Text("\(execution.selectedLoadLabel) × \(execution.selectedRepsLabel)")
+            .font(.title3)
+    }
+
+    /// The effort the plan asks for on this set.
+    private var headerEffort: some View {
+        Text(execution.selectedEffortLabel)
             .font(.caption2)
             .foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                if let heartRate = execution.heartRate {
-                    Label("\(heartRate) bpm", systemImage: "heart.fill")
-                        .foregroundStyle(.red)
-                }
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Label(
-                        formattedDuration(execution.elapsed(at: context.date)),
-                        systemImage: "timer"
-                    )
-                }
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("watch-total-time")
-            }
-            .font(.caption)
-            .monospacedDigit()
-            Text("\(execution.selectedLoadLabel) × \(execution.selectedRepsLabel)")
-                .font(.title3)
-            Text(execution.selectedEffortLabel)
+    }
+
+    /// The substitution note and the plan's velocity target, each only when one applies. Both are
+    /// prescription details rather than live measurements.
+    @ViewBuilder
+    private func headerNotes(_ row: ExecutionRow) -> some View {
+        if let note = execution.selectedSubstitutionNote {
+            Text(note)
+                .font(.caption2)
+                .foregroundStyle(.blue)
+                .accessibilityIdentifier("watch-substitution-note")
+        }
+        if row.kind == .planned,
+           let target = execution.selectedItemForRow?.velocityTargetLabel {
+            Text("target \(target)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-            if let note = execution.selectedSubstitutionNote {
-                Text(note)
-                    .font(.caption2)
-                    .foregroundStyle(.blue)
-                    .accessibilityIdentifier("watch-substitution-note")
-            }
-            if row.kind == .planned,
-               let target = execution.selectedItemForRow?.velocityTargetLabel {
-                Text("target \(target)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("watch-target-velocity")
-            }
+                .accessibilityIdentifier("watch-target-velocity")
         }
     }
 
@@ -520,6 +557,8 @@ struct WatchExerciseView: View {
     }
 }
 
+/// The watch's rest countdown with its extend and skip actions. The interval end date is owned by
+/// the execution controller, so the bar never runs a rest of its own.
 struct WatchRestBar: View {
     @ObservedObject var execution: WatchExecutionController
     var rest: RestInterval

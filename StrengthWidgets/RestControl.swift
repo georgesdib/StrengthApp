@@ -32,6 +32,7 @@ struct WorkoutCardControl: ControlWidget {
     }
 }
 
+/// Opens the app from the workout control; the workout card itself is shown by the system.
 struct OpenWorkoutControlIntent: AppIntent {
     static var title: LocalizedStringResource = "Open Strength workout"
     static var openAppWhenRun: Bool = true

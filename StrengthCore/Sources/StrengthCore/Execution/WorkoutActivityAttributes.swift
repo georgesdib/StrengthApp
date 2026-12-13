@@ -10,16 +10,19 @@ import Foundation
 /// updating an existing activity from the background, but not starting one, so the card is
 /// deliberately scoped to the workout rather than to a single rest.
 public struct WorkoutActivityAttributes: ActivityAttributes {
+    /// The device that owns the current rest or is running the session.
     public enum Source: String, Codable, Hashable, Sendable {
         case phone
         case watch
     }
 
+    /// Whether the card shows a rest countdown or the active session.
     public enum Phase: String, Codable, Hashable, Sendable {
         case resting
         case active
     }
 
+    /// The mutable part of the card: its phase, owner, and the rest the countdown is drawn from.
     public struct ContentState: Codable, Hashable, Sendable {
         public var phase: Phase
         /// The device that owns the current rest, or the device running the session while active.

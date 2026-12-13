@@ -44,6 +44,8 @@ public enum EffortDeliveryState: String, Codable, Sendable, Equatable {
     case unavailable
 }
 
+/// The result of one HealthKit finalisation pass: the workout state and attempts, plus the
+/// separately tracked effort sample.
 public struct HealthKitFinalizationOutcome: Equatable, Sendable {
     public let state: HealthKitSaveState
     public let attempts: Int
@@ -177,6 +179,7 @@ public enum HealthKitFinalizer {
 /// Both legs of HealthKit startup must succeed before the app may start a server workout: the
 /// session reaching `.running` and the builder beginning collection are independent.
 public struct HealthKitStartGate: Equatable, Sendable {
+    /// The two independent startup legs: waiting, ready, or a definitive failure message.
     public enum Outcome: Equatable, Sendable {
         case waiting
         case ready

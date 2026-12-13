@@ -3,6 +3,8 @@ import Foundation
 import StrengthCore
 import WatchConnectivity
 
+/// Receives watch-session activation, context, message and queued-delivery callbacks on the main
+/// actor so the handoff logic can touch `AppModel` without hopping.
 @MainActor
 protocol WatchConnectivitySessionDelegate: AnyObject {
     func watchConnectivityDidChange()
@@ -19,6 +21,8 @@ extension WatchConnectivitySessionDelegate {
     func watchConnectivityDidReceiveUserInfo(_ userInfo: [String: Any]) {}
 }
 
+/// The subset of `WCSession` the pairing and workout handoff use, so the logic can run in tests
+/// without a paired watch.
 @MainActor
 protocol WatchConnectivitySession: AnyObject {
     var delegate: WatchConnectivitySessionDelegate? { get set }
@@ -92,6 +96,9 @@ final class LiveWatchConnectivitySession: NSObject, WatchConnectivitySession, WC
         try session.updateApplicationContext(context)
     }
 
+    /// Queues one user-info transfer on the wrapping session. The session is optional because an
+    /// unsupported device has none; such a transfer is dropped here rather than failing, and
+    /// WatchConnectivity owns retrying a queued delivery.
     func transferUserInfo(_ userInfo: [String: Any]) {
         session?.transferUserInfo(userInfo)
     }
@@ -154,6 +161,7 @@ final class LiveWatchConnectivitySession: NSObject, WatchConnectivitySession, WC
     }
 }
 
+/// A WatchConnectivity operation could not run because no activated watch session exists.
 enum WatchConnectivityError: LocalizedError {
     case unavailable
 
@@ -162,8 +170,11 @@ enum WatchConnectivityError: LocalizedError {
     }
 }
 
+/// Coordinates the phone side of the Apple Watch pairing: minting credentials, pushing the issued
+/// plan, and merging the sets and ratings the watch relays back.
 @MainActor
 final class WatchPairingCoordinator: ObservableObject {
+    /// The pairing lifecycle shown in Settings.
     enum Phase: Equatable {
         case unavailable(String)
         case notPaired
@@ -438,6 +449,51 @@ final class WatchPairingCoordinator: ObservableObject {
         }
     }
 
+    /// The connectivity a queued user-info push needs: an active link that is not revoked, and an
+    /// activated session with the watch app installed. Returning nil means the caller declines the
+    /// push instead of handing the payload to a session that would drop it.
+    private func userInfoConnectivity() -> WatchConnectivitySession? {
+        guard isActive,
+              link?.revoked != true,
+              let connectivity,
+              connectivity.activationState == .activated,
+              connectivity.isWatchAppInstalled else {
+            return nil
+        }
+        return connectivity
+    }
+
+    /// The queued user-info body for an execution handoff. The watch decodes the `"execution"`
+    /// channel separately from status and rest, so the key and its single value are the contract.
+    /// Returns nil when the payload cannot be built or encoded, letting the caller report the push
+    /// as not delivered instead of sending an empty nudge.
+    private func executionUserInfo(
+        workout: WorkoutDetail,
+        revision: Int,
+        execution: ExecutionView? = nil,
+        visits: [ExerciseVisit]? = nil,
+        ratings: [ExerciseFormRating]? = nil
+    ) -> [String: Any]? {
+        guard let payload = RemoteExecutionPayload(
+            workout: workout,
+            revision: revision,
+            execution: execution,
+            visits: visits,
+            ratings: ratings
+        ),
+        let json = payload.encodedString() else { return nil }
+        return ["execution": json]
+    }
+
+    /// The queued user-info body that tells the watch the phone's Health fallback was saved. Both
+    /// keys are the watch's decode contract rather than presentation text.
+    private func healthFallbackSavedUserInfo(_ workoutID: String) -> [String: Any] {
+        [
+            "kind": "health_fallback_saved",
+            "workout_id": workoutID,
+        ]
+    }
+
     /// Sends the frozen plan snapshot, the phone-authored execution view and the phone's recorded
     /// sets to the watch. Queued rather than latest-wins so a nudge is not dropped while the watch
     /// is unreachable; the watch merges the execution view by watermark, unions the sets by server
@@ -454,22 +510,17 @@ final class WatchPairingCoordinator: ObservableObject {
         // watch, and a zero revision can never move its plan backwards because only a newer
         // revision is applied there.
         let revision = workout.planRevision ?? 0
-        guard isActive,
-              link?.revoked != true,
-              let connectivity,
-              connectivity.activationState == .activated,
-              connectivity.isWatchAppInstalled,
-              let payload = RemoteExecutionPayload(
+        guard let connectivity = userInfoConnectivity(),
+              let userInfo = executionUserInfo(
                 workout: workout,
                 revision: revision,
                 execution: execution,
                 visits: visits,
                 ratings: ratings
-              ),
-              let json = payload.encodedString() else {
+              ) else {
             return false
         }
-        connectivity.transferUserInfo(["execution": json])
+        connectivity.transferUserInfo(userInfo)
         return true
     }
 
@@ -480,19 +531,14 @@ final class WatchPairingCoordinator: ObservableObject {
     /// unreachable watch still learns about the workout on its next launch.
     @discardableResult
     func pushStartedWorkout(_ workout: WorkoutDetail) -> Bool {
-        guard isActive,
-              link?.revoked != true,
-              let connectivity,
-              connectivity.activationState == .activated,
-              connectivity.isWatchAppInstalled,
-              let payload = RemoteExecutionPayload(
+        guard let connectivity = userInfoConnectivity(),
+              let userInfo = executionUserInfo(
                 workout: workout,
                 revision: workout.planRevision ?? 0
-              ),
-              let json = payload.encodedString() else {
+              ) else {
             return false
         }
-        connectivity.transferUserInfo(["execution": json])
+        connectivity.transferUserInfo(userInfo)
         return true
     }
 
@@ -502,13 +548,7 @@ final class WatchPairingCoordinator: ObservableObject {
     /// and energy are on the wrist), and the phone does not write its own sample-less record.
     @discardableResult
     func pushEndedWorkout(_ end: WatchSessionEnd) -> Bool {
-        guard isActive,
-              link?.revoked != true,
-              let connectivity,
-              connectivity.activationState == .activated,
-              connectivity.isWatchAppInstalled else {
-            return false
-        }
+        guard let connectivity = userInfoConnectivity() else { return false }
         connectivity.transferUserInfo(end.message)
         return true
     }
@@ -516,17 +556,8 @@ final class WatchPairingCoordinator: ObservableObject {
     /// Tells the watch that the phone's minimal fallback reached Health, so the watch stops
     /// offering a retry that would duplicate the record.
     func pushHealthFallbackSaved(_ workoutID: String) {
-        guard isActive,
-              link?.revoked != true,
-              let connectivity,
-              connectivity.activationState == .activated,
-              connectivity.isWatchAppInstalled else {
-            return
-        }
-        connectivity.transferUserInfo([
-            "kind": "health_fallback_saved",
-            "workout_id": workoutID,
-        ])
+        guard let connectivity = userInfoConnectivity() else { return }
+        connectivity.transferUserInfo(healthFallbackSavedUserInfo(workoutID))
     }
 
     /// True when the watch's latest heartbeat says it holds a live HealthKit builder for this
@@ -1065,6 +1096,11 @@ final class WatchPairingCoordinator: ObservableObject {
 
     /// Commits one watch operation with the phone's credential. The watch token that travelled
     /// with the request is not used for execution writes; the watch keeps it for reads only.
+    ///
+    /// Dispatch order is the enum order; each operation is handed to a dedicated helper so the
+    /// authorisation choice, idempotency key and success side effects stay next to the call they
+    /// protect. Any thrown error becomes a non-ok response; the shared catch is the only place
+    /// that maps errors to the watch.
     private func relay(_ request: WatchRelayRequest) async -> WatchRelayResponse {
         do {
             let baseURL = try IOSAPIClient.validatedBaseURL(request.baseURL)
@@ -1082,174 +1118,30 @@ final class WatchPairingCoordinator: ObservableObject {
                 }
                 commitSession = phoneSession
             }
-            let decoder = JSONDecoder()
-            decoder.keyDecodingStrategy = .convertFromSnakeCase
-            let encoder = JSONEncoder()
-            encoder.keyEncodingStrategy = .convertToSnakeCase
-            func payload<T: Decodable>(_ type: T.Type) throws -> T {
-                guard let data = request.payload else {
-                    throw APIError.decoding
-                }
-                return try decoder.decode(T.self, from: data)
-            }
-            func encode<T: Encodable>(_ value: T) -> Data? {
-                try? encoder.encode(value)
-            }
+            let coders = RelayCoders()
             switch request.operation {
             case .bootstrap:
-                let value = try await client.bootstrap(session: watchSession)
-                return WatchRelayResponse(
-                    requestId: request.requestId, ok: true, payload: encode(value)
+                return try await relayBootstrap(
+                    request, watchSession: watchSession, coders: coders
                 )
             case .start:
-                guard let issuedPlanId = request.issuedPlanId,
-                      let key = request.idempotencyKey else {
-                    throw APIError.http(status: 400, message: "start relay is incomplete", fields: [:])
-                }
-                let startBody = try? payload(StartWorkoutRequest.self)
-                let value = try await client.startWorkout(
-                    issuedPlanId: issuedPlanId,
-                    executionId: startBody?.executionId,
-                    startedAt: startBody?.startedAt,
-                    session: commitSession,
-                    idempotencyKey: key
-                )
-                onRelayedWorkout?(value)
-                return WatchRelayResponse(
-                    requestId: request.requestId, ok: true, payload: encode(value)
-                )
+                return try await relayStart(request, session: commitSession, coders: coders)
             case .addSet:
-                guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
-                    throw APIError.http(status: 400, message: "set relay is incomplete", fields: [:])
-                }
-                var body = try payload(AddSetRequest.self)
-                // The watch captured it; the phone remains the authenticated committer.
-                body = body.withOriginDeviceId(request.deviceID)
-                if let index = body.setIndex {
-                    let existing = (currentWorkout?()?.sets ?? []).compactMap { set -> (String, Int)? in
-                        guard let value = set.setIndex else { return nil }
-                        return (set.exerciseId, value)
-                    }
-                    let provisional = ProvisionalSet(
-                        deviceId: request.deviceID ?? "watch",
-                        localSetId: key,
-                        exerciseId: body.exerciseId,
-                        setIndex: index,
-                        planItemIndex: body.planItemIndex,
-                        performedAt: body.performedAt
-                    )
-                    let merged = SetMerge.renumber(
-                        [provisional],
-                        existing: existing.map { (exerciseId: $0.0, setIndex: $0.1) }
-                    )
-                    if let assigned = merged.first?.setIndex, assigned != index {
-                        body = body.withSetIndex(assigned)
-                    }
-                }
-                let value = try await client.addSet(
-                    workoutId: workoutId,
-                    body: body,
-                    session: commitSession,
-                    idempotencyKey: key,
-                    journaling: false
-                )
-                if let created = value.sets?
-                    .filter({ $0.exerciseId == body.exerciseId })
-                    .max(by: { ($0.setId ?? 0) < ($1.setId ?? 0) }),
-                   let setId = created.setId {
-                    localSetMap.record(
-                        deviceId: request.deviceID ?? "watch",
-                        localSetId: key,
-                        setId: setId
-                    )
-                }
-                onRelayedWorkout?(value)
-                return WatchRelayResponse(
-                    requestId: request.requestId, ok: true, payload: encode(value)
-                )
+                return try await relayAddSet(request, session: commitSession, coders: coders)
             case .updateSet:
-                guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
-                    throw APIError.http(status: 400, message: "correction relay is incomplete", fields: [:])
-                }
-                let value = try await client.updateSet(
-                    workoutId: workoutId,
-                    body: try payload(UpdateSetRequest.self),
-                    session: commitSession,
-                    idempotencyKey: key
-                )
-                onRelayedWorkout?(value)
-                return WatchRelayResponse(
-                    requestId: request.requestId, ok: true, payload: encode(value)
-                )
+                return try await relayUpdateSet(request, session: commitSession, coders: coders)
             case .removeSet:
-                guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
-                    throw APIError.http(status: 400, message: "removal relay is incomplete", fields: [:])
-                }
-                let value = try await client.removeSet(
-                    workoutId: workoutId,
-                    body: try payload(RemoveSetRequest.self),
-                    session: commitSession,
-                    idempotencyKey: key
-                )
-                onRelayedWorkout?(value)
-                return WatchRelayResponse(
-                    requestId: request.requestId, ok: true, payload: encode(value)
-                )
+                return try await relayRemoveSet(request, session: commitSession, coders: coders)
             case .executionEvents:
-                guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
-                    throw APIError.http(status: 400, message: "event relay is incomplete", fields: [:])
-                }
-                let value = try await client.submitExecutionEvents(
-                    workoutId: workoutId,
-                    events: try payload(ExecutionEventsRequest.self).events,
-                    session: commitSession,
-                    idempotencyKey: key
-                )
-                return WatchRelayResponse(
-                    requestId: request.requestId, ok: true, payload: encode(value)
+                return try await relayExecutionEvents(
+                    request, session: commitSession, coders: coders
                 )
             case .finish:
-                guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
-                    throw APIError.http(status: 400, message: "finish relay is incomplete", fields: [:])
-                }
-                let value = try await client.completeWorkout(
-                    workoutId: workoutId,
-                    body: try payload(CompleteWorkoutRequest.self),
-                    session: commitSession,
-                    idempotencyKey: key,
-                    journaling: false
-                )
-                onRelayedWorkout?(value)
-                return WatchRelayResponse(
-                    requestId: request.requestId, ok: true, payload: encode(value)
-                )
+                return try await relayFinish(request, session: commitSession, coders: coders)
             case .abandon:
-                guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
-                    throw APIError.http(status: 400, message: "abandon relay is incomplete", fields: [:])
-                }
-                let value = try await client.abandonWorkout(
-                    workoutId: workoutId, session: commitSession, idempotencyKey: key
-                )
-                onRelayedWorkout?(value)
-                return WatchRelayResponse(
-                    requestId: request.requestId, ok: true, payload: encode(value)
-                )
+                return try await relayAbandon(request, session: commitSession, coders: coders)
             case .rateForm:
-                guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
-                    throw APIError.http(status: 400, message: "form relay is incomplete", fields: [:])
-                }
-                let body = try payload(FormRatingRequest.self)
-                let value = try await client.rateForm(
-                    workoutId: workoutId,
-                    body: body,
-                    session: commitSession,
-                    idempotencyKey: key,
-                    journaling: false
-                )
-                onRelayedFormRating?(body.exerciseId, body.rating)
-                return WatchRelayResponse(
-                    requestId: request.requestId, ok: true, payload: encode(value)
-                )
+                return try await relayRateForm(request, session: commitSession, coders: coders)
             }
         } catch {
             return WatchRelayResponse(
@@ -1258,6 +1150,248 @@ final class WatchPairingCoordinator: ObservableObject {
                 errorMessage: message(for: error),
                 retryable: Self.isRetryable(error)
             )
+        }
+    }
+
+    /// Reads the bootstrap clock. This is the one operation that may use the watch's own token:
+    /// it is a read, and it is the only way the watch learns the server clock before a start.
+    private func relayBootstrap(
+        _ request: WatchRelayRequest,
+        watchSession: IOSSession,
+        coders: RelayCoders
+    ) async throws -> WatchRelayResponse {
+        let value = try await client.bootstrap(session: watchSession)
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays a start. The plan id and idempotency key must have travelled with the request:
+    /// a missing one is a malformed relay, not a transport failure, so it maps to a 400.
+    private func relayStart(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders
+    ) async throws -> WatchRelayResponse {
+        guard let issuedPlanId = request.issuedPlanId,
+              let key = request.idempotencyKey else {
+            throw APIError.http(status: 400, message: "start relay is incomplete", fields: [:])
+        }
+        let startBody = try? coders.payload(StartWorkoutRequest.self, from: request)
+        let value = try await client.startWorkout(
+            issuedPlanId: issuedPlanId,
+            executionId: startBody?.executionId,
+            startedAt: startBody?.startedAt,
+            session: session,
+            idempotencyKey: key
+        )
+        onRelayedWorkout?(value)
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays a set the watch captured. The phone commits it, stamps the origin device, and
+    /// merges the requested index against the phone's known sets before sending; the relayed
+    /// response then seeds the local-to-server set id map for the execution events that follow.
+    private func relayAddSet(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders
+    ) async throws -> WatchRelayResponse {
+        guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
+            throw APIError.http(status: 400, message: "set relay is incomplete", fields: [:])
+        }
+        var body = try coders.payload(AddSetRequest.self, from: request)
+        // The watch captured it; the phone remains the authenticated committer.
+        body = body.withOriginDeviceId(request.deviceID)
+        if let index = body.setIndex {
+            let existing = (currentWorkout?()?.sets ?? []).compactMap { set -> (String, Int)? in
+                guard let value = set.setIndex else { return nil }
+                return (set.exerciseId, value)
+            }
+            let provisional = ProvisionalSet(
+                deviceId: request.deviceID ?? "watch",
+                localSetId: key,
+                exerciseId: body.exerciseId,
+                setIndex: index,
+                planItemIndex: body.planItemIndex,
+                performedAt: body.performedAt
+            )
+            let merged = SetMerge.renumber(
+                [provisional],
+                existing: existing.map { (exerciseId: $0.0, setIndex: $0.1) }
+            )
+            if let assigned = merged.first?.setIndex, assigned != index {
+                body = body.withSetIndex(assigned)
+            }
+        }
+        let value = try await client.addSet(
+            workoutId: workoutId,
+            body: body,
+            session: session,
+            idempotencyKey: key,
+            journaling: false
+        )
+        if let created = value.sets?
+            .filter({ $0.exerciseId == body.exerciseId })
+            .max(by: { ($0.setId ?? 0) < ($1.setId ?? 0) }),
+           let setId = created.setId {
+            localSetMap.record(
+                deviceId: request.deviceID ?? "watch",
+                localSetId: key,
+                setId: setId
+            )
+        }
+        onRelayedWorkout?(value)
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays a correction to a set the watch already logged.
+    private func relayUpdateSet(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders
+    ) async throws -> WatchRelayResponse {
+        guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
+            throw APIError.http(status: 400, message: "correction relay is incomplete", fields: [:])
+        }
+        let value = try await client.updateSet(
+            workoutId: workoutId,
+            body: try coders.payload(UpdateSetRequest.self, from: request),
+            session: session,
+            idempotencyKey: key
+        )
+        onRelayedWorkout?(value)
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays a removal the watch requested.
+    private func relayRemoveSet(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders
+    ) async throws -> WatchRelayResponse {
+        guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
+            throw APIError.http(status: 400, message: "removal relay is incomplete", fields: [:])
+        }
+        let value = try await client.removeSet(
+            workoutId: workoutId,
+            body: try coders.payload(RemoveSetRequest.self, from: request),
+            session: session,
+            idempotencyKey: key
+        )
+        onRelayedWorkout?(value)
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays execution events. This does not update the phone's merged workout: events carry no
+    /// authoritative set list, and `onRelayedWorkout` is reserved for calls that return one.
+    private func relayExecutionEvents(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders
+    ) async throws -> WatchRelayResponse {
+        guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
+            throw APIError.http(status: 400, message: "event relay is incomplete", fields: [:])
+        }
+        let value = try await client.submitExecutionEvents(
+            workoutId: workoutId,
+            events: try coders.payload(ExecutionEventsRequest.self, from: request).events,
+            session: session,
+            idempotencyKey: key
+        )
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays the finish. Journaling is off because the watch already holds the local record.
+    private func relayFinish(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders
+    ) async throws -> WatchRelayResponse {
+        guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
+            throw APIError.http(status: 400, message: "finish relay is incomplete", fields: [:])
+        }
+        let value = try await client.completeWorkout(
+            workoutId: workoutId,
+            body: try coders.payload(CompleteWorkoutRequest.self, from: request),
+            session: session,
+            idempotencyKey: key,
+            journaling: false
+        )
+        onRelayedWorkout?(value)
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays an abandonment. The local record is the watch's to clear, so nothing is returned
+    /// to the caller beyond the server's acknowledgement.
+    private func relayAbandon(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders
+    ) async throws -> WatchRelayResponse {
+        guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
+            throw APIError.http(status: 400, message: "abandon relay is incomplete", fields: [:])
+        }
+        let value = try await client.abandonWorkout(
+            workoutId: workoutId, session: session, idempotencyKey: key
+        )
+        onRelayedWorkout?(value)
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays the session's one form rating and hands it to the phone so both devices keep the
+    /// same value.
+    private func relayRateForm(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders
+    ) async throws -> WatchRelayResponse {
+        guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
+            throw APIError.http(status: 400, message: "form relay is incomplete", fields: [:])
+        }
+        let body = try coders.payload(FormRatingRequest.self, from: request)
+        let value = try await client.rateForm(
+            workoutId: workoutId,
+            body: body,
+            session: session,
+            idempotencyKey: key,
+            journaling: false
+        )
+        onRelayedFormRating?(body.exerciseId, body.rating)
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// The shape every successful relay returns: the request id, an ok flag and an encoded body.
+    private func relaySuccess(_ request: WatchRelayRequest, payload: Data?) -> WatchRelayResponse {
+        WatchRelayResponse(requestId: request.requestId, ok: true, payload: payload)
+    }
+
+    /// JSON coders configured for the relay wire format, plus the two conversions every
+    /// operation branch needs. Created per request so the strategies are never shared across
+    /// concurrent relays.
+    private struct RelayCoders {
+        private let decoder: JSONDecoder
+        private let encoder: JSONEncoder
+
+        init() {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            let encoder = JSONEncoder()
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            self.decoder = decoder
+            self.encoder = encoder
+        }
+
+        /// Decodes the relay payload, treating a missing body as a decoding failure.
+        func payload<T: Decodable>(_ type: T.Type, from request: WatchRelayRequest) throws -> T {
+            guard let data = request.payload else {
+                throw APIError.decoding
+            }
+            return try decoder.decode(T.self, from: data)
+        }
+
+        /// Encodes a response body; an unencodable value yields no payload rather than failing
+        /// a write the server already accepted.
+        func encode<T: Encodable>(_ value: T) -> Data? {
+            try? encoder.encode(value)
         }
     }
 

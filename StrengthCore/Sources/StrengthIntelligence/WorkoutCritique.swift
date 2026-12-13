@@ -7,6 +7,7 @@ import StrengthCore
 /// quote those facts but never compute a training decision. The three passages are rendered as
 /// separate blocks in the workout detail sheet.
 public struct WorkoutCritique: Sendable, Equatable {
+    /// Which model wrote the critique.
     public enum Model: String, Sendable, Equatable {
         case onDevice
         case deepSeek
@@ -44,6 +45,7 @@ public struct WorkoutCritique: Sendable, Equatable {
 /// One turn of the follow-up conversation that sits under the critique. Session-only: nothing
 /// is stored and a new critique starts a new conversation.
 public struct WorkoutCritiqueChatTurn: Identifiable, Equatable, Sendable {
+    /// Who wrote one follow-up turn.
     public enum Role: String, Sendable {
         case user
         case assistant
@@ -323,6 +325,7 @@ public struct WorkoutCritiqueFacts: Sendable, Equatable {
     }
 }
 
+/// The instructions and prompt text for a workout critique.
 public enum WorkoutCritiquePrompt {
     public static let instructions = "You are a strength coach writing a short, direct critique of "
         + "one completed workout that an athlete will read on their phone. Return three parts. "
@@ -347,6 +350,7 @@ public enum WorkoutCritiquePrompt {
     }
 }
 
+/// Trims an over-long critique to the passage limits instead of rejecting it.
 public enum WorkoutCritiqueValidator {
     /// Length only, and a trim rather than a rejection: a wordy critique still helps the athlete.
     public static func fitting(_ critique: WorkoutCritique) -> WorkoutCritique? {
@@ -376,6 +380,7 @@ public enum WorkoutCritiqueValidator {
     }
 }
 
+/// The critique generator boundary.
 public protocol WorkoutCritiqueGenerating: Sendable {
     func availability() -> NarrativeAvailability
     func generate(facts: WorkoutCritiqueFacts) async throws -> WorkoutCritique
@@ -396,6 +401,7 @@ public protocol WorkoutCritiqueChatting: Sendable {
 /// decided once.
 public protocol WorkoutCritiqueEngine: WorkoutCritiqueGenerating, WorkoutCritiqueChatting {}
 
+/// The follow-up instructions and the replayed-turn cap for critique chat.
 public enum WorkoutCritiqueChatPrompt {
     /// How many earlier turns are replayed. A follow-up session is short; the cap keeps a long
     /// conversation from crowding the facts out of a small context window.

@@ -3,8 +3,11 @@ import Foundation
 import StrengthCore
 import StrengthIntelligence
 
+/// Generates the narrative summary of today's training once per day, issuance and model choice;
+/// the facts come from the server and the text is display-only.
 @MainActor
 final class TodaySummaryModel: ObservableObject {
+    /// The summary's state: idle, loading, a generated summary, or why it is unavailable.
     enum Phase: Equatable {
         case idle
         case loading

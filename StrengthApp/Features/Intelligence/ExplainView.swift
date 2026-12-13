@@ -1,6 +1,7 @@
 import SwiftUI
 import StrengthCore
 
+/// Asks the server to explain a training decision and lists the citations behind its answer.
 struct ExplainView: View {
     @ObservedObject var model: AppModel
     @State private var question = ""

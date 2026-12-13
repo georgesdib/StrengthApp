@@ -5,6 +5,7 @@ import StrengthIntelligence
 import StrengthIntents
 import os
 
+/// The estimate the athlete asked Siri for, as a Siri-facing enum that maps to a stable field id.
 enum SiriEstimateField: String, AppEnum {
     case estimatedOneRepMax = "estimated_one_rep_max"
     case todayPlannedLoad = "today_planned_load"
@@ -39,6 +40,7 @@ enum SiriEstimateField: String, AppEnum {
     }
 }
 
+/// Formats the `yyyy-MM-dd` calendar days the estimate intents pass to the server.
 enum SiriEstimateDate {
     static func today() -> String {
         format(Date())
@@ -67,6 +69,8 @@ enum SiriEstimateDate {
     }
 }
 
+/// The card and spoken dialog for an estimate result. The server's authoritative value is always
+/// listed first and the model output is labelled as not used for the plan.
 struct SiriEstimatePresentation {
     let card: TrainingDigestCard
     let dialog: String
@@ -129,6 +133,8 @@ struct SiriEstimatePresentation {
     }
 }
 
+/// Asks the configured model for a labelled e1RM or planned-load estimate beside the server's
+/// value. Estimates never feed back into a prescription.
 @AppIntent(.tool)
 struct ModelEstimateIntent: AppIntent {
     static var title: LocalizedStringResource = "Model Estimate"

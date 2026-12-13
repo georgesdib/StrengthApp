@@ -154,51 +154,84 @@ final class WorkoutLiveActivityController: ObservableObject {
         )
     }
 
+    /// Starts the card in `state`, refreshes an existing card, or records why neither happened.
+    /// Returns false only when no card exists and one cannot be requested now, which lets the
+    /// caller fall back to a notification the person can tap. A state that arrives while a start
+    /// is in flight is retained and applied when ActivityKit returns the activity.
     private func show(_ state: WorkoutActivityAttributes.ContentState) -> Bool {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            // The setting can be changed in iOS Settings while the app is parked; a later
-            // foreground activation re-checks it instead of writing the rest off permanently.
-            retryPendingStart = true
-            startRequests += 1
-            lastStartOutcome = "refused: Live Activities are off"
-            lastProblem = "Live Activities are off for Strength. Turn them on in Settings → "
-                + "Strength → Live Activities."
-            log.error("Live Activities are disabled for Strength")
-            return false
+            return refuseDisabledCard()
         }
         if stored == nil { adoptExisting() }
         if let current = activity {
-            // A card now exists, so any watch rest prompt it supersedes is stale.
-            WatchRestNotifier.shared.cancel()
-            currentState = state
-            retryPendingStart = false
-            lastProblem = nil
-            let content = content(for: state)
-            Task { await current.update(content) }
-            return true
+            return updateExistingCard(current, with: state)
         }
         // Starting is foreground-only; a background start is refused by ActivityKit and must be
         // replaced by the notification fallback instead of failing silently.
         guard UIApplication.shared.applicationState == .active else {
-            // Keep the most recent state and try again once the scene is active. This is the
-            // case where a rest is logged just as an alert, Control Centre or the app switcher
-            // takes the scene out of the active state.
-            currentState = state
-            pendingState = state
-            retryPendingStart = true
-            startRequests += 1
-            lastStartOutcome = "deferred: Strength was not in the foreground"
-            lastProblem = "The workout card starts when Strength is in the foreground."
-            log.debug("Workout card start deferred: the app is not active")
-            return false
+            return deferStart(state)
         }
         WatchRestNotifier.shared.cancel()
         guard !isStarting else {
-            // A rest can be logged while the workout-start request is still in flight. Keep the
-            // latest state and apply it when the activity exists instead of dropping it.
-            pendingState = state
-            return true
+            return coalesceStart(state)
         }
+        return beginStart(state)
+    }
+
+    /// Records a start the Live Activities setting forbade. The refusal is not permanent: the
+    /// setting can change in iOS Settings while the app is parked, and a later foreground
+    /// activation re-checks it instead of writing the rest off.
+    private func refuseDisabledCard() -> Bool {
+        retryPendingStart = true
+        startRequests += 1
+        lastStartOutcome = "refused: Live Activities are off"
+        lastProblem = "Live Activities are off for Strength. Turn them on in Settings → "
+            + "Strength → Live Activities."
+        log.error("Live Activities are disabled for Strength")
+        return false
+    }
+
+    /// Refreshes the card the system already holds. A card that exists supersedes any watch-rest
+    /// notification still waiting for a tap, so that prompt is cancelled here.
+    private func updateExistingCard(
+        _ current: Activity<WorkoutActivityAttributes>,
+        with state: WorkoutActivityAttributes.ContentState
+    ) -> Bool {
+        WatchRestNotifier.shared.cancel()
+        currentState = state
+        retryPendingStart = false
+        lastProblem = nil
+        let content = content(for: state)
+        Task { await current.update(content) }
+        return true
+    }
+
+    /// Keeps the latest state for a start the foreground-only rule defers, then asks the next
+    /// foreground activation to retry it. This is the case where a rest is logged just as an
+    /// alert, Control Centre or the app switcher takes the scene out of the active state.
+    private func deferStart(_ state: WorkoutActivityAttributes.ContentState) -> Bool {
+        currentState = state
+        pendingState = state
+        retryPendingStart = true
+        startRequests += 1
+        lastStartOutcome = "deferred: Strength was not in the foreground"
+        lastProblem = "The workout card starts when Strength is in the foreground."
+        log.debug("Workout card start deferred: the app is not active")
+        return false
+    }
+
+    /// Keeps the newest state while the first start request is still in flight. A rest can be
+    /// logged while the workout-start request is still completing; it is applied when the activity
+    /// exists instead of being dropped.
+    private func coalesceStart(_ state: WorkoutActivityAttributes.ContentState) -> Bool {
+        pendingState = state
+        return true
+    }
+
+    /// Requests the card from ActivityKit with `state` as its first content. The request is
+    /// asynchronous, so the state is recorded first; a state that arrived in between is applied to
+    /// the new activity before this returns.
+    private func beginStart(_ state: WorkoutActivityAttributes.ContentState) -> Bool {
         isStarting = true
         pendingState = nil
         currentState = state

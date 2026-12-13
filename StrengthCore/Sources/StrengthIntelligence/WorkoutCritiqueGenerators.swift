@@ -25,6 +25,7 @@ public struct GeneratedWorkoutCritique {
     }
 }
 
+/// The on-device critique and follow-up generator built on the system language model.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 public struct FoundationWorkoutCritiqueGenerator: WorkoutCritiqueEngine {
     public init() {}
@@ -99,6 +100,7 @@ public struct FoundationWorkoutCritiqueGenerator: WorkoutCritiqueEngine {
     }
 }
 #else
+/// The critique generator used when the system language model is unavailable at compile time.
 public struct FoundationWorkoutCritiqueGenerator: WorkoutCritiqueEngine {
     public init() {}
 
@@ -197,6 +199,7 @@ public struct DeepSeekWorkoutCritiqueGenerator: WorkoutCritiqueEngine {
         return text
     }
 
+    /// The JSON critique object parsed from the model's text.
     private struct CritiquePayload: Decodable {
         let summary: String
         let adjustments: String

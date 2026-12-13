@@ -61,6 +61,8 @@ enum ServerAddressPolicy {
     }
 }
 
+/// The Home and Away server addresses the athlete configured, plus which one is preferred.
+/// Selecting a route never changes server state; it only chooses the URL the client talks to.
 struct ServerConfiguration: Equatable {
     var homeURL: String
     var awayURL: String

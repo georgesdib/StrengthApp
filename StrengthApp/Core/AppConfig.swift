@@ -1,6 +1,8 @@
 import Foundation
 import StrengthCore
 
+/// Build-time constants for the app: the development-only default server URL and the version
+/// string shown in Settings.
 enum AppConfig {
     #if DEBUG
     /// Simulator/development convenience only. Release starts empty so a wrong default never
@@ -17,6 +19,7 @@ enum AppConfig {
     }
 }
 
+/// The non-secret identity of one paired device: a stable id and the label the athlete sees.
 struct PairingDevice: Codable, Equatable {
     let deviceID: String
     let label: String

@@ -128,6 +128,7 @@ public struct LocalSetMap: Codable, Equatable, Sendable {
     }
 }
 
+/// Whether a set is known to the server by id or exists only in the local ledger.
 public enum LocalSetReference: Equatable, Sendable {
     case server(setId: Int)
     case localLedger

@@ -4,6 +4,7 @@ import StrengthCore
 import FoundationModels
 #endif
 
+/// One raw tool output kept for the answer's source list.
 public struct ChatToolOutput: Identifiable, Equatable, Sendable {
     public let id = UUID()
     public let source: String
@@ -14,7 +15,9 @@ public struct ChatToolOutput: Identifiable, Equatable, Sendable {
     }
 }
 
+/// One turn of the chat transcript, carrying the sources and estimates behind the answer.
 public struct ChatMessage: Identifiable, Equatable, Sendable {
+/// Who wrote the turn.
     public enum Role: String, Sendable { case user, assistant }
     public let id: UUID
     public let role: Role
@@ -49,6 +52,7 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
     }
 }
 
+/// The answer to one question plus the sources, suggestions and estimates that back it.
 public struct ChatReply: Sendable {
     public let text: String
     public let sources: [String]
@@ -77,6 +81,7 @@ public struct ChatReply: Sendable {
     }
 }
 
+/// The read-only fact source the chat generators query and the transcript records.
 public protocol ChatFactsProviding: IntelligenceCapabilityProviding {
     var recordedEnvelopes: [IntelligenceEnvelope] { get }
     var recordedSources: [String] { get }
@@ -88,6 +93,7 @@ public extension ChatFactsProviding {
     var recordedOutputs: [ChatToolOutput] { [] }
 }
 
+/// Chat failures mapped to athlete-facing text.
 public enum ChatError: LocalizedError {
     case unavailable(String)
     case tooLong
@@ -103,6 +109,7 @@ public enum ChatError: LocalizedError {
 }
 
 #if canImport(FoundationModels) && os(iOS)
+/// The structured answer the on-device model is guided to produce.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 @Generable
 public struct ChatAnswer {
@@ -124,12 +131,14 @@ public struct ChatAnswer {
 }
 #endif
 
+/// The chat generator boundary satisfied by the on-device and cloud implementations.
 @MainActor
 public protocol TrainingChatGenerating {
     func availability() -> NarrativeAvailability
     func reply(to question: String, history: [ChatMessage]) async throws -> ChatReply
 }
 
+/// Keyword detection that decides which plan tools a question needs.
 public enum ChatIntent {
     public static func planToolNames(_ question: String) -> [String] {
         let text = question.lowercased()
@@ -176,12 +185,14 @@ public enum ChatIntent {
     }
 }
 
+/// Whether every plan fact loaded, only some did, or none did.
 public enum ChatPlanFactsStatus: String, Sendable {
     case success
     case partial
     case failure
 }
 
+/// The loaded plan facts plus the names that are missing and why each one failed.
 public struct ChatPlanFactsResult: Sendable {
     public let status: ChatPlanFactsStatus
     public let context: String?
@@ -201,6 +212,7 @@ public struct ChatPlanFactsResult: Sendable {
     }
 }
 
+/// Maps the recorded failures of one plan load to the error the athlete sees.
 public enum ChatPlanFailure {
     public static func error(for result: ChatPlanFactsResult) -> ChatError {
         let failures = Array(result.failures.values)
@@ -220,6 +232,7 @@ public enum ChatPlanFailure {
     }
 }
 
+/// Loads the plan facts a question asked for, recording their envelopes and outputs.
 public enum ChatPlanFacts {
     public static func load(
         question: String,
@@ -275,6 +288,7 @@ public enum ChatPlanFacts {
     }
 }
 
+/// Prompt rules shared by the chat generators: time-window numbers, grounding and length.
 public enum ChatPrompt {
     /// Numbers used as a time window ("last 3 months") are not data claims. They only ground when
     /// the answer also uses them as a time window, so "3 sessions" cannot borrow "3 months".
@@ -346,6 +360,7 @@ public enum ChatPrompt {
 }
 
 #if canImport(FoundationModels) && os(iOS)
+/// The on-device chat generator built on the system language model; nothing leaves the device.
 @available(iOS 27.0, macOS 27.0, visionOS 27.0, watchOS 27.0, *)
 @MainActor
 public final class FoundationChatGenerator: TrainingChatGenerating {
@@ -371,6 +386,15 @@ public final class FoundationChatGenerator: TrainingChatGenerating {
         }
     }
 
+    /// Answers one question with the on-device model, retrying once with a correction when the
+    /// answer quotes numbers outside the recorded facts.
+    ///
+    /// - Parameters:
+    ///   - question: The athlete's question.
+    ///   - history: Conversation history.
+    /// - Returns: The grounded reply, or the second answer with its unverified numbers listed.
+    /// - Throws: `ChatError.unavailable` when the model is unavailable and `ChatError.failed` when
+    ///   no attempt produces a usable answer.
     public func reply(to question: String, history: [ChatMessage]) async throws -> ChatReply {
         guard availability().isAvailable else {
             throw ChatError.unavailable(availability().reasonText)
@@ -396,103 +420,55 @@ public final class FoundationChatGenerator: TrainingChatGenerating {
         throw ChatError.failed("The answer could not be generated.")
     }
 
+    /// The outcome of one on-device answer attempt.
     private enum Attempt {
+        /// An answer whose numbers are all grounded in the recorded facts.
         case grounded(ChatReply)
+        /// An answer that lists the numbers not grounded in the recorded facts.
         case soft(ChatReply)
     }
 
+    /// The plan tool selection and injected plan facts shared by every prompt attempt.
+    private struct PlanContext {
+        /// The advertised plan tool names; empty when plan consent is off.
+        let names: [String]
+        /// The plan facts injected into the prompt, when they were loaded.
+        let facts: String?
+
+        /// Whether a plan tool was selected, which shortens the replayed history and the prompt.
+        var usesPlan: Bool { !names.isEmpty }
+        /// Whether injected facts replace the advertised tools for this request.
+        var injectsFacts: Bool { facts != nil }
+    }
+
+    /// Runs up to two on-device attempts, retrying once with an empty history after a context
+    /// overflow or with the supplied correction when the previous answer was not grounded.
+    ///
+    /// - Parameters:
+    ///   - question: The athlete's question.
+    ///   - history: Conversation history.
+    ///   - correction: The correction to include, or `nil` on the first attempt.
+    /// - Returns: A grounded reply, or a soft reply with its unverified numbers listed.
+    /// - Throws: The mapped `ChatError` when no attempt produces a usable answer.
     private func generate(
         question: String,
         history: [ChatMessage],
         correction: String?
     ) async throws -> Attempt {
-        let planNames = includePlan ? ChatIntent.planToolNames(question) : []
-        let usePlan = !planNames.isEmpty
-        let planResult = usePlan
-            ? await ChatPlanFacts.load(question: question, names: planNames, facts: facts)
-            : nil
-        if let planResult, planResult.status == .failure {
-            throw ChatPlanFailure.error(for: planResult)
-        }
-        let planFacts = planResult?.context
-        let injectPlan = planFacts != nil
-        let promptHistory = usePlan ? Array(history.suffix(2)) : history
+        let plan = try await planContext(for: question)
+        let promptHistory = plan.usesPlan ? Array(history.suffix(2)) : history
         let attempts: [[ChatMessage]] = [promptHistory, []]
 
         for (index, historyForPrompt) in attempts.enumerated() {
-            let base = ChatPrompt.build(
-                question: question,
-                history: historyForPrompt,
-                correction: correction,
-                maxCharacters: usePlan ? 1_200 : 2_400
-            )
-            let prompt = injectPlan
-                ? base + "\n\nPlan facts:\n" + (planFacts ?? "")
-                : base
-            if !injectPlan { facts.resetRecord() }
-            let failureLog = ToolFailureLog()
-            let tools = injectPlan ? [] as [any Tool] : IntelligenceTools.make(
-                provider: facts,
-                failureLog: failureLog,
-                includePlan: usePlan,
-                includeBase: !usePlan,
-                planNames: Set(planNames)
-            )
-            let session = LanguageModelSession(
-                model: SystemLanguageModel.default,
-                tools: tools,
-                instructions: instructions
-            )
             do {
-                var options = usePlan && !injectPlan
-                    ? GenerationOptions(toolCallingMode: .required)
-                    : GenerationOptions()
-                options.maximumResponseTokens = usePlan ? 900 : 600
-                let response = try await session.respond(
-                    to: prompt, generating: ChatAnswer.self, options: options
+                let reply = try await answer(
+                    question: question,
+                    history: history,
+                    historyForPrompt: historyForPrompt,
+                    correction: correction,
+                    plan: plan
                 )
-                let content = response.content
-                let text = content.answer
-                let suggestions = Array(content.suggestions.prefix(3)).map {
-                    String($0.prefix(240))
-                }
-                let envelopes = facts.recordedEnvelopes
-                let failures = failureLog.failures
-                if envelopes.isEmpty, failures.contains(.unauthorized) {
-                    throw ChatError.unavailable(
-                        "Your training data could not be accessed. Check the pairing."
-                    )
-                }
-                if envelopes.isEmpty,
-                   failures.contains(where: { $0 == .unavailable || $0 == .server }) {
-                    throw ChatError.failed("Your training data is temporarily unavailable. Try again.")
-                }
-                guard text.count <= 2_500 else { throw ChatError.tooLong }
-                let estimates = content.estimates.compactMap {
-                    $0.asEstimate(model: ModelEstimate.onDeviceName)
-                }
-                let questionTime = ChatPrompt.timeNumbers(question: question, history: history)
-                var allowed = ChatPrompt.allowedNumbers(
-                    data: NarrativeContext.allowedNumbers(in: envelopes),
-                    questionTime: questionTime,
-                    answer: text
-                )
-                // A number the model labelled as its own estimate may be quoted in the answer.
-                allowed.formUnion(ModelEstimate.groundingNumbers(estimates))
-                let ungrounded = NarrativeValidator.numbers(in: text).filter {
-                    !NarrativeValidator.isGrounded($0, allowedNumbers: allowed)
-                }
-                let reply = ChatReply(
-                    text: text,
-                    sources: facts.recordedSources,
-                    suggestions: suggestions,
-                    unverifiedNumbers: ungrounded,
-                    rawOutputs: facts.recordedOutputs,
-                    planCard: facts.recordedEnvelopes
-                        .compactMap { PlanProjection.prescriptionCard($0) }.last,
-                    estimates: estimates
-                )
-                return ungrounded.isEmpty ? .grounded(reply) : .soft(reply)
+                return reply.unverifiedNumbers.isEmpty ? .grounded(reply) : .soft(reply)
             } catch let error as ChatError {
                 throw error
             } catch {
@@ -509,6 +485,171 @@ public final class FoundationChatGenerator: TrainingChatGenerating {
         throw ChatError.failed(
             "The conversation is too long for the on-device model. Start a new chat."
         )
+    }
+
+    /// Resolves the plan tools and any plan facts for a question.
+    ///
+    /// - Parameter question: The athlete's question, used to choose the plan tools.
+    /// - Returns: The plan context; `names` is empty when plan consent is off.
+    /// - Throws: The plan-fact failure mapped to a `ChatError` before any request is made.
+    private func planContext(for question: String) async throws -> PlanContext {
+        let planNames = includePlan ? ChatIntent.planToolNames(question) : []
+        let usePlan = !planNames.isEmpty
+        let planResult = usePlan
+            ? await ChatPlanFacts.load(question: question, names: planNames, facts: facts)
+            : nil
+        if let planResult, planResult.status == .failure {
+            throw ChatPlanFailure.error(for: planResult)
+        }
+        return PlanContext(names: planNames, facts: planResult?.context)
+    }
+
+    /// Builds the prompt for one attempt, appending the injected plan facts when present.
+    ///
+    /// - Parameters:
+    ///   - question: The athlete's question.
+    ///   - history: The history replayed in this attempt.
+    ///   - correction: The correction to include, or `nil`.
+    ///   - plan: The resolved plan context, which selects the prompt length.
+    /// - Returns: The prompt text sent to the model.
+    private func prompt(
+        question: String,
+        history: [ChatMessage],
+        correction: String?,
+        plan: PlanContext
+    ) -> String {
+        let base = ChatPrompt.build(
+            question: question,
+            history: history,
+            correction: correction,
+            maxCharacters: plan.usesPlan ? 1_200 : 2_400
+        )
+        return plan.injectsFacts
+            ? base + "\n\nPlan facts:\n" + (plan.facts ?? "")
+            : base
+    }
+
+    /// Sends one prompt attempt to the on-device model and converts its answer into a reply.
+    ///
+    /// - Parameters:
+    ///   - question: The athlete's question, used for grounding.
+    ///   - history: Conversation history, used for grounding.
+    ///   - historyForPrompt: The history replayed in the prompt for this attempt.
+    ///   - correction: The correction to include, or `nil`.
+    ///   - plan: The resolved plan context.
+    /// - Returns: The reply, which may still list ungrounded numbers.
+    /// - Throws: `ChatError` for unusable training data or answers; other model errors are rethrown
+    ///   for the caller to map.
+    private func answer(
+        question: String,
+        history: [ChatMessage],
+        historyForPrompt: [ChatMessage],
+        correction: String?,
+        plan: PlanContext
+    ) async throws -> ChatReply {
+        let promptText = prompt(
+            question: question,
+            history: historyForPrompt,
+            correction: correction,
+            plan: plan
+        )
+        if !plan.injectsFacts { facts.resetRecord() }
+        let failureLog = ToolFailureLog()
+        let tools = plan.injectsFacts ? [] as [any Tool] : IntelligenceTools.make(
+            provider: facts,
+            failureLog: failureLog,
+            includePlan: plan.usesPlan,
+            includeBase: !plan.usesPlan,
+            planNames: Set(plan.names)
+        )
+        let session = LanguageModelSession(
+            model: SystemLanguageModel.default,
+            tools: tools,
+            instructions: instructions
+        )
+        var options = plan.usesPlan && !plan.injectsFacts
+            ? GenerationOptions(toolCallingMode: .required)
+            : GenerationOptions()
+        options.maximumResponseTokens = plan.usesPlan ? 900 : 600
+        let response = try await session.respond(
+            to: promptText, generating: ChatAnswer.self, options: options
+        )
+        let content = response.content
+        let text = content.answer
+        let suggestions = Array(content.suggestions.prefix(3)).map {
+            String($0.prefix(240))
+        }
+        try verifyRecordedData(failureLog)
+        guard text.count <= 2_500 else { throw ChatError.tooLong }
+        let estimates = content.estimates.compactMap {
+            $0.asEstimate(model: ModelEstimate.onDeviceName)
+        }
+        let ungrounded = ungroundedNumbers(
+            in: text,
+            question: question,
+            history: history,
+            envelopes: facts.recordedEnvelopes,
+            estimates: estimates
+        )
+        return ChatReply(
+            text: text,
+            sources: facts.recordedSources,
+            suggestions: suggestions,
+            unverifiedNumbers: ungrounded,
+            rawOutputs: facts.recordedOutputs,
+            planCard: facts.recordedEnvelopes
+                .compactMap { PlanProjection.prescriptionCard($0) }.last,
+            estimates: estimates
+        )
+    }
+
+    /// Fails the attempt when every tool call failed, so a silent absence of training data is not
+    /// presented as an answer.
+    ///
+    /// - Parameter failureLog: The failures recorded by the tools for this attempt.
+    /// - Throws: `ChatError.unavailable` for an authentication failure, or `ChatError.failed` when
+    ///   the data was unavailable or the server failed, and no envelope was recorded.
+    private func verifyRecordedData(_ failureLog: ToolFailureLog) throws {
+        let envelopes = facts.recordedEnvelopes
+        let failures = failureLog.failures
+        if envelopes.isEmpty, failures.contains(.unauthorized) {
+            throw ChatError.unavailable(
+                "Your training data could not be accessed. Check the pairing."
+            )
+        }
+        if envelopes.isEmpty,
+           failures.contains(where: { $0 == .unavailable || $0 == .server }) {
+            throw ChatError.failed("Your training data is temporarily unavailable. Try again.")
+        }
+    }
+
+    /// Numbers in the answer that the recorded facts and labelled estimates do not ground.
+    ///
+    /// - Parameters:
+    ///   - text: The answer being checked.
+    ///   - question: The athlete's question, whose time references are allowed.
+    ///   - history: Conversation history, whose time references are allowed.
+    ///   - envelopes: The recorded facts for this attempt.
+    ///   - estimates: The labelled estimates the model returned.
+    /// - Returns: The ungrounded number strings in the order they appear.
+    private func ungroundedNumbers(
+        in text: String,
+        question: String,
+        history: [ChatMessage],
+        envelopes: [IntelligenceEnvelope],
+        estimates: [ModelEstimate]
+    ) -> [String] {
+        let questionTime = ChatPrompt.timeNumbers(question: question, history: history)
+        var allowed = ChatPrompt.allowedNumbers(
+            data: NarrativeContext.allowedNumbers(in: envelopes),
+            questionTime: questionTime,
+            answer: text
+        )
+        // A number the model labelled as its own estimate may be quoted in the answer.
+        allowed.formUnion(ModelEstimate.groundingNumbers(estimates))
+        return NarrativeValidator.numbers(in: text).filter {
+            !NarrativeValidator.isGrounded($0, allowedNumbers: allowed)
+        }
     }
 
     private var instructions: String {

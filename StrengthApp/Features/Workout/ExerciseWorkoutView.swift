@@ -1,6 +1,8 @@
 import SwiftUI
 import StrengthCore
 
+/// One exercise's execution screen: the prescribed sets, what has been logged, and the log sheet.
+/// Prescribed loads and targets are the server's; the screen only captures what was performed.
 struct ExerciseWorkoutView: View {
     @ObservedObject var model: AppModel
     let exerciseId: String
@@ -660,54 +662,69 @@ struct ExerciseWorkoutView: View {
         model.interruptRest()
     }
 
-    /// `performedAt` is the first edit of the sheet: the set ended then, and the rest is anchored
-    /// there so the entry itself is rest rather than part of the set. A save without any edit
-    /// falls back to the instant the sheet opened.
-    private func saveSet(performedAt anchor: Date) async {
-        addError = nil
-        let draft = draft.wrappedValue
+    /// Validates the draft's reps, load, RIR, velocity and rep velocities and builds the add-set
+    /// request. On the first invalid field it records the message the sheet shows in `addError`
+    /// and returns nil. `performedAt` is the encoded instant the set completed. The helper only
+    /// builds the request: the save, the provisional rest and the execution events stay in
+    /// `saveSet`.
+    private func makeAddSetRequest(
+        from draft: WorkoutDraftStore.Draft,
+        performedAt completedAt: String
+    ) -> AddSetRequest? {
         guard let reps = Int(draft.repsText.trimmingCharacters(in: .whitespaces)) else {
             addError = item?.isTimeBased == true ? "Seconds are required." : "Reps are required."
-            return
+            return nil
         }
         let load = parseDouble(draft.loadText)
         if !draft.loadText.trimmingCharacters(in: .whitespaces).isEmpty, load == nil {
             addError = "Load must be a number."
-            return
+            return nil
         }
         let rir = parseInt(draft.rirText)
         if !draft.rirText.trimmingCharacters(in: .whitespaces).isEmpty, rir == nil {
             addError = "RIR must be a whole number."
-            return
+            return nil
         }
         let velocity = parseDouble(draft.velocityText)
         if !draft.velocityText.trimmingCharacters(in: .whitespaces).isEmpty,
            (velocity ?? 0) <= 0 {
             addError = "Velocity must be a positive number."
-            return
+            return nil
         }
         let repVelocities: [RepVelocity]?
         do {
             repVelocities = try RepVelocityParser.parse(draft.repVelocityText, reps: reps)
         } catch {
             addError = error.localizedDescription
-            return
+            return nil
         }
-        let setIndex = resolvedSetIndex(rir: rir)
-        let localSetID = activeLocalSetID
-        let completedAt = ServerClock.encodedISO(anchor)
-        let request = AddSetRequest(
+        return AddSetRequest(
             exerciseId: exerciseId,
             loadKg: load,
             reps: reps,
             rir: rir,
             velocityMps: velocity,
-            setIndex: setIndex,
+            setIndex: resolvedSetIndex(rir: rir),
             planItemIndex: planIdentity,
             substitutesPlanItemIndex: substitutesPlanItemIndex,
             repVelocities: repVelocities,
             performedAt: completedAt
         )
+    }
+
+    /// `performedAt` is the first edit of the sheet: the set ended then, and the rest is anchored
+    /// there so the entry itself is rest rather than part of the set. A save without any edit
+    /// falls back to the instant the sheet opened.
+    private func saveSet(performedAt anchor: Date) async {
+        addError = nil
+        let completedAt = ServerClock.encodedISO(anchor)
+        // Building the request always resolves a set index; the unwrap only keeps the event
+        // payload below typed as a plain `Int`.
+        guard let request = makeAddSetRequest(
+            from: draft.wrappedValue,
+            performedAt: completedAt
+        ), let setIndex = request.setIndex else { return }
+        let localSetID = activeLocalSetID
         let key = addOperation.use(request)
         if await model.addSet(request, idempotencyKey: key) {
             addOperation.acknowledged()
@@ -840,6 +857,8 @@ struct ExerciseWorkoutView: View {
     }
 }
 
+/// The set-entry sheet. The first edit anchors both the set's end and the start of the rest it
+/// triggers, so a slow entry does not move the rest window.
 private struct LogSetSheet: View {
     @Binding var draft: WorkoutDraftStore.Draft
     let exerciseLabel: String

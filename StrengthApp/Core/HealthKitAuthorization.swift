@@ -71,6 +71,20 @@ final class PhoneHealthKitAuthorizationCoordinator: PhoneHealthKitAuthorizationC
         return read
     }
 
+    /// Requests the full opt-in: workout write access plus every read type the client uses.
+    ///
+    /// The order matters. Availability is checked first, so a device without HealthKit fails
+    /// before any system call and no sheet is attempted. The single request then asks for the
+    /// workout write together with the full read set: HealthKit shows one sheet, and asking for
+    /// the write here as well means the finish path's write-only request never has to add reads
+    /// the person did not opt into.
+    ///
+    /// HealthKit does not report per-type read denial. The only failure surfaced here is a
+    /// request-level error (for example, a missing usage description); a denied read simply
+    /// returns no samples on the next query, which the import treats as "nothing recorded".
+    ///
+    /// - Throws: `HealthKitAuthorizationFailure.unavailable` without HealthKit, or
+    ///   `HealthKitAuthorizationFailure.requestFailed` when the system rejects the request.
     func requestFullAuthorization() async throws {
         guard isAvailable else { throw HealthKitAuthorizationFailure.unavailable }
         try await request(
@@ -84,6 +98,11 @@ final class PhoneHealthKitAuthorizationCoordinator: PhoneHealthKitAuthorizationC
         try await request(toShare: [HKObjectType.workoutType()], read: [])
     }
 
+    /// Bridges the callback-based HealthKit request to async and maps its error.
+    ///
+    /// The continuation resumes exactly once: success carries no value because HealthKit never
+    /// reveals which permissions were granted, and only a request-level error is thrown. A
+    /// per-type read denial is not an error — reads of a denied type later return no samples.
     private func request(
         toShare: Set<HKSampleType>,
         read: Set<HKObjectType>

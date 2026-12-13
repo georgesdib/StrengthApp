@@ -3,6 +3,8 @@ import Foundation
 import StrengthCore
 import StrengthIntelligence
 
+/// The training-chat transcript and its generator. Replies are narration over server facts; the
+/// model never decides loads, sets, or session structure.
 @MainActor
 final class TrainingChatModel: ObservableObject {
     static let suggested = [
@@ -70,6 +72,7 @@ final class TrainingChatModel: ObservableObject {
 }
 
 
+/// The generator used when no server is paired: every reply reports that chat needs a server.
 @MainActor
 final class UnavailableChatGenerator: TrainingChatGenerating {
     func availability() -> NarrativeAvailability {

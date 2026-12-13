@@ -385,65 +385,88 @@ final class WatchExecutionController: ObservableObject {
         defer { isWorking = false }
 
         Task { await WatchRestNotifications.shared.requestAuthorizationIfNeeded() }
+        if let failure = await prepareHealthSession(session: session) { return failure }
+
+        let started = await engine.start(issuedPlanID: issuedPlanID, session: session)
+        if started {
+            await recordStartedSession()
+            return .started
+        }
+        return await resolveStartRefusal()
+    }
+
+    /// Asks for Health access and starts the WatchKit workout session. Returns the outcome to
+    /// report when the start must not proceed, or nil when the engine may be asked to start.
+    private func prepareHealthSession(session: IOSSession) async -> WatchStartOutcome? {
         if WatchSmokeMode.isEnabled {
             // Simulator smoke: no HealthKit workout session exists there.
             authorization = .authorized
-        } else {
-            // Read authorisation cannot be queried per type, so always ask. Gating on the
-            // workout-write status would hide a newly added read scope (active energy) from
-            // someone who already granted workout access. HealthKit only prompts for types
-            // that are still undetermined.
-            let status = await anchor.requestAuthorization()
-            authorization = status
-            healthKitAuthorization = anchor.authorizationDetail
-            guard status == .authorized else {
-                return failStart("Enable Health access on the watch to log here, or log this workout on the iPhone.")
-            }
-            // Start HealthKit in the session's clock domain: one bootstrap call before the start
-            // gate. With a cached plan and no server, the local clock is the only clock there is;
-            // the session is stamped locally and reconciled under the plan's execution id.
-            let collectionStart: Date
-            do {
-                let clock = try await engine.serverClock(session: session)
-                collectionStart = clock.serverNow(from: Date())
-            } catch {
-                if (error as? APIError)?.isTransport == true, engine.cachedPlan != nil {
-                    collectionStart = Date()
-                } else {
-                    return failStart("Could not confirm the server clock, so the session was not started.")
-                }
-            }
-            do {
-                try await anchor.begin(at: collectionStart)
-                liveness.started()
-            } catch {
-                let reason = (error as? LocalizedError)?.errorDescription
-                    ?? LivenessError.unavailable.errorDescription
-                    ?? "The watch could not keep this workout running."
-                liveness.failed((error as? LocalizedError)?.errorDescription)
-                return failStart(reason)
+            return nil
+        }
+        // Read authorisation cannot be queried per type, so always ask. Gating on the
+        // workout-write status would hide a newly added read scope (active energy) from
+        // someone who already granted workout access. HealthKit only prompts for types
+        // that are still undetermined.
+        let status = await anchor.requestAuthorization()
+        authorization = status
+        healthKitAuthorization = anchor.authorizationDetail
+        guard status == .authorized else {
+            return failStart("Enable Health access on the watch to log here, or log this workout on the iPhone.")
+        }
+        return await beginHealthSession(session: session)
+    }
+
+    /// Starts HealthKit in the session's clock domain: one bootstrap call before the start gate.
+    /// With a cached plan and no server, the local clock is the only clock there is; the session
+    /// is stamped locally and reconciled under the plan's execution id.
+    private func beginHealthSession(session: IOSSession) async -> WatchStartOutcome? {
+        let collectionStart: Date
+        do {
+            let clock = try await engine.serverClock(session: session)
+            collectionStart = clock.serverNow(from: Date())
+        } catch {
+            if (error as? APIError)?.isTransport == true, engine.cachedPlan != nil {
+                collectionStart = Date()
+            } else {
+                return failStart("Could not confirm the server clock, so the session was not started.")
             }
         }
-        let started = await engine.start(issuedPlanID: issuedPlanID, session: session)
-        if started {
-            heartRateMin = nil
-            heartRateMax = nil
-            if let sessionID = engine.sessionRecord?.sessionUUID {
-                if let outcome = await WatchSceneAutomation.shared.run(
-                    event: "started", sessionID: sessionID
-                ), !outcome.succeeded {
-                    sceneNotice = outcome.detail
-                }
-                // The Action button's next press should bring the session forward for sRPE.
-                _ = try? await ActionButtonOpenFinishIntent().donate()
-            }
-            sync()
-            return .started
+        do {
+            try await anchor.begin(at: collectionStart)
+            liveness.started()
+        } catch {
+            let reason = (error as? LocalizedError)?.errorDescription
+                ?? LivenessError.unavailable.errorDescription
+                ?? "The watch could not keep this workout running."
+            liveness.failed((error as? LocalizedError)?.errorDescription)
+            return failStart(reason)
         }
+        return nil
+    }
+
+    /// The side effects of a start the engine accepted: clear heart-rate bounds, run the Home
+    /// start automation and refresh the screen from the engine.
+    private func recordStartedSession() async {
+        heartRateMin = nil
+        heartRateMax = nil
+        if let sessionID = engine.sessionRecord?.sessionUUID {
+            if let outcome = await WatchSceneAutomation.shared.run(
+                event: "started", sessionID: sessionID
+            ), !outcome.succeeded {
+                sceneNotice = outcome.detail
+            }
+            // The Action button's next press should bring the session forward for sRPE.
+            _ = try? await ActionButtonOpenFinishIntent().donate()
+        }
+        sync()
+    }
+
+    /// Resolves a start the engine refused. The engine normally resets to .ready on a refusal,
+    /// but a start that won a race with this one leaves the session running; that is not a
+    /// failure to report.
+    private func resolveStartRefusal() async -> WatchStartOutcome {
         await endLiveness()
         sync()
-        // The engine normally resets to .ready on a refusal, but a start that won a race with
-        // this one leaves the session running; that is not a failure to report.
         if engine.phase == .active || engine.phase == .finishing {
             return .alreadyRunning
         }

@@ -15,6 +15,8 @@ public enum WatchRelayOperation: String, Codable, Sendable {
     case rateForm
 }
 
+/// One watch operation relayed through the phone, carrying the watch token and the watch's own
+/// operation id.
 public struct WatchRelayRequest: Codable, Sendable {
     public let requestId: String
     public let operation: WatchRelayOperation
@@ -50,6 +52,7 @@ public struct WatchRelayRequest: Codable, Sendable {
     }
 }
 
+/// The phone's reply to one relayed operation; `retryable` tells the watch to keep it queued.
 public struct WatchRelayResponse: Codable, Sendable {
     public let requestId: String
     public let ok: Bool
@@ -255,10 +258,12 @@ public struct WatchHealthUnsaved: Codable, Equatable, Sendable {
     }
 }
 
+/// The phone-side transport that forwards a relayed request to the server.
 public protocol WatchRelayTransport: AnyObject {
     func send(_ request: WatchRelayRequest) async throws -> WatchRelayResponse
 }
 
+/// JSON string coding for relay messages, because the underlying channel carries text.
 public enum WatchRelayCoding {
     public static func encodeRequest(_ request: WatchRelayRequest) -> String? {
         guard let data = try? JSONEncoder().encode(request) else { return nil }

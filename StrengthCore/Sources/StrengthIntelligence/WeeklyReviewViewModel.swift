@@ -48,6 +48,7 @@ public final class WeeklyReviewViewModel: ObservableObject {
     }
 }
 
+/// ISO-date navigation helpers for the review; presentation only, never a training calculation.
 public enum WeeklyReviewDates {
     /// Shift an ISO date by whole days. Navigation only; not a training calculation.
     public static func shift(_ iso: String, byDays days: Int) -> String? {

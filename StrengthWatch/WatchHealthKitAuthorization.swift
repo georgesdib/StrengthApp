@@ -4,6 +4,7 @@ import HealthKit
 /// The watch's explicit authorisation state. Workout write is required to start a session; effort
 /// write is optional (an sRPE may be "Not recorded"), so the two are never collapsed.
 struct WatchHealthKitAuthorizationStatus: Equatable {
+    /// The authorisation state of one HealthKit grant.
     enum Access: Equatable {
         case authorized
         case denied

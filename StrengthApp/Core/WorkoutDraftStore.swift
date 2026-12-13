@@ -6,6 +6,7 @@ import StrengthCore
 /// exercise screen and returning does not discard an unfinished entry.
 @MainActor
 final class WorkoutDraftStore: ObservableObject {
+    /// The unsubmitted text of one exercise's next set, keyed by exercise and plan index.
     struct Draft: Equatable {
         var loadText = ""
         var repsText = ""

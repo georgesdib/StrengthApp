@@ -1,6 +1,7 @@
 import StrengthCore
 import SwiftUI
 
+/// The watch's live workout: starting, set capture, rest and the finish states.
 struct WatchExecutionView: View {
     @ObservedObject var execution: WatchExecutionController
     @State private var showingSession = false
@@ -72,6 +73,7 @@ struct WatchExecutionView: View {
 
 // MARK: - Session sheet
 
+/// The session sheet for the running workout: set corrections, notes and the finish action.
 struct WatchSessionSheet: View {
     @ObservedObject var execution: WatchExecutionController
     @Environment(\.dismiss) private var dismiss
@@ -245,6 +247,7 @@ struct WatchSceneNotice: View {
 
 // MARK: - Finish states
 
+/// Shown while the finished session is still being saved, including the discard escape hatch.
 struct WatchFinishProgressView: View {
     @ObservedObject var execution: WatchExecutionController
     @State private var confirmingDiscard = false
@@ -296,6 +299,7 @@ struct WatchFinishProgressView: View {
     }
 }
 
+/// The end state of a workout finished from the watch.
 struct WatchFinishedView: View {
     @ObservedObject var execution: WatchExecutionController
 
@@ -321,6 +325,7 @@ struct WatchFinishedView: View {
 
 // MARK: - Ownership and ended states
 
+/// Shown when logging moved to the phone: the session stays visible but cannot be added to.
 struct WatchReadOnlyView: View {
     @ObservedObject var execution: WatchExecutionController
     @State private var confirmingClear = false
@@ -357,6 +362,7 @@ struct WatchReadOnlyView: View {
     }
 }
 
+/// Shown when the session ended elsewhere, with the reason the server or phone reported.
 struct WatchEndedView: View {
     @ObservedObject var execution: WatchExecutionController
     var reason: WatchEndedReason
@@ -393,6 +399,7 @@ struct WatchEndedView: View {
 
 // MARK: - HealthKit save status
 
+/// The Health save status of the watch session, including when the phone saved the fallback.
 struct WatchHealthKitStatus: View {
     @ObservedObject var execution: WatchExecutionController
 

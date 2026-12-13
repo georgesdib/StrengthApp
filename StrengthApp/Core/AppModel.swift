@@ -4,6 +4,8 @@ import OSLog
 import StrengthCore
 import StrengthIntelligence
 
+/// A replay that collided with a different workout already active on the server. The athlete must
+/// choose which workout continues; nothing is discarded automatically.
 struct OfflineRecoveryConflict: Equatable {
     let currentWorkoutID: String
     let recoveredWorkoutID: String
@@ -17,6 +19,7 @@ struct ExecutionChangeRejection: Equatable {
     let message: String
 }
 
+/// Whether a finished workout was acknowledged by the server now or durably queued for replay.
 enum WorkoutCompletionOutcome {
     case serverAcknowledged(WorkoutDetail)
     case durablyQueued
@@ -49,12 +52,15 @@ enum AppTab: Hashable {
 /// display captured work, but it does not compute prescriptions or training decisions.
 @MainActor
 final class AppModel: ObservableObject {
+    /// Top-level app state: bootstrapping, unpaired, or paired with a server.
     enum Phase: Equatable {
         case loading
         case pairing
         case paired
     }
 
+    /// The prescription surface's state for the current request. Only the server issues a plan;
+    /// the client merely renders the acknowledgement or the reason it could not issue one.
     enum PrescriptionState {
         case idle
         case illnessDecisionRequired([String: JSONValue])
@@ -67,18 +73,21 @@ final class AppModel: ObservableObject {
         case noSessionAvailable(NoSessionInfo)
     }
 
+    /// Server-supplied reasons and fallbacks explaining why no session could be prescribed today.
     struct NoSessionInfo: Equatable {
         let message: String
         let reasons: [String: String]
         let suggestions: [String]
     }
 
+    /// A situation that needs the athlete's decision before the intended workout can be shown.
     enum RecoveryIssue: Equatable {
         case serverActiveWorkout(workoutId: String, sessionType: String?)
         case workoutEndedElsewhere(workoutId: String)
         case prescriptionUnavailable(reason: String)
     }
 
+    /// The result of a server refresh: success, or the message explaining the failure.
     struct RefreshOutcome: Equatable {
         let succeeded: Bool
         let message: String?
@@ -659,6 +668,7 @@ final class AppModel: ObservableObject {
         return try await client.cardioActivity(session: session, weeks: weeks, includeTimeInZone: tiz)
     }
 
+    /// Cardio activity can only be read from a paired server.
     enum CardioOverviewError: LocalizedError {
         case notPaired
         var errorDescription: String? { "Pair with the server to see cardio activity." }
@@ -1005,6 +1015,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Restore the pairing on launch, wire the watch callbacks and refresh from the server.
+    ///
+    /// Launch is also the first moment the scene (and the owner's unlock) is available, so a
+    /// capture locked out by a background wake retries here. A workout that was already running
+    /// gets its card back even when the refresh fails.
     func onLaunch() async {
         guard phase == .loading else { return }
         // A model created by a background wake may have been locked out of the capture. This is
@@ -1012,9 +1027,7 @@ final class AppModel: ObservableObject {
         if offlineStorageLocked || offlineRecoveryError != nil {
             retryOfflineRecovery()
         }
-        homeServerText = store.homeServerURL ?? ""
-        awayServerText = store.awayServerURL ?? ""
-        preferHome = store.preferHome
+        loadServerFields()
         updateServerAddressWarning()
         let configuration = store.serverConfiguration
         let token = tokens.load()
@@ -1042,26 +1055,7 @@ final class AppModel: ObservableObject {
         pairedServerURL = baseURL.absoluteString
         pairingLabelText = pairedDevice.label
         phase = .paired
-        if let session {
-            watchPairing.currentWorkout = { [weak self] in self?.activeWorkout }
-            watchPairing.onRelayedWorkout = { [weak self] workout in
-                self?.adoptRelayedWorkout(workout)
-            }
-            watchPairing.onWatchStatus = { [weak self] status in
-                Task { @MainActor in
-                    await self?.settleWatchReconciliation(status)
-                }
-            }
-            watchPairing.onHealthUnsaved = { [weak self] report in
-                Task { @MainActor in
-                    await self?.saveWatchHealthFallback(report)
-                }
-            }
-            watchPairing.onRelayedFormRating = { [weak self] exerciseId, rating in
-                self?.adoptRelayedFormRating(exerciseId: exerciseId, rating: rating)
-            }
-            watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
-        }
+        attachWatchCallbacks()
         // A workout already running when the app opens gets its card back, even when the
         // refresh fails and the locally cached session is all this launch has.
         ensureWorkoutCard()
@@ -1074,6 +1068,41 @@ final class AppModel: ObservableObject {
         if refreshed.succeeded {
             await syncHealthKit()
         }
+    }
+
+    /// Load the stored server fields into the form.
+    /// Load the stored server addresses into the settings form.
+        private func loadServerFields() {
+        homeServerText = store.homeServerURL ?? ""
+        awayServerText = store.awayServerURL ?? ""
+        preferHome = store.preferHome
+    }
+
+    /// Route watch callbacks into the model and start the pairing relay for this session.
+    ///
+    /// Every callback hops to the main actor: watch messages arrive on a background queue, and
+    /// the model's published state must only change on the main actor.
+    /// Route watch callbacks into the model and start the relay for this session.
+        private func attachWatchCallbacks() {
+        guard let session else { return }
+        watchPairing.currentWorkout = { [weak self] in self?.activeWorkout }
+        watchPairing.onRelayedWorkout = { [weak self] workout in
+            self?.adoptRelayedWorkout(workout)
+        }
+        watchPairing.onWatchStatus = { [weak self] status in
+            Task { @MainActor in
+                await self?.settleWatchReconciliation(status)
+            }
+        }
+        watchPairing.onHealthUnsaved = { [weak self] report in
+            Task { @MainActor in
+                await self?.saveWatchHealthFallback(report)
+            }
+        }
+        watchPairing.onRelayedFormRating = { [weak self] exerciseId, rating in
+            self?.adoptRelayedFormRating(exerciseId: exerciseId, rating: rating)
+        }
+        watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
     }
 
     private func chooseServerSelection(
@@ -1100,6 +1129,11 @@ final class AppModel: ObservableObject {
 
     // MARK: Pairing
 
+    /// Pair this device with a server and adopt the resulting session.
+    ///
+    /// Inputs are validated before any network call, so a typo never creates a half-pairing.
+    /// A successful pairing stores the route, device and token together, then refreshes and
+    /// replays the journal before the first Health sync.
     func pair() async {
         guard !isPairing else { return }
         pairingError = nil
@@ -1134,26 +1168,7 @@ final class AppModel: ObservableObject {
                 deviceID: response.device.deviceId,
                 label: response.device.label
             )
-            let prior = store.serverConfiguration
-            if prior.homeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                store.homeServerURL = baseURL.absoluteString
-            } else if prior.awayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                store.awayServerURL = baseURL.absoluteString
-            } else if activeServerRoute == .away {
-                store.awayServerURL = baseURL.absoluteString
-            } else {
-                store.homeServerURL = baseURL.absoluteString
-            }
-            homeServerText = store.homeServerURL ?? ""
-            awayServerText = store.awayServerURL ?? ""
-            preferHome = store.preferHome
-            activeServerRoute = ServerConfiguration.select(
-                homeURL: store.homeServerURL ?? "",
-                awayURL: store.awayServerURL ?? "",
-                preferHome: store.preferHome,
-                homeReachable: nil
-            )?.route ?? .home
-            store.serverURL = baseURL.absoluteString
+            storeServerRoute(baseURL)
             store.device = paired
             device = paired
             pairedServerURL = baseURL.absoluteString
@@ -1179,6 +1194,34 @@ final class AppModel: ObservableObject {
         } catch {
             pairingError = message(for: error)
         }
+    }
+
+    /// Record the paired URL on the route it belongs to without clobbering a configured pair.
+    ///
+    /// The first URL fills the empty home slot, the next fills away; after both exist the
+    /// currently active route is replaced so re-pairing a server updates that route only.
+    /// Record the paired URL on the route it belongs to.
+        private func storeServerRoute(_ baseURL: URL) {
+        let prior = store.serverConfiguration
+        if prior.homeURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            store.homeServerURL = baseURL.absoluteString
+        } else if prior.awayURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            store.awayServerURL = baseURL.absoluteString
+        } else if activeServerRoute == .away {
+            store.awayServerURL = baseURL.absoluteString
+        } else {
+            store.homeServerURL = baseURL.absoluteString
+        }
+        homeServerText = store.homeServerURL ?? ""
+        awayServerText = store.awayServerURL ?? ""
+        preferHome = store.preferHome
+        activeServerRoute = ServerConfiguration.select(
+            homeURL: store.homeServerURL ?? "",
+            awayURL: store.awayServerURL ?? "",
+            preferHome: store.preferHome,
+            homeReachable: nil
+        )?.route ?? .home
+        store.serverURL = baseURL.absoluteString
     }
 
     var serverSelectionSummary: String {
@@ -1240,7 +1283,12 @@ final class AppModel: ObservableObject {
             + "host name. A tailnet or VPN address needs https://."
     }
 
-    func saveServerSettings() async -> Bool {
+    /// Validate and persist the Home/Away server configuration.
+    ///
+    /// A paired device probes the addresses before switching, and the switch is refused while
+    /// offline work is pending because a different server cannot accept it. A pairing-stage
+    /// change only fills the form and selects the route.
+        func saveServerSettings() async -> Bool {
         serverSettingsError = nil
         var home = homeServerText.trimmingCharacters(in: .whitespacesAndNewlines)
         var away = awayServerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1796,72 +1844,12 @@ final class AppModel: ObservableObject {
                 guard let self, self.session != nil else { return }
                 self.reviewNudges = (try? await self.client.nudge(session: session))?.all ?? []
             }
-            // R7: the plan area is rendered from the authoritative read, never from a cached
-            // Today payload (contract section 6). An active workout wins over a plan preview.
-            let planStateResponse = try? await client.planState(session: session)
-            if let planStateResponse {
-                if newToday.activeWorkout == nil {
-                    applyPlanState(planStateResponse)
-                    resumePlanPollingIfNeeded()
-                } else {
-                    // A workout is running, so the preview sheet is showing the workout view.
-                    // Starting consumes the plan, which makes plans/current report none; clearing
-                    // the state here would dismiss the sheet mid-session. The workout owns the
-                    // screen until it ends.
-                    stopPlanPolling()
-                }
-            }
-            let previousActive = activeWorkout
-            var reconciled = previousActive
-            if hasPendingOfflineCapture {
-                // Pending offline work owns the local active-workout view. A completed finish
-                // leaves this nil while failed/conflict operations remain; do not resurrect a
-                // server workout for that state.
-                reconciled = offlineCapture?.activeWorkout
-                workoutRefreshGrace = false
-            } else if let serverActive = newToday.activeWorkout {
-                if previousActive?.workoutId != serverActive.workoutId {
-                    if let previousActive {
-                        WorkoutLiveActivityController.shared.endWorkout(previousActive.workoutId)
-                    }
-                    recoveryIssue = .serverActiveWorkout(
-                        workoutId: serverActive.workoutId,
-                        sessionType: serverActive.sessionType
-                    )
-                }
-                reconciled = serverActive
-                workoutRefreshGrace = false
-            } else if let previousActive, previousActive.status == "in_progress" {
-                if workoutRefreshGrace {
-                    // A mutation just returned an in-progress workout. Keep it for this read;
-                    // the next refresh can still reconcile an externally finished workout.
-                    workoutRefreshGrace = false
-                    reconciled = previousActive
-                } else {
-                    // The server no longer has the workout this session was showing. Do not
-                    // silently keep stale local state; surface it for reconciliation. The
-                    // workout-scoped card belongs to that workout, so it goes with it.
-                    reconciled = nil
-                    WorkoutLiveActivityController.shared.endWorkout(previousActive.workoutId)
-                    recoveryIssue = .workoutEndedElsewhere(
-                        workoutId: previousActive.workoutId
-                    )
-                }
-            } else {
-                reconciled = nil
-                workoutRefreshGrace = false
-            }
+            await refreshPlanArea(newToday: newToday, session: session)
+            let reconciled = reconcileActiveWorkout(newToday: newToday)
             _ = apply(.activeWorkoutChanged(reconciled))
             isOffline = false
             scheduleNudgeRefresh()
-            if !healthKitEnabled {
-                healthKitState = .featureDisabled
-            } else if !canUseHealthKit && !canSyncActivity {
-                healthKitState = .unavailable
-            } else if healthKitState == .featureDisabled || healthKitState == .unavailable {
-                healthKitState = .enabled
-            }
-            healthKitRefreshError = nil
+            settleHealthKitState()
             errorMessage = nil
             return .success
         } catch {
@@ -1872,6 +1860,80 @@ final class AppModel: ObservableObject {
             handle(error)
             return .failure(message(for: error))
         }
+    }
+
+    /// Render the plan area from the authoritative read (contract §6).
+    ///
+    /// A running workout wins: `plans/current` reports none once a start consumes the plan, and
+    /// clearing the state here would dismiss the workout sheet mid-session. A stale cached plan
+    /// must never drive the preview either.
+    /// Render the plan area from the authoritative read, never from the cached Today payload.
+        private func refreshPlanArea(newToday: TodayResponse, session: IOSSession) async {
+        guard let planStateResponse = try? await client.planState(session: session) else {
+            return
+        }
+        if newToday.activeWorkout == nil {
+            applyPlanState(planStateResponse)
+            resumePlanPollingIfNeeded()
+        } else {
+            stopPlanPolling()
+        }
+    }
+
+    /// Decide which active workout the UI should show after a server read.
+    ///
+    /// Pending offline work owns the local view, because a completed finish leaves the server
+    /// with no active workout while failed operations still need attention. Otherwise a
+    /// server-active workout wins; a locally shown workout the server no longer has is
+    /// surfaced for reconciliation rather than silently kept, and the grace window keeps a
+    /// just-returned mutation from being treated as externally ended.
+    private func reconcileActiveWorkout(newToday: TodayResponse) -> WorkoutDetail? {
+        let previousActive = activeWorkout
+        if hasPendingOfflineCapture {
+            workoutRefreshGrace = false
+            return offlineCapture?.activeWorkout
+        }
+        if let serverActive = newToday.activeWorkout {
+            if previousActive?.workoutId != serverActive.workoutId {
+                if let previousActive {
+                    WorkoutLiveActivityController.shared.endWorkout(previousActive.workoutId)
+                }
+                recoveryIssue = .serverActiveWorkout(
+                    workoutId: serverActive.workoutId,
+                    sessionType: serverActive.sessionType
+                )
+            }
+            workoutRefreshGrace = false
+            return serverActive
+        }
+        guard let previousActive, previousActive.status == "in_progress" else {
+            workoutRefreshGrace = false
+            return nil
+        }
+        if workoutRefreshGrace {
+            // A mutation just returned an in-progress workout. Keep it for this read; the next
+            // refresh can still reconcile an externally finished workout.
+            workoutRefreshGrace = false
+            return previousActive
+        }
+        // The server no longer has the workout this session was showing. Do not silently keep
+        // stale local state; surface it for reconciliation. The workout-scoped card belongs to
+        // that workout, so it goes with it.
+        WorkoutLiveActivityController.shared.endWorkout(previousActive.workoutId)
+        recoveryIssue = .workoutEndedElsewhere(workoutId: previousActive.workoutId)
+        return nil
+    }
+
+    /// Reflect Health availability without overriding a real error with a generic state.
+    private func settleHealthKitState() {
+        if !healthKitEnabled {
+            healthKitState = .featureDisabled
+        } else if !canUseHealthKit && !canSyncActivity {
+            healthKitState = .unavailable
+        } else if healthKitState == .featureDisabled || healthKitState == .unavailable {
+            healthKitState = .enabled
+        }
+        healthKitRefreshError = nil
     }
 
     /// A workout was started, changed or ended on the watch and this phone committed it. A
@@ -2650,7 +2712,11 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func runHealthKitImport(session: IOSSession, date: String) async -> Bool {
+    /// Import today's HealthKit bodyweight sample, de-duplicated by its HealthKit UUID.
+    ///
+    /// A transient lock leaves the day unstamped so the next unlock retries; the import lock is
+    /// released before the refresh so a failed GET cannot make an acknowledged POST re-send.
+        private func runHealthKitImport(session: IOSSession, date: String) async -> Bool {
         isImportingHealthKit = true
         healthKitRefreshError = nil
         var lockHeld = false
@@ -2663,13 +2729,9 @@ final class AppModel: ObservableObject {
         lockHeld = true
         discardSupersededHealthKitWrites(session: session)
         do {
-            let selection = try await healthKit.selectBodyweight(now: Date())
-            healthKitSelection = selection
-            guard let sample = selection.payload else {
-                healthKitState = selection.hasStaleSample ? .staleSample : .noEligibleSample
+            guard let sample = try await eligibleBodyweightSample() else {
                 return true
             }
-            healthKitState = .eligibleSample
             // The same weight is not re-posted on every sync. The server keeps the sample by its
             // HealthKit UUID, and a new weigh-in arrives with a new one.
             let sampleKey = Self.bodyweightSampleKey(session: session)
@@ -2697,14 +2759,7 @@ final class AppModel: ObservableObject {
             // recoverable and must not turn a successful POST into a retry.
             lockHeld = false
             releaseImportLock()
-            let outcome = await refresh()
-            if outcome.succeeded {
-                healthKitRefreshError = nil
-            } else {
-                healthKitRefreshError = outcome.message
-                    ?? "Bodyweight was saved, but the authoritative refresh failed."
-            }
-            return outcome.succeeded
+            return await refreshAfterHealthKitWrite()
         } catch {
             if let bodyweight = error as? HealthKitBodyweightError, bodyweight.isTransientLock {
                 // The store cannot be read while the iPhone is locked; the request and the stored
@@ -2719,6 +2774,36 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Resolve the sample to import, or record why there is none.
+    private func eligibleBodyweightSample() async throws -> HealthKitBodyweightSample? {
+        let selection = try await healthKit.selectBodyweight(now: Date())
+        healthKitSelection = selection
+        guard let sample = selection.payload else {
+            healthKitState = selection.hasStaleSample ? .staleSample : .noEligibleSample
+            return nil
+        }
+        healthKitState = .eligibleSample
+        return sample
+    }
+
+    /// Refresh after an acknowledged import without turning a failed GET into a retry.
+    private func refreshAfterHealthKitWrite() async -> Bool {
+        let outcome = await refresh()
+        if outcome.succeeded {
+            healthKitRefreshError = nil
+        } else {
+            healthKitRefreshError = outcome.message
+                ?? "Bodyweight was saved, but the authoritative refresh failed."
+        }
+        return outcome.succeeded
+    }
+
+    /// Request a prescription and wait for the server's background build to settle.
+    ///
+    /// The request is acknowledged as queued, so the model publishes the generating card and
+    /// polls `plans/current`; the athlete is never blocked and "Stop waiting"/expiry cancels the
+    /// poll. A decision the server still needs is surfaced as a distinct state, never a generic
+    /// failure.
     func issuePrescription(
         confirmations: [String: Bool]? = nil,
         scheduledDeloadDecision: ScheduledDeloadDecisionRequest? = nil,
@@ -2756,17 +2841,7 @@ final class AppModel: ObservableObject {
                 session: session,
                 idempotencyKey: idempotencyKey
             )
-            planSettings = ack.settings ?? settings
-            planExecutionID = ack.executionId ?? planExecutionID
-            prescriptionState = .generating(
-                PlanProgress(
-                    issuedPlanId: ack.issuedPlanId,
-                    status: ack.status,
-                    elapsedSeconds: 0,
-                    settings: planSettings
-                )
-            )
-            startPlanPolling()
+            adoptPlanAcknowledgement(ack, fallbackSettings: settings)
             // Wait for the request to settle. The UI is not blocked — the model publishes the
             // generating card while this awaits — and "Stop waiting"/expiry cancels the poll.
             await planPollTask?.value
@@ -2776,29 +2851,54 @@ final class AppModel: ObservableObject {
                 handle(error)
                 return
             }
-            switch error.code {
-            case "illness_decision_required":
-                prescriptionState = .illnessDecisionRequired(error.details ?? [:])
-            case "confirmation_required":
-                prescriptionState = .confirmationRequired(error.details ?? [:])
-            case "no_session_available":
-                let details = error.details ?? [:]
-                let reasons = details["reasons"]?.objectValue?
-                    .compactMapValues { $0.stringValue } ?? [:]
-                let suggestions = details["suggestions"]?.arrayValue?
-                    .compactMap { $0.stringValue } ?? []
-                prescriptionState = .noSessionAvailable(
-                    NoSessionInfo(
-                        message: message(for: error),
-                        reasons: reasons,
-                        suggestions: suggestions
-                    )
-                )
-            default:
-                handleMutation(error)
-                prescriptionState = .failed(message(for: error))
-            }
+            applyPrescriptionError(error)
         } catch {
+            handleMutation(error)
+            prescriptionState = .failed(message(for: error))
+        }
+    }
+
+    /// Publish the queued request and begin polling for the built plan.
+    private func adoptPlanAcknowledgement(
+        _ ack: PlanRequestAck, fallbackSettings: PlanSettings
+    ) {
+        planSettings = ack.settings ?? fallbackSettings
+        planExecutionID = ack.executionId ?? planExecutionID
+        prescriptionState = .generating(
+            PlanProgress(
+                issuedPlanId: ack.issuedPlanId,
+                status: ack.status,
+                elapsedSeconds: 0,
+                settings: planSettings
+            )
+        )
+        startPlanPolling()
+    }
+
+    /// Translate a plan-request rejection into the state the Today screen renders.
+    ///
+    /// A required athlete decision is not an error: it is a prompt, so it gets its own state
+    /// with the server's details rather than a generic failure banner.
+    private func applyPrescriptionError(_ error: APIError) {
+        switch error.code {
+        case "illness_decision_required":
+            prescriptionState = .illnessDecisionRequired(error.details ?? [:])
+        case "confirmation_required":
+            prescriptionState = .confirmationRequired(error.details ?? [:])
+        case "no_session_available":
+            let details = error.details ?? [:]
+            let reasons = details["reasons"]?.objectValue?
+                .compactMapValues { $0.stringValue } ?? [:]
+            let suggestions = details["suggestions"]?.arrayValue?
+                .compactMap { $0.stringValue } ?? []
+            prescriptionState = .noSessionAvailable(
+                NoSessionInfo(
+                    message: message(for: error),
+                    reasons: reasons,
+                    suggestions: suggestions
+                )
+            )
+        default:
             handleMutation(error)
             prescriptionState = .failed(message(for: error))
         }
@@ -2993,7 +3093,11 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func startWorkout(idempotencyKey: String) async -> Bool {
+    /// Start the issued plan and apply the local consequences of the acknowledged start.
+    ///
+    /// A cached plan sends the athlete's recorded start; a transport failure with a known
+    /// execution id queues the start locally instead of losing it.
+        func startWorkout(idempotencyKey: String) async -> Bool {
         guard !isSaving, let session, case .issued(let issued) = prescriptionState else {
             return false
         }
@@ -3018,72 +3122,99 @@ final class AppModel: ObservableObject {
                 idempotencyKey: idempotencyKey
             )
             _ = apply(.operationSucceeded(workout))
-            await automation.handle(.started, sessionID: workout.workoutId)
-            let catalogue = issued.loadCatalogue ?? loadCatalogue
-            clearOfflineCaptureAfterServerCompletion()
-            clearCachedPlan()
-            if let catalogue {
-                offlineCapture = try? offlineStore.setActiveCatalogue(catalogue)
-            }
-            persistActiveWorkout()
-            WorkoutLiveActivityController.shared.startActive(
-                source: .phone,
-                workoutId: workout.workoutId
-            )
-            recoveryIssue = nil
-            workoutRefreshGrace = true
-            await refresh()
-            // The start can race the scene becoming active; this is the first safe retry.
-            ensureWorkoutCard()
-            // A workout started here is the pairing's workout: tell the watch to continue it
-            // instead of offering a second start the server would refuse.
-            _ = watchPairing.pushStartedWorkout(activeWorkout ?? workout)
-            healthKitWorkoutNotice = nil
-            // The plan is consumed by the start. Clear the ready state after reconciliation so a
-            // stale fake/current plan read cannot put the start affordance back on Today.
-            prescriptionState = .idle
-            RestNotificationManager.shared.requestAuthorizationIfNeeded()
+            await applyStartedWorkout(workout, issued: issued)
             return true
         } catch {
-            if let api = error as? APIError, api.isAuthenticationFailure {
-                handle(error)
-                return false
-            }
-            if let api = error as? APIError {
-                if api.isTransport,
-                   let executionID = (issued.executionID ?? planExecutionID),
-                   !executionID.isEmpty,
-                   await queueStart(
-                        issued: issued,
-                        executionID: executionID,
-                        startedAt: recordedStart,
-                        idempotencyKey: idempotencyKey
-                   ) {
-                    RestNotificationManager.shared.requestAuthorizationIfNeeded()
-                    return true
-                }
-                let code = api.code ?? ""
-                if code == "plan_not_bindable" {
-                    prescriptionState = .idle
-                    clearCachedPlan()
-                    recoveryIssue = .prescriptionUnavailable(
-                        reason: "This plan has no execution id. Request a fresh workout."
-                    )
-                } else if ["plan_consumed", "plan_expired", "plan_superseded"].contains(code) {
-                    prescriptionState = .idle
-                    clearCachedPlan()
-                    recoveryIssue = .prescriptionUnavailable(
-                        reason: "This prescription is no longer available. Refresh to load the current server state."
-                    )
-                    await refresh()
-                } else if code == "workout_active" {
-                    prescriptionState = .idle
-                    await refresh()
-                }
-            }
-            handleMutation(error)
+            return await handleStartFailure(
+                error,
+                issued: issued,
+                recordedStart: recordedStart,
+                idempotencyKey: idempotencyKey
+            )
+        }
+    }
+
+    /// Apply every local consequence of a server-acknowledged start.
+    ///
+    /// The order matters: the plan is consumed only after reconciliation has been requested, so
+    /// a stale plan read cannot put the start affordance back on Today. Clearing the cached
+    /// plan before persisting the catalogue would lose the load prefill the watch relies on.
+    private func applyStartedWorkout(
+        _ workout: WorkoutDetail, issued: IssuedPlanResponse
+    ) async {
+        await automation.handle(.started, sessionID: workout.workoutId)
+        let catalogue = issued.loadCatalogue ?? loadCatalogue
+        clearOfflineCaptureAfterServerCompletion()
+        clearCachedPlan()
+        if let catalogue {
+            offlineCapture = try? offlineStore.setActiveCatalogue(catalogue)
+        }
+        persistActiveWorkout()
+        WorkoutLiveActivityController.shared.startActive(
+            source: .phone,
+            workoutId: workout.workoutId
+        )
+        recoveryIssue = nil
+        workoutRefreshGrace = true
+        await refresh()
+        // The start can race the scene becoming active; this is the first safe retry.
+        ensureWorkoutCard()
+        // A workout started here is the pairing's workout: tell the watch to continue it
+        // instead of offering a second start the server would refuse.
+        _ = watchPairing.pushStartedWorkout(activeWorkout ?? workout)
+        healthKitWorkoutNotice = nil
+        prescriptionState = .idle
+        RestNotificationManager.shared.requestAuthorizationIfNeeded()
+    }
+
+    /// Apply the start-failure policy. A transport failure with a known execution id is queued
+    /// locally; a consumed or superseded plan clears the ready state; authentication is handled
+    /// by the shared auth path.
+    /// Apply the start-failure policy.
+        private func handleStartFailure(
+        _ error: Error,
+        issued: IssuedPlanResponse,
+        recordedStart: Date,
+        idempotencyKey: String
+    ) async -> Bool {
+        if let api = error as? APIError, api.isAuthenticationFailure {
+            handle(error)
             return false
         }
+        if let api = error as? APIError {
+            if api.isTransport,
+               let executionID = (issued.executionID ?? planExecutionID),
+               !executionID.isEmpty,
+               await queueStart(
+                    issued: issued,
+                    executionID: executionID,
+                    startedAt: recordedStart,
+                    idempotencyKey: idempotencyKey
+               ) {
+                RestNotificationManager.shared.requestAuthorizationIfNeeded()
+                return true
+            }
+            let code = api.code ?? ""
+            if code == "plan_not_bindable" {
+                prescriptionState = .idle
+                clearCachedPlan()
+                recoveryIssue = .prescriptionUnavailable(
+                    reason: "This plan has no execution id. Request a fresh workout."
+                )
+            } else if ["plan_consumed", "plan_expired", "plan_superseded"].contains(code) {
+                prescriptionState = .idle
+                clearCachedPlan()
+                recoveryIssue = .prescriptionUnavailable(
+                    reason: "This prescription is no longer available. Refresh to load the current server state."
+                )
+                await refresh()
+            } else if code == "workout_active" {
+                prescriptionState = .idle
+                await refresh()
+            }
+        }
+        handleMutation(error)
+        return false
     }
 
     func addSet(_ body: AddSetRequest, idempotencyKey: String) async -> Bool {
@@ -3408,7 +3539,11 @@ final class AppModel: ObservableObject {
     /// Appends a phone-authored substitution or addition and refreshes the execution view.
     /// A catalogue value is verified against the issued snapshot; a catalogue miss sends the
     /// version with no value; no catalogue sends neither and the server solves (DEC-RESOLVER-23).
-    func recordExecutionChange(
+    /// Record one substitution or addition and return whether it is now durable.
+    ///
+    /// The change is shown optimistically before the request. An ambiguous failure keeps it and
+    /// syncs later; a definitive rejection stays visible as unresolved rather than reverting.
+        func recordExecutionChange(
         workoutId: String,
         planItemIndex: Int? = nil,
         afterItemIndex: Int? = nil,
@@ -3422,32 +3557,14 @@ final class AppModel: ObservableObject {
         guard permitsMutation(kind: .executionChange, operationId: idempotencyKey) else {
             return false
         }
-        let prefill = cataloguePrefill(
-            exerciseId: exerciseId,
-            planItemIndex: planItemIndex,
-            repsLow: repsLow,
-            repsHigh: repsHigh,
-            rirTarget: rirTarget
-        )
-        if let prefill, let load = prefill.loadKg {
-            logger.debug("prefill \(exerciseId, privacy: .public): \(load, privacy: .public) kg (\(prefill.reason, privacy: .public))")
-        } else if let prefill {
-            logger.notice("prefill unavailable for \(exerciseId, privacy: .public): \(prefill.reason, privacy: .public)")
-        }
-        let body = ExecutionChangeRequest(
-            eventId: idempotencyKey,
-            change: planItemIndex == nil ? "addition" : "substitution",
+        let body = executionChangeRequest(
             planItemIndex: planItemIndex,
             afterItemIndex: afterItemIndex,
             exerciseId: exerciseId,
             repsLow: repsLow,
             repsHigh: repsHigh,
             rirTarget: rirTarget,
-            prefillLoadKg: prefill?.loadKg,
-            // A version with no value records a catalogue miss; with no catalogue at all both
-            // stay nil and the server solves. There is no legacy request flag.
-            prefillCatalogueVersion: loadCatalogue?.version,
-            prefillAsOf: loadCatalogue?.asOf
+            idempotencyKey: idempotencyKey
         )
         let local = localExecutionChange(
             workoutId: workoutId,
@@ -3481,26 +3598,81 @@ final class AppModel: ObservableObject {
             pushExecutionToWatch()
             return true
         } catch {
-            // A transport, decoding or 5xx failure keeps the optimistic row and the journal
-            // entry: the server may have committed the change even though no usable answer
-            // came back. The athlete sees the change now; it syncs when the server is
-            // reachable. Only a definitive 4xx is a rejection.
-            if Self.isAmbiguous(error) {
-                isOffline = true
-                mutationError = "Saved on this iPhone; it will sync when the server is reachable."
-                refreshPendingMutations()
-                scheduleMutationRetry()
-                pushExecutionToWatch()
-                return local != nil
-            }
-            // A server rejection is not silently reverted: the row stays visible as unresolved
-            // and the error explains why.
-            markLocalExecutionChange(operationId: idempotencyKey, state: "rejected")
-            refreshPendingMutations()
-            pushExecutionToWatch()
-            handleMutation(error)
-            return false
+            return handleExecutionChangeFailure(
+                error,
+                workoutId: workoutId,
+                idempotencyKey: idempotencyKey,
+                hasLocalChange: local != nil
+            )
         }
+    }
+
+    /// Build the wire request for a substitution or addition, including the cached catalogue
+    /// prefill the server verifies against its own snapshot.
+    /// Build the wire request for a substitution or addition.
+        private func executionChangeRequest(
+        planItemIndex: Int?,
+        afterItemIndex: Int?,
+        exerciseId: String,
+        repsLow: Int?,
+        repsHigh: Int?,
+        rirTarget: Int?,
+        idempotencyKey: String
+    ) -> ExecutionChangeRequest {
+        let prefill = cataloguePrefill(
+            exerciseId: exerciseId,
+            planItemIndex: planItemIndex,
+            repsLow: repsLow,
+            repsHigh: repsHigh,
+            rirTarget: rirTarget
+        )
+        if let prefill, let load = prefill.loadKg {
+            logger.debug("prefill \(exerciseId, privacy: .public): \(load, privacy: .public) kg (\(prefill.reason, privacy: .public))")
+        } else if let prefill {
+            logger.notice("prefill unavailable for \(exerciseId, privacy: .public): \(prefill.reason, privacy: .public)")
+        }
+        return ExecutionChangeRequest(
+            eventId: idempotencyKey,
+            change: planItemIndex == nil ? "addition" : "substitution",
+            planItemIndex: planItemIndex,
+            afterItemIndex: afterItemIndex,
+            exerciseId: exerciseId,
+            repsLow: repsLow,
+            repsHigh: repsHigh,
+            rirTarget: rirTarget,
+            prefillLoadKg: prefill?.loadKg,
+            // A version with no value records a catalogue miss; with no catalogue at all both
+            // stay nil and the server solves. There is no legacy request flag.
+            prefillCatalogueVersion: loadCatalogue?.version,
+            prefillAsOf: loadCatalogue?.asOf
+        )
+    }
+
+    /// Apply the failure policy for a plan change.
+    ///
+    /// A transport, decoding or 5xx failure keeps the optimistic row and the journal entry: the
+    /// server may have committed the change even though no usable answer came back. The athlete
+    /// sees the change now; it syncs when the server is reachable. Only a definitive 4xx is a
+    /// rejection, and it stays visible as unresolved rather than being silently reverted.
+    private func handleExecutionChangeFailure(
+        _ error: Error,
+        workoutId: String,
+        idempotencyKey: String,
+        hasLocalChange: Bool
+    ) -> Bool {
+        if Self.isAmbiguous(error) {
+            isOffline = true
+            mutationError = "Saved on this iPhone; it will sync when the server is reachable."
+            refreshPendingMutations()
+            scheduleMutationRetry()
+            pushExecutionToWatch()
+            return hasLocalChange
+        }
+        markLocalExecutionChange(operationId: idempotencyKey, state: "rejected")
+        refreshPendingMutations()
+        pushExecutionToWatch()
+        handleMutation(error)
+        return false
     }
 
     private func localExecutionChange(
@@ -3686,7 +3858,12 @@ final class AppModel: ObservableObject {
         return false
     }
 
-    func completeWorkoutWithOutcome(
+    /// Finish the workout and report how it was accepted.
+    ///
+    /// When the watch is unreachable or still holds unsent sets, the finish is queued durably
+    /// and the server keeps a reconciliation window. A watch that owns Health keeps the Health
+    /// save, so the phone never writes a second sample-less record.
+        func completeWorkoutWithOutcome(
         _ request: CompleteWorkoutRequest,
         idempotencyKey: String
     ) async -> WorkoutCompletionOutcome? {
@@ -3720,18 +3897,10 @@ final class AppModel: ObservableObject {
         if offlineCaptureActive {
             restTimer.dismiss()
             WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
-            let queued = queueFinish(body, idempotencyKey: idempotencyKey, workout: workout)
-            if queued {
-                let handedOff = notifyWatchOfFinish(
-                    workout.workoutId, body: body, saveHealth: watchOwnsHealth
-                )
-                await savePhoneHealthKit(
-                    workout: workout,
-                    endedAt: body.endedAt,
-                    watchOwnsHealth: watchOwnsHealth && handedOff
-                )
-                await automation.handle(.ended, sessionID: workout.workoutId)
-            }
+            let queued = await queueFinishAndHandOff(
+                body, idempotencyKey: idempotencyKey, workout: workout,
+                watchOwnsHealth: watchOwnsHealth
+            )
             return queued ? .durablyQueued : nil
         }
         guard permitsMutation(kind: .completeWorkout, operationId: idempotencyKey) else {
@@ -3747,39 +3916,17 @@ final class AppModel: ObservableObject {
                 idempotencyKey: idempotencyKey
             )
             _ = apply(.operationSucceeded(updated))
-            let handedOff = notifyWatchOfFinish(
-                workout.workoutId, body: body, saveHealth: watchOwnsHealth
+            await applyServerCompletion(
+                updated, body: body, watchOwnsHealth: watchOwnsHealth
             )
-            await savePhoneHealthKit(
-                workout: updated,
-                endedAt: body.endedAt,
-                watchOwnsHealth: watchOwnsHealth && handedOff
-            )
-            await automation.handle(.ended, sessionID: workout.workoutId)
-            recoveryIssue = nil
-            workoutRefreshGrace = false
-            restTimer.dismiss()
-            WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
-            clearOfflineCaptureAfterServerCompletion()
-            nudges.recordSessionCompleted()
-            await refresh()
-            await loadHistory(reset: true)
             return .serverAcknowledged(updated)
         } catch {
             if shouldQueueOffline(error) {
                 client.discardPendingOperation(idempotencyKey)
-                let queued = queueFinish(body, idempotencyKey: idempotencyKey, workout: workout)
-                if queued {
-                    let handedOff = notifyWatchOfFinish(
-                        workout.workoutId, body: body, saveHealth: watchOwnsHealth
-                    )
-                    await savePhoneHealthKit(
-                        workout: workout,
-                        endedAt: body.endedAt,
-                        watchOwnsHealth: watchOwnsHealth && handedOff
-                    )
-                    await automation.handle(.ended, sessionID: workout.workoutId)
-                }
+                let queued = await queueFinishAndHandOff(
+                    body, idempotencyKey: idempotencyKey, workout: workout,
+                    watchOwnsHealth: watchOwnsHealth
+                )
                 return queued ? .durablyQueued : nil
             }
             if let api = error as? APIError,
@@ -3789,6 +3936,62 @@ final class AppModel: ObservableObject {
             handleMutation(error)
             return nil
         }
+    }
+
+    /// Queue a finish and apply the local aftermath shared by the offline path and the
+    /// fallback that runs when the server cannot be reached.
+    ///
+    /// The message is local and queued, so it works with the server offline. Returns false when
+    /// the queue itself refused the body.
+    /// Apply the local aftermath of a server-acknowledged finish.
+    ///
+    /// Order matters: the watch is handed the end before the phone decides about Health, so a
+    /// watch that owns the record is never duplicated; the live activity ends and the offline
+    /// capture clears before the authoritative refresh, so the next read cannot resurrect the
+    /// finished session.
+    private func applyServerCompletion(
+        _ workout: WorkoutDetail,
+        body: CompleteWorkoutRequest,
+        watchOwnsHealth: Bool
+    ) async {
+        let handedOff = notifyWatchOfFinish(
+            workout.workoutId, body: body, saveHealth: watchOwnsHealth
+        )
+        await savePhoneHealthKit(
+            workout: workout,
+            endedAt: body.endedAt,
+            watchOwnsHealth: watchOwnsHealth && handedOff
+        )
+        await automation.handle(.ended, sessionID: workout.workoutId)
+        recoveryIssue = nil
+        workoutRefreshGrace = false
+        restTimer.dismiss()
+        WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
+        clearOfflineCaptureAfterServerCompletion()
+        nudges.recordSessionCompleted()
+        await refresh()
+        await loadHistory(reset: true)
+    }
+
+    /// Queue a finish and apply the local aftermath shared by both offline paths.
+        private func queueFinishAndHandOff(
+        _ body: CompleteWorkoutRequest,
+        idempotencyKey: String,
+        workout: WorkoutDetail,
+        watchOwnsHealth: Bool
+    ) async -> Bool {
+        let queued = queueFinish(body, idempotencyKey: idempotencyKey, workout: workout)
+        guard queued else { return false }
+        let handedOff = notifyWatchOfFinish(
+            workout.workoutId, body: body, saveHealth: watchOwnsHealth
+        )
+        await savePhoneHealthKit(
+            workout: workout,
+            endedAt: body.endedAt,
+            watchOwnsHealth: watchOwnsHealth && handedOff
+        )
+        await automation.handle(.ended, sessionID: workout.workoutId)
+        return true
     }
 
     /// Stops the watch and, when it recorded the session, hands the Health save to it. The
@@ -4067,7 +4270,12 @@ final class AppModel: ObservableObject {
     /// Accepts any JSON object; the replayed upload's payload is not needed here.
     private struct JournalReplayAck: Decodable {}
 
-    func recoverPendingMutations() async {
+    /// Replay the journaled mutations the server may not have received yet.
+    ///
+    /// Ambiguous failures keep the optimistic row and the journal entry for a later retry;
+    /// definitive rejections stay visible as unresolved. A replayed set or plan change is
+    /// pushed to the watch so both devices agree before the next action.
+        func recoverPendingMutations() async {
         guard let session, !isRecovering, !isSaving else { return }
         let entries = client.pendingMutations(for: session)
         pendingMutations = entries
@@ -4101,74 +4309,13 @@ final class AppModel: ObservableObject {
                 continue
             }
             do {
-                switch entry.kind {
-                case .healthkitBodyweight:
-                    let _: HealthKitBodyweightUploadResult = try await client.replay(
-                        entry, session: session
-                    )
-                case .explain:
-                    let _: EmptyResponse = try await client.replay(entry, session: session)
-                case .prescription:
-                    // The journal only proves the request was accepted. A Phase 2 receipt may
-                    // still return the old synchronous body, so decode the shared field only
-                    // and let the authoritative read decide what to show.
-                    let ack: PlanAckEnvelope = try await client.replay(entry, session: session)
-                    _ = ack
-                    await reconcilePlanState()
-                case .startWorkout, .addSet, .removeSet, .updateSet, .rateForm:
-                    activeWorkout = try await client.replay(entry, session: session)
-                    workoutRefreshGrace = true
-                    // A replayed set reached the server now, so the watch must see it now.
-                    pendingWatchPush = !pushExecutionToWatch()
-                case .executionChange:
-                    let response: ExecutionChangeResponse = try await client.replay(
-                        entry, session: session
-                    )
-                    executionView = response.execution
-                    removeLocalExecutionChange(operationId: entry.operationId)
-                    if executionChangeRejection?.workoutID == (entry.targetId ?? "") {
-                        executionChangeRejection = nil
-                    }
-                    // A replayed change has not been sent to the watch yet: the direct path
-                    // pushes after the server accepts it, but recovery bypassed that path.
-                    pendingWatchPush = !pushExecutionToWatch()
-                case .completeWorkout, .abandonWorkout:
-                    activeWorkout = try await client.replay(entry, session: session)
-                    workoutRefreshGrace = false
-                case .reconciliation:
-                    let _: JournalReplayAck = try await client.replay(entry, session: session)
-                case .illness:
-                    // The journal only proves the write was sent. Decode the acknowledgement so a
-                    // replayed episode start or end resolves; the authoritative read below
-                    // refreshes the episode shown on Today.
-                    let _: IllnessResponse = try await client.replay(entry, session: session)
-                case .executionEvents, .healthkitActivity:
-                    // Both are idempotent batch uploads. Leaving them unreplayed stranded the
-                    // entry forever and blocked every later write; replay resolves it, and a
-                    // rejected batch is removed by the journal failure rules.
-                    let _: JournalReplayAck = try await client.replay(entry, session: session)
+                if let pushOwed = try await replayMutation(entry, session: session) {
+                    pendingWatchPush = pushOwed
                 }
             } catch let api as APIError {
-                if entry.kind == .executionChange,
-                   !Self.isAmbiguous(api),
-                   !api.isAuthenticationFailure {
-                    markLocalExecutionChange(operationId: entry.operationId, state: "rejected")
-                    executionChangeRejection = ExecutionChangeRejection(
-                        workoutID: entry.targetId ?? "",
-                        message: api.errorDescription
-                            ?? "The plan change could not be applied."
-                    )
-                }
-                if api.code == "idempotency_conflict" {
-                    message = "A pending \(entry.kind.label.lowercased()) conflicts with a previous request. Discard it and refresh."
-                    break
-                }
-                if !Self.isAmbiguous(api) {
-                    message = api.errorDescription
-                    continue
-                }
-                message = api.errorDescription
-                break
+                let outcome = mutationFailureOutcome(api, entry: entry)
+                message = outcome.message
+                if outcome.stop { break }
             } catch {
                 message = self.message(for: error)
                 break
@@ -4190,6 +4337,96 @@ final class AppModel: ObservableObject {
         if pendingWatchPush {
             _ = pushExecutionToWatch()
         }
+    }
+
+    /// Replay one journal entry.
+    ///
+    /// Returns `nil` when the entry does not affect the watch push, or the new
+    /// `pendingWatchPush` value when it does. The distinction preserves the original rule:
+    /// only a replay that reaches the server may change whether a push is still owed.
+    private func replayMutation(
+        _ entry: PendingMutation, session: IOSSession
+    ) async throws -> Bool? {
+        switch entry.kind {
+        case .healthkitBodyweight:
+            let _: HealthKitBodyweightUploadResult = try await client.replay(
+                entry, session: session
+            )
+            return nil
+        case .explain:
+            let _: EmptyResponse = try await client.replay(entry, session: session)
+            return nil
+        case .prescription:
+            // The journal only proves the request was accepted. A Phase 2 receipt may still
+            // return the old synchronous body, so decode the shared field only and let the
+            // authoritative read decide what to show.
+            let ack: PlanAckEnvelope = try await client.replay(entry, session: session)
+            _ = ack
+            await reconcilePlanState()
+            return nil
+        case .startWorkout, .addSet, .removeSet, .updateSet, .rateForm:
+            activeWorkout = try await client.replay(entry, session: session)
+            workoutRefreshGrace = true
+            // A replayed set reached the server now, so the watch must see it now.
+            return !pushExecutionToWatch()
+        case .executionChange:
+            let response: ExecutionChangeResponse = try await client.replay(
+                entry, session: session
+            )
+            executionView = response.execution
+            removeLocalExecutionChange(operationId: entry.operationId)
+            if executionChangeRejection?.workoutID == (entry.targetId ?? "") {
+                executionChangeRejection = nil
+            }
+            // A replayed change has not been sent to the watch yet: the direct path pushes
+            // after the server accepts it, but recovery bypassed that path.
+            return !pushExecutionToWatch()
+        case .completeWorkout, .abandonWorkout:
+            activeWorkout = try await client.replay(entry, session: session)
+            workoutRefreshGrace = false
+            return nil
+        case .reconciliation:
+            let _: JournalReplayAck = try await client.replay(entry, session: session)
+            return nil
+        case .illness:
+            // The journal only proves the write was sent. Decode the acknowledgement so a
+            // replayed episode start or end resolves; the authoritative read refreshes the
+            // episode shown on Today.
+            let _: IllnessResponse = try await client.replay(entry, session: session)
+            return nil
+        case .executionEvents, .healthkitActivity:
+            // Both are idempotent batch uploads. Leaving them unreplayed stranded the entry
+            // forever and blocked every later write; replay resolves it, and a rejected batch
+            // is removed by the journal failure rules.
+            let _: JournalReplayAck = try await client.replay(entry, session: session)
+            return nil
+        }
+    }
+
+    /// Map one replay failure to the recovery message and whether the loop must stop.
+    private func mutationFailureOutcome(
+        _ api: APIError, entry: PendingMutation
+    ) -> (message: String?, stop: Bool) {
+        if entry.kind == .executionChange,
+           !Self.isAmbiguous(api),
+           !api.isAuthenticationFailure {
+            markLocalExecutionChange(operationId: entry.operationId, state: "rejected")
+            executionChangeRejection = ExecutionChangeRejection(
+                workoutID: entry.targetId ?? "",
+                message: api.errorDescription
+                    ?? "The plan change could not be applied."
+            )
+        }
+        if api.code == "idempotency_conflict" {
+            return (
+                "A pending \(entry.kind.label.lowercased()) conflicts with a previous request. Discard it and refresh.",
+                true
+            )
+        }
+        if !Self.isAmbiguous(api) {
+            return (api.errorDescription, false)
+        }
+        return (api.errorDescription, true)
     }
 
     func retryPendingMutations() async {
@@ -4342,7 +4579,11 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    private func queueAddSet(
+    /// Queue one set locally with a stable id, so the UI can show it before the server has it.
+    ///
+    /// The local set id is minted by the offline store and carried in the operation, which is
+    /// what lets the replay replace the placeholder instead of adding a duplicate.
+        private func queueAddSet(
         _ body: AddSetRequest,
         idempotencyKey: String,
         workout: WorkoutDetail
@@ -4548,7 +4789,12 @@ final class AppModel: ObservableObject {
         return candidate
     }
 
-    func syncOfflineCapture() async {
+    /// Replay the mutation journal, then flush the offline outbox to the server.
+    ///
+    /// Journaled writes go first because a substitution precedes the sets logged against it.
+    /// An offline start binds the plan's execution id before anything references it. Anything
+    /// that cannot replay is kept and surfaced; it is never silently discarded.
+        func syncOfflineCapture() async {
         guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return }
         // A journaled write precedes any outbox operation that depends on it (a substitution
         // precedes the sets logged against it). Replay it first; flushing the outbox ahead of it
@@ -4568,27 +4814,7 @@ final class AppModel: ObservableObject {
         defer { isSyncingOffline = false }
         do {
             // An offline start must bind the plan's execution id before any set references it.
-            if let start = pendingOfflineOperations.first(where: {
-                $0.kind == .start && $0.isReplayable(now: Date())
-            }), case .start(let body) = start.body {
-                let detail = try await client.startWorkout(
-                    issuedPlanId: body.issuedPlanId,
-                    executionId: body.executionId,
-                    startedAt: body.startedAt,
-                    session: session,
-                    idempotencyKey: start.operationId
-                )
-                activeWorkout = detail
-                let catalogue = offlineCapture?.cachedPlan?.loadCatalogue
-                offlineCapture = try offlineStore.remove(start.operationId)
-                offlineCapture = try offlineStore.setActiveWorkout(detail)
-                if let catalogue {
-                    offlineCapture = try offlineStore.setActiveCatalogue(catalogue)
-                }
-                offlineCapture = try offlineStore.setCachedPlan(nil)
-                planExecutionID = nil
-                planIsFromCache = false
-            }
+            try await replayPendingStart(session: session)
             let serverToday = try await client.today(session: session)
             guard let serverActive = serverToday.activeWorkout,
                   serverActive.workoutId == cached.workoutId else {
@@ -4597,128 +4823,184 @@ final class AppModel: ObservableObject {
             }
             for operation in pendingOfflineOperations {
                 if operation.state == .expired {
-                    if operation.kind == .rateForm {
-                        continue
-                    }
-                    offlineSyncError = "An offline operation is older than the 28-day replay window. Reconcile or discard it before continuing."
-                    break
-                }
-                if operation.state == .failed {
+                    if stopReplayForExpired(operation) { break }
                     continue
                 }
-                if operation.state == .conflict {
-                    break
-                }
+                if operation.state == .failed { continue }
+                if operation.state == .conflict { break }
                 if !operation.isReplayable(now: Date()) {
-                    offlineCapture = try? offlineStore.updateState(
-                        operationId: operation.operationId,
-                        state: .expired,
-                        error: "Older than the 28-day replay window; reconcile or discard it."
-                    )
-                    if operation.kind == .rateForm { continue }
-                    offlineSyncError = "An offline operation is older than the 28-day replay window. Reconcile or discard it before continuing."
-                    break
+                    if expireUnreplayable(operation) { break }
+                    continue
                 }
                 _ = try offlineStore.markAttempted(operation.operationId)
                 do {
-                    switch operation.body {
-                    case .start:
-                        // A start is handled before the server-active check above; reaching
-                        // here means it was already acknowledged and removed.
-                        offlineCapture = try offlineStore.remove(operation.operationId)
-                    case .addSet(let body):
-                        let updated = try await client.addSet(
-                            workoutId: operation.workoutId,
-                            body: body,
-                            session: session,
-                            idempotencyKey: operation.operationId,
-                            journaling: false
-                        )
-                        activeWorkout = updated
-                        offlineCapture = try offlineStore.remove(operation.operationId)
-                        offlineCapture = try offlineStore.setActiveWorkout(updated)
-                    case .executionEvents(let events):
-                        _ = try await client.submitExecutionEvents(
-                            workoutId: operation.workoutId,
-                            events: events,
-                            session: session,
-                            idempotencyKey: operation.operationId
-                        )
-                        offlineCapture = try offlineStore.remove(operation.operationId)
-                    case .rateForm(let body):
-                        let updated = try await client.rateForm(
-                            workoutId: operation.workoutId,
-                            body: body,
-                            session: session,
-                            idempotencyKey: operation.operationId,
-                            journaling: false
-                        )
-                        activeWorkout = updated
-                        offlineCapture = try offlineStore.remove(operation.operationId)
-                        offlineCapture = try offlineStore.setActiveWorkout(updated)
-                    case .completeWorkout(let body):
-                        _ = try await client.completeWorkout(
-                            workoutId: operation.workoutId,
-                            body: body,
-                            session: session,
-                            idempotencyKey: operation.operationId,
-                            journaling: false
-                        )
-                        _ = try? offlineStore.remove(operation.operationId)
-                        offlineCapture = try? offlineStore.setActiveWorkout(nil)
-                        activeWorkout = nil
-                        WorkoutLiveActivityController.shared.endWorkout(operation.workoutId)
-                        if hasPendingOfflineCapture {
-                            offlineSyncError = "The workout finished on the server, but some local operations still need attention."
-                        } else {
-                            clearOfflineCaptureAfterServerCompletion()
-                        }
+                    if try await applyOfflineOperation(operation, session: session) {
                         await refresh()
                         await loadHistory(reset: true)
                         return
                     }
                 } catch {
-                    if error is APIError, !shouldQueueOffline(error) {
-                        if operation.kind == .rateForm {
-                            offlineCapture = try? offlineStore.updateState(
-                                operationId: operation.operationId,
-                                state: .failed,
-                                error: message(for: error)
-                            )
-                            continue
-                        }
-                        offlineCapture = try? offlineStore.updateState(
-                            operationId: operation.operationId,
-                            state: .conflict,
-                            error: message(for: error)
-                        )
-                        offlineSyncError = message(for: error)
-                        break
-                    }
-                    _ = try? offlineStore.updateState(
-                        operationId: operation.operationId,
-                        state: .pending,
-                        error: message(for: error)
-                    )
-                    offlineCapture = try? offlineStore.load()
-                    isOffline = true
-                    offlineSyncError = message(for: error)
-                    scheduleOfflineRetry()
-                    break
+                    if handleReplayFailure(error, operation: operation) { break }
                 }
             }
-            offlineCapture = try? offlineStore.load()
-            if !hasPendingOfflineCapture {
-                offlineRetryAttempt = 0
-                offlineRetryTask?.cancel()
-                isOffline = false
-                offlineSyncError = nil
-            } else if offlineSyncError == nil {
-                isOffline = false
-            }
+            finishOfflineSync()
         } catch {
             isOffline = true
             offlineSyncError = message(for: error)
+        }
+    }
+
+    /// Bind an offline start before replaying anything that references its execution id.
+    private func replayPendingStart(session: IOSSession) async throws {
+        guard let start = pendingOfflineOperations.first(where: {
+            $0.kind == .start && $0.isReplayable(now: Date())
+        }), case .start(let body) = start.body else { return }
+        let detail = try await client.startWorkout(
+            issuedPlanId: body.issuedPlanId,
+            executionId: body.executionId,
+            startedAt: body.startedAt,
+            session: session,
+            idempotencyKey: start.operationId
+        )
+        activeWorkout = detail
+        let catalogue = offlineCapture?.cachedPlan?.loadCatalogue
+        offlineCapture = try offlineStore.remove(start.operationId)
+        offlineCapture = try offlineStore.setActiveWorkout(detail)
+        if let catalogue {
+            offlineCapture = try offlineStore.setActiveCatalogue(catalogue)
+        }
+        offlineCapture = try offlineStore.setCachedPlan(nil)
+        planExecutionID = nil
+        planIsFromCache = false
+    }
+
+    /// Return true when this expired operation is the reason replay stops.
+    private func stopReplayForExpired(_ operation: OfflineOperation) -> Bool {
+        if operation.kind == .rateForm { return false }
+        offlineSyncError = "An offline operation is older than the 28-day replay window. Reconcile or discard it before continuing."
+        return true
+    }
+
+    /// Mark an unreplayable operation expired and return true when replay must stop.
+    private func expireUnreplayable(_ operation: OfflineOperation) -> Bool {
+        offlineCapture = try? offlineStore.updateState(
+            operationId: operation.operationId,
+            state: .expired,
+            error: "Older than the 28-day replay window; reconcile or discard it."
+        )
+        if operation.kind == .rateForm { return false }
+        offlineSyncError = "An offline operation is older than the 28-day replay window. Reconcile or discard it before continuing."
+        return true
+    }
+
+    /// Apply one outbox operation. Returns true when it completed the workout, so the caller
+    /// must refresh and stop replaying.
+    private func applyOfflineOperation(
+        _ operation: OfflineOperation, session: IOSSession
+    ) async throws -> Bool {
+        switch operation.body {
+        case .start:
+            // A start is handled before the server-active check above; reaching here means it
+            // was already acknowledged and removed.
+            offlineCapture = try offlineStore.remove(operation.operationId)
+            return false
+        case .addSet(let body):
+            let updated = try await client.addSet(
+                workoutId: operation.workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: operation.operationId,
+                journaling: false
+            )
+            activeWorkout = updated
+            offlineCapture = try offlineStore.remove(operation.operationId)
+            offlineCapture = try offlineStore.setActiveWorkout(updated)
+            return false
+        case .executionEvents(let events):
+            _ = try await client.submitExecutionEvents(
+                workoutId: operation.workoutId,
+                events: events,
+                session: session,
+                idempotencyKey: operation.operationId
+            )
+            offlineCapture = try offlineStore.remove(operation.operationId)
+            return false
+        case .rateForm(let body):
+            let updated = try await client.rateForm(
+                workoutId: operation.workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: operation.operationId,
+                journaling: false
+            )
+            activeWorkout = updated
+            offlineCapture = try offlineStore.remove(operation.operationId)
+            offlineCapture = try offlineStore.setActiveWorkout(updated)
+            return false
+        case .completeWorkout(let body):
+            _ = try await client.completeWorkout(
+                workoutId: operation.workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: operation.operationId,
+                journaling: false
+            )
+            _ = try? offlineStore.remove(operation.operationId)
+            offlineCapture = try? offlineStore.setActiveWorkout(nil)
+            activeWorkout = nil
+            WorkoutLiveActivityController.shared.endWorkout(operation.workoutId)
+            if hasPendingOfflineCapture {
+                offlineSyncError = "The workout finished on the server, but some local operations still need attention."
+            } else {
+                clearOfflineCaptureAfterServerCompletion()
+            }
+            return true
+        }
+    }
+
+    /// Apply the replay policy for one failed operation. Returns true when replay must stop.
+    private func handleReplayFailure(
+        _ error: Error, operation: OfflineOperation
+    ) -> Bool {
+        if error is APIError, !shouldQueueOffline(error) {
+            if operation.kind == .rateForm {
+                offlineCapture = try? offlineStore.updateState(
+                    operationId: operation.operationId,
+                    state: .failed,
+                    error: message(for: error)
+                )
+                return false
+            }
+            offlineCapture = try? offlineStore.updateState(
+                operationId: operation.operationId,
+                state: .conflict,
+                error: message(for: error)
+            )
+            offlineSyncError = message(for: error)
+            return true
+        }
+        _ = try? offlineStore.updateState(
+            operationId: operation.operationId,
+            state: .pending,
+            error: message(for: error)
+        )
+        offlineCapture = try? offlineStore.load()
+        isOffline = true
+        offlineSyncError = message(for: error)
+        scheduleOfflineRetry()
+        return true
+    }
+
+    /// Settle the published offline flags after a replay pass that made no terminal move.
+    private func finishOfflineSync() {
+        offlineCapture = try? offlineStore.load()
+        if !hasPendingOfflineCapture {
+            offlineRetryAttempt = 0
+            offlineRetryTask?.cancel()
+            isOffline = false
+            offlineSyncError = nil
+        } else if offlineSyncError == nil {
+            isOffline = false
         }
     }
 
@@ -5015,7 +5297,28 @@ final class AppModel: ObservableObject {
         forgetLocally(message: nil)
     }
 
+    /// Forget the pairing on this device after a revoked or invalid credential.
+    ///
+    /// Credentials and journals are dropped first so nothing can replay against the old
+    /// session, then every in-memory surface is reset and the app returns to pairing. An
+    /// offline store that cannot be cleared leaves a visible persistence error instead of
+    /// pretending the device is clean.
     private func forgetLocally(message: String?) {
+        revokeCredentials()
+        clearSecuredState()
+        clearOfflineState()
+        resetExerciseState()
+        resetProgressState()
+        resetHealthKitState()
+        pairedServerURL = store.serverURL
+        phase = .pairing
+        errorMessage = nil
+        pairingError = message
+    }
+
+    /// Drop the server-side journal, watch link, token and device identity.
+    /// Drop the server journal, watch link, token and device identity.
+        private func revokeCredentials() {
         if let session {
             client.discardAll(for: session)
         }
@@ -5025,6 +5328,10 @@ final class AppModel: ObservableObject {
         store.clearWatchLink()
         device = nil
         session = nil
+    }
+
+    /// Clear every authenticated read that belonged to the old pairing.
+    private func clearSecuredState() {
         bootstrap = nil
         today = nil
         reviewNudges = []
@@ -5034,6 +5341,10 @@ final class AppModel: ObservableObject {
         hasLoadedHistory = false
         WorkoutLiveActivityController.shared.endAll()
         activeWorkout = nil
+    }
+
+    /// Clear the offline store and reload it so the UI reflects the real disk state.
+    private func clearOfflineState() {
         var cleared = false
         do {
             try offlineStore.clear()
@@ -5059,6 +5370,10 @@ final class AppModel: ObservableObject {
             offlineRecoveryError = .io(error.localizedDescription)
         }
         isOffline = false
+    }
+
+    /// Clear exercise catalogue, detail and history state.
+    private func resetExerciseState() {
         exerciseCatalogue = []
         isLoadingExerciseCatalogue = false
         exerciseCatalogueError = nil
@@ -5076,6 +5391,10 @@ final class AppModel: ObservableObject {
         exerciseHistoryError = nil
         exerciseHistoryExerciseId = nil
         exerciseDetailCache = [:]
+    }
+
+    /// Clear progress, prescription and mutation state.
+    private func resetProgressState() {
         progress = nil
         progressError = nil
         hasLoadedProgress = false
@@ -5089,6 +5408,10 @@ final class AppModel: ObservableObject {
         recoveryIssue = nil
         isRecovering = false
         workoutRefreshGrace = false
+    }
+
+    /// Turn Health integration off for a device that is no longer paired.
+    private func resetHealthKitState() {
         healthKitDefaults.set(false, forKey: Self.healthKitDefaultsKey)
         healthKitEnabled = false
         healthKitState = .featureDisabled
@@ -5096,10 +5419,6 @@ final class AppModel: ObservableObject {
         healthKitRefreshError = nil
         healthKitOperation = OperationKey<HealthKitBodyweightRequest>()
         healthKitFollowUp = false
-        pairedServerURL = store.serverURL
-        phase = .pairing
-        errorMessage = nil
-        pairingError = message
     }
 
     private func handleMutation(_ error: Error) {

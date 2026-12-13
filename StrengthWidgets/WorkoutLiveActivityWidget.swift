@@ -117,6 +117,7 @@ private struct RestControls: View {
     }
 }
 
+/// The Lock Screen and Dynamic Island layout for the workout Live Activity.
 private struct WorkoutLockScreenView: View {
     let state: WorkoutActivityAttributes.ContentState
 

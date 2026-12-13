@@ -1,6 +1,7 @@
 import Foundation
 import StrengthCore
 
+/// Whether a bodyweight sample came from an Apple Watch, another device, or cannot be told.
 enum HealthKitSourceClass: String, Codable, Equatable {
     case appleWatch = "apple_watch"
     case nonAppleWatch = "non_apple_watch"
@@ -103,6 +104,7 @@ struct HealthKitBodyweightSelection: Equatable {
     }
 }
 
+/// The bodyweight feature's status for Settings, including why no sample is used.
 enum HealthKitBodyweightState: Equatable {
     case featureDisabled
     case unavailable
@@ -132,6 +134,8 @@ enum HealthKitBodyweightState: Equatable {
     }
 }
 
+/// A bodyweight lookup failure. A store locked behind the iPhone passcode is kept apart from a
+/// real query failure because it is retried after unlock rather than reported.
 enum HealthKitBodyweightError: LocalizedError {
     case unavailable
     case query(String)
@@ -159,6 +163,8 @@ enum HealthKitBodyweightError: LocalizedError {
     }
 }
 
+/// Reads the athlete's latest bodyweight from HealthKit. HealthKit is the only source; the app
+/// never invents or estimates a bodyweight when no eligible sample exists.
 protocol HealthKitBodyweightProviding {
     var isAvailable: Bool { get }
     func requestAuthorization() async throws

@@ -1,7 +1,9 @@
 import Foundation
 import StrengthCore
 
+/// A prescription rendered as display rows; the client displays it and never re-derives loads.
 public struct PrescriptionCard: Identifiable, Equatable, Sendable {
+    /// One exercise row of a projected prescription.
     public struct Item: Identifiable, Equatable, Sendable {
         public let id: String
         public let exerciseID: String
@@ -41,6 +43,7 @@ public struct PrescriptionCard: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Turns an intelligence envelope into display text and an optional prescription card.
 public enum PlanProjection {
     public static func text(_ envelope: IntelligenceEnvelope) -> String {
         switch envelope.capability {

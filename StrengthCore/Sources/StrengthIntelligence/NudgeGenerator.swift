@@ -77,6 +77,7 @@ public struct FoundationNudgeGenerator: NudgeGenerating {
     }
 }
 #else
+/// The nudge generator used when the system language model is unavailable at compile time.
 public struct FoundationNudgeGenerator: NudgeGenerating {
     public init() {}
 

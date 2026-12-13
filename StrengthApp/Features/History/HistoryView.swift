@@ -1,6 +1,7 @@
 import SwiftUI
 import StrengthCore
 
+/// The history tab listing completed sessions from the server, newest first.
 struct HistoryView: View {
     @ObservedObject var model: AppModel
 
@@ -81,6 +82,7 @@ struct HistoryView: View {
     }
 }
 
+/// One session's summary row: date, type, set count, tonnage and main lifts.
 private struct HistoryRow: View {
     let session: HistorySession
 
@@ -129,6 +131,7 @@ private struct HistoryRow: View {
     }
 }
 
+/// One past session in full: recorded sets, execution analytics, the narrative report and critique.
 struct HistoryDetailView: View {
     @ObservedObject var model: AppModel
     let sessionID: String

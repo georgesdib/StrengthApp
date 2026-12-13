@@ -2,6 +2,8 @@ import Combine
 import Foundation
 import StrengthCore
 
+/// Loads today's plan for the watch from the server, falling back to the phone-pushed plan cache
+/// when the server is unreachable.
 @MainActor
 final class WatchTodayController: ObservableObject {
     @Published private(set) var state: WatchTodayState = .loading

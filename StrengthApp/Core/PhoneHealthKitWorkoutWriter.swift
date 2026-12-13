@@ -10,6 +10,8 @@ enum PhoneHealthKitWorkoutSave: Equatable, Sendable {
     case failed(String)
 }
 
+/// Writes a completed session into Apple Health from the phone. Exactly one device owns a given
+/// session's save: the watch when it recorded it, otherwise this writer.
 @MainActor
 protocol PhoneHealthKitWorkoutWriting: AnyObject {
     /// `externalUUID` is the HealthKit identity. A watch-owned fallback passes the watch's
@@ -123,6 +125,7 @@ final class PhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
 
 }
 
+/// A phone-side Health save that could not produce a workout to show the athlete.
 enum PhoneHealthKitWriteError: LocalizedError {
     case noWorkout
 

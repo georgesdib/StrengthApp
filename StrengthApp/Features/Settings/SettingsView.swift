@@ -4,6 +4,8 @@ import UIKit
 import StrengthCore
 import StrengthIntelligence
 
+/// The Settings screen: server addresses, pairing, Apple Watch status, notifications, model
+/// choices, automations and diagnostics.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
     @Environment(\.scenePhase) private var scenePhase

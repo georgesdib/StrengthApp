@@ -43,6 +43,7 @@ final class WatchSceneAutomation: ObservableObject {
     private static let firedKey = "ios.watch.automation.fired"
     private static let firedLimit = 20
 
+    /// A scene waiting for the owner's answer before it runs for a workout event.
     struct PendingScene: Identifiable, Equatable {
         let event: String
         let sessionID: String

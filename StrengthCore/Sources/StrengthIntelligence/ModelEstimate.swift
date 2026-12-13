@@ -325,6 +325,8 @@ public struct GeneratedEstimate {
     }
 }
 #else
+/// The estimate shape used when the system language model is unavailable at compile time;
+/// display-only.
 public struct GeneratedEstimate: Sendable {
     public var field: String
     public var label: String

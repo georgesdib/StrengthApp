@@ -5,6 +5,7 @@ import Foundation
 /// This file deliberately contains storage and operation state only. It does not call the API,
 /// render UI, or replay operations. Chunk 3/4 wire those behaviours on top of this contract.
 
+/// The operations an offline workout can queue for replay.
 public enum OfflineOperationKind: String, Codable, CaseIterable {
     case start
     case addSet
@@ -23,6 +24,7 @@ public enum OfflineOperationKind: String, Codable, CaseIterable {
     }
 }
 
+/// Local sync state of one queued operation; only `pending` is replayable.
 public enum OfflineOperationState: String, Codable {
     case pending
     case synced
@@ -31,6 +33,7 @@ public enum OfflineOperationState: String, Codable {
     case expired
 }
 
+/// The request body for a queued operation, tagged by the operation kind.
 public enum OfflineOperationBody: Codable, Equatable {
     case start(StartWorkoutRequest)
     case addSet(AddSetRequest)
@@ -49,6 +52,7 @@ public enum OfflineOperationBody: Codable, Equatable {
     }
 }
 
+/// Server acknowledgement recorded for one ledger entry, kept separate from the local sync state.
 public enum LedgerAckState: String, Codable, Equatable {
     case pending
     case acknowledged
@@ -134,6 +138,8 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
     }
 }
 
+/// The whole capture file: the active workout, its queued operations and the caches that keep
+/// the app usable offline.
 public struct OfflineCapture: Codable {
     /// Version 2 adds the ledger fields and the pre-start plan cache. Version 1 is decoded and
     /// migrated in place; a mid-workout app update must never make the capture unreadable.
@@ -178,6 +184,8 @@ public struct OfflineCapture: Codable {
     }
 }
 
+/// Store failures: an unsupported file version, a full queue, a rejected operation, or a
+/// locked device.
 public enum OfflineCaptureStoreError: LocalizedError, Equatable {
     case unsupportedVersion(Int)
     case full

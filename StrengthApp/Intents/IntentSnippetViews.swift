@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Digest-backed views for the existing String-returning Shortcut intents.
 
+/// The Siri snippet for the training overview digest.
 struct OverviewSnippetView: View {
     let digest: OverviewDigest
 
@@ -20,6 +21,7 @@ struct OverviewSnippetView: View {
     }
 }
 
+/// The Siri snippet for the most recent completed workout.
 struct LastWorkoutSnippetView: View {
     let summary: LastWorkoutSummary?
 
@@ -46,6 +48,7 @@ struct LastWorkoutSnippetView: View {
     }
 }
 
+/// The Siri snippet for the average session duration digest.
 struct AverageDurationSnippetView: View {
     let digest: AverageDurationDigest
 
@@ -66,6 +69,7 @@ struct AverageDurationSnippetView: View {
     }
 }
 
+/// The Siri snippet for one exercise's progression trend.
 struct ProgressionSnippetView: View {
     let name: String
     let direction: String?
@@ -95,6 +99,7 @@ struct ProgressionSnippetView: View {
     }
 }
 
+/// The Siri snippet for the weekly review digest.
 struct WeeklyReviewSnippetView: View {
     let digest: WeeklyReviewDigest
 
@@ -121,6 +126,7 @@ struct WeeklyReviewSnippetView: View {
 
 // MARK: - Shared chrome
 
+/// The shared snippet container: a title, an optional subtitle and the fact rows beneath them.
 private struct SnippetCard<Content: View>: View {
     let title: String
     let subtitle: String?
@@ -151,6 +157,7 @@ private struct SnippetCard<Content: View>: View {
     }
 }
 
+/// One label/value pair inside a snippet card.
 private struct SnippetFactRow: View {
     let label: String
     let value: String

@@ -12,6 +12,7 @@ protocol WatchRestCenter: AnyObject {
     func removeDelivered(withIdentifiers identifiers: [String])
 }
 
+/// The production `WatchRestCenter`, backed by the system notification centre.
 @MainActor
 final class LiveWatchRestCenter: WatchRestCenter {
     private let center = UNUserNotificationCenter.current()

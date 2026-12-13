@@ -2,6 +2,8 @@ import Foundation
 
 // MARK: - Watch devices
 
+/// A paired device as the server lists it. A watch records its paired phone as `parentDeviceId`,
+/// and `revokedAt` marks a credential that can no longer authenticate.
 public struct WatchDevice: Decodable, Equatable, Sendable {
     public let deviceId: String
     public let label: String
@@ -33,6 +35,8 @@ public struct WatchDevice: Decodable, Equatable, Sendable {
     }
 }
 
+/// The result of minting a watch credential: the new device, its token, and the device it replaced
+/// when this was a re-pair.
 public struct WatchMintResponse: Decodable, Equatable, Sendable {
     public let device: WatchDevice
     public let token: String
@@ -52,6 +56,7 @@ public struct WatchMintResponse: Decodable, Equatable, Sendable {
     }
 }
 
+/// Every device paired to the owner's account.
 public struct DeviceListResponse: Decodable, Equatable, Sendable {
     public let devices: [WatchDevice]
 
@@ -60,6 +65,8 @@ public struct DeviceListResponse: Decodable, Equatable, Sendable {
     }
 }
 
+/// The outcome of revoking a device. `alreadyRevoked` makes a repeated revoke a success rather than
+/// an error.
 public struct DeviceRevokeResponse: Decodable, Equatable, Sendable {
     public let deviceId: String
     public let revokedAt: String?

@@ -3,7 +3,9 @@ import StrengthCore
 
 // MARK: - OpenAI-compatible wire types (DeepSeek)
 
+/// A tool call the model requested, with its unparsed JSON arguments.
 public struct DeepSeekToolCall: Codable, Sendable, Equatable {
+    /// The called function's name and its raw JSON arguments string.
     public struct Function: Codable, Sendable, Equatable {
         public let name: String
         public let arguments: String
@@ -22,6 +24,8 @@ public struct DeepSeekToolCall: Codable, Sendable, Equatable {
     }
 }
 
+/// One chat message in the provider's wire shape: role, optional content, and any tool call or
+/// tool result id.
 public struct DeepSeekMessage: Codable, Sendable {
     public let role: String
     public let content: String?
@@ -41,7 +45,9 @@ public struct DeepSeekMessage: Codable, Sendable {
     }
 }
 
+/// A tool offered to the model, described as a JSON-schema function.
 public struct DeepSeekTool: Encodable, Sendable {
+    /// The tool's advertised name, description and JSON-schema parameters.
     public struct Function: Encodable, Sendable {
         public let name: String
         public let description: String
@@ -60,6 +66,7 @@ public struct DeepSeekTool: Encodable, Sendable {
     }
 }
 
+/// One completion: optional prose plus the tool calls the model requested.
 public struct DeepSeekChatResult: Sendable {
     public let content: String?
     public let toolCalls: [DeepSeekToolCall]
@@ -69,11 +76,13 @@ public struct DeepSeekChatResult: Sendable {
     }
 }
 
+/// The provider boundary that tests substitute for the network client.
 public protocol DeepSeekCompleting: Sendable {
     func complete(messages: [DeepSeekMessage], tools: [DeepSeekTool]) async throws -> DeepSeekChatResult
     func validateKey() async throws
 }
 
+/// Provider failures mapped to athlete-facing text; a missing or rejected key is not retryable.
 public enum DeepSeekError: LocalizedError, Equatable {
     case missingKey
     case invalidKey
@@ -100,6 +109,7 @@ public enum DeepSeekError: LocalizedError, Equatable {
     }
 }
 
+/// The URLSession-backed chat-completions client; the API key travels only in the request header.
 public final class DeepSeekClient: DeepSeekCompleting, @unchecked Sendable {
     private let apiKey: String?
     private let baseURL: URL
@@ -196,6 +206,7 @@ public final class DeepSeekClient: DeepSeekCompleting, @unchecked Sendable {
         }
     }
 
+    /// The chat-completions request body.
     private struct Request: Encodable {
         let model: String
         let messages: [DeepSeekMessage]
@@ -206,10 +217,13 @@ public final class DeepSeekClient: DeepSeekCompleting, @unchecked Sendable {
         let stream: Bool
     }
 
+    /// The chat-completions response envelope.
     private struct Response: Decodable {
+        /// One returned choice; only the first is read.
         struct Choice: Decodable {
             let message: Message
         }
+        /// The message carried by a returned choice.
         struct Message: Decodable {
             let content: String?
             let toolCalls: [DeepSeekToolCall]?

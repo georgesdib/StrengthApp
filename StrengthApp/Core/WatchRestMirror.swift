@@ -9,12 +9,18 @@ import StrengthCore
 /// update to an existing workout card, a foreground start, or a tap-able notification.
 @MainActor
 protocol WatchRestPresenting: AnyObject {
+    /// True when a rest started on the phone owns the card, so a watch rest must not replace it.
     var isShowingPhoneRest: Bool { get }
+    /// True when this phone is already mirroring a watch rest.
     var isShowingWatchRest: Bool { get }
+    /// Shows or refreshes the mirrored rest, falling back to a notification when no card can start.
     func showWatchRest(_ snapshot: WatchRestSnapshot, endDate: Date, label: String)
+    /// Ends the mirrored resting state and returns the card to its between-rests state.
     func endWatchRest()
 }
 
+/// Mirrors a rest that the watch owns onto the phone, deduplicating queued deliveries by launch
+/// id and sequence so a background wake renders one interval exactly once.
 @MainActor
 final class WatchRestMirror {
     static let shared = WatchRestMirror()
@@ -46,6 +52,9 @@ final class WatchRestMirror {
         return true
     }
 
+    /// Applies one decoded rest delivery. `WatchRestMirrorPolicy` makes the decision so it can be
+    /// tested without a presenter; this type only records the accepted delivery and performs the
+    /// resulting state change on the card.
     func apply(_ snapshot: WatchRestSnapshot, now: Date = Date()) {
         let decision = WatchRestMirrorPolicy.decide(
             snapshot,
@@ -55,11 +64,29 @@ final class WatchRestMirror {
             watchActivityShowing: watchRestRequested || presenter.isShowingWatchRest,
             now: now
         )
-        if decision.recordSequence {
-            lastLaunchId = snapshot.launchId
-            lastSequence = snapshot.sequence
-        }
-        switch decision.action {
+        recordSequenceIfNeeded(decision, snapshot: snapshot)
+        perform(decision.action, snapshot: snapshot)
+    }
+
+    /// Remembers the delivery the policy accepted, so a re-delivered message is recognised on the
+    /// next wake. A delivery the policy did not accept leaves the watermark untouched.
+    private func recordSequenceIfNeeded(
+        _ decision: WatchRestMirrorPolicy.Decision,
+        snapshot: WatchRestSnapshot
+    ) {
+        guard decision.recordSequence else { return }
+        lastLaunchId = snapshot.launchId
+        lastSequence = snapshot.sequence
+    }
+
+    /// Carries out the policy's action: mirror the interval on the card, end the mirror, or do
+    /// nothing. `watchRestRequested` tracks a start that has not completed yet, so an end that
+    /// arrives in that window still updates the card that was just requested.
+    private func perform(
+        _ action: WatchRestMirrorPolicy.Action,
+        snapshot: WatchRestSnapshot
+    ) {
+        switch action {
         case .show(let endDate, let label):
             watchRestRequested = true
             presenter.showWatchRest(snapshot, endDate: endDate, label: label)
@@ -84,6 +111,8 @@ final class WatchRestMirror {
         presenter.endWatchRest()
     }
 
+    /// Schedules the mirror to end at the rest's end date on this device's clock. Replacing an
+    /// earlier task keeps one timer for one mirrored interval.
     private func scheduleEnd(at date: Date) {
         scheduledEnd = date
         endTask?.cancel()
@@ -95,6 +124,8 @@ final class WatchRestMirror {
         }
     }
 
+    /// Drops the scheduled end and its task. The presenter is not touched; callers decide whether
+    /// the resting state also needs to be ended.
     private func clearEnd() {
         scheduledEnd = nil
         endTask?.cancel()

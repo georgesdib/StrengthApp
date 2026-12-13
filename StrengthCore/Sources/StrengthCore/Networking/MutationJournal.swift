@@ -5,6 +5,8 @@ import Foundation
 /// The operation identity, target, server origin, and encoded body remain stable
 /// across replay. Conflicted entries are not replayable and need explicit resolution.
 public struct PendingMutation: Codable, Equatable, Identifiable {
+    /// Whether a pending mutation can still be replayed; a conflict needs explicit resolution
+    /// first.
     public enum State: String, Codable {
         case pending
         case conflict
@@ -50,6 +52,7 @@ public struct PendingMutation: Codable, Equatable, Identifiable {
     }
 }
 
+/// Every mutation the journal can replay, used for labels and diagnostics.
 public enum MutationKind: String, Codable, CaseIterable {
     case healthkitBodyweight
     case healthkitActivity
@@ -88,6 +91,7 @@ public enum MutationKind: String, Codable, CaseIterable {
     }
 }
 
+/// Journal failures: a full journal, a reused operation id, a locked device, or a storage error.
 public enum MutationJournalError: LocalizedError, Equatable {
     case full
     case operationConflict
@@ -284,6 +288,8 @@ public final class MutationJournal {
         }
     }
 
+    /// Decodes one journal entry to nil instead of failing, so a single unreadable entry cannot
+    /// discard the rest.
     private struct LossyEntry: Decodable {
         let value: PendingMutation?
 

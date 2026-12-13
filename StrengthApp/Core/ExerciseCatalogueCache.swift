@@ -1,6 +1,8 @@
 import Foundation
 import StrengthCore
 
+/// The exercise catalogue as persisted on disk, tagged with the server it came from so a
+/// reconfigured client never shows another server's exercises.
 struct CachedExerciseCatalogue: Codable, Equatable {
     let serverURL: String
     let fetchedAt: Date

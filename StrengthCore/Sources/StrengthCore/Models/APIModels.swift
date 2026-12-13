@@ -86,6 +86,8 @@ public struct ProgrammeHeader: Decodable, Equatable, Sendable {
     public let competition: ProgrammeHeaderCompetition?
 }
 
+/// The DUP cycle block on the programme header: whether the cycle is on and which of its weeks the
+/// training week maps to. Nil fields mean the server computed no DUP position.
 public struct ProgrammeHeaderDUP: Decodable, Equatable, Sendable {
     public let enabled: Bool?
     public let cycleWeeks: Int?
@@ -94,6 +96,9 @@ public struct ProgrammeHeaderDUP: Decodable, Equatable, Sendable {
     public let accessoryScheme: String?
 }
 
+/// The deload block on the programme header: the calendar week, why the deload was triggered, and
+/// the open scheduled event a decision addresses. The nested `scheduled` block is authoritative;
+/// the flat copies exist only for payloads written before it was nested.
 public struct ProgrammeHeaderDeload: Decodable, Equatable, Sendable {
     public let calendarWeek: Int?
     public let status: String?
@@ -133,6 +138,8 @@ public struct ProgrammeHeaderScheduledDeload: Decodable, Equatable, Sendable {
     public let pending: Bool?
 }
 
+/// The next competition on the programme header. Display only: the date and remaining days are
+/// the server's, and nothing here feeds a training decision.
 public struct ProgrammeHeaderCompetition: Decodable, Equatable, Sendable {
     public let date: String?
     public let daysUntil: Int?
@@ -149,6 +156,10 @@ public struct NudgeEvidence: Decodable, Equatable, Sendable {
     public let limitations: [String]?
 }
 
+/// One server-selected review nudge for Today, carrying the evidence the gate allowed.
+///
+/// `key` identifies the card. The client renders the server's statement verbatim and never ranks,
+/// filters or selects nudges itself.
 public struct Nudge: Decodable, Equatable, Identifiable, Sendable {
     public let key: String
     public let family: String
@@ -164,6 +175,8 @@ public struct Nudge: Decodable, Equatable, Identifiable, Sendable {
     public var id: String { key }
 }
 
+/// The nudges for one date. `all` is the ordered list every surface renders; a server that still
+/// sends only the single legacy `nudge` yields one card rather than nothing.
 public struct NudgeResponse: Decodable {
     public let onDate: String?
     /// The first review nudge. Kept for servers and callers that predate the list.
@@ -201,6 +214,9 @@ public struct CoachingCue: Codable, Equatable, Sendable {
     }
 }
 
+/// The Today read for one date: any active workout, the programme header, and the server's
+/// coaching cue and illness episode state. Every block except `date` is optional so that an older
+/// server or an unanchored profile still decodes.
 public struct TodayResponse: Decodable {
     public let date: String
     /// The server's illness episode state for the day, when it sends one.
@@ -257,6 +273,8 @@ public struct IllnessState: Decodable, Equatable, Sendable {
 
 // MARK: - History
 
+/// A page of completed-session summaries. `total`, `limit` and `offset` echo the request, so the
+/// client pages from server counts instead of deriving them.
 public struct HistoryResponse: Decodable {
     public let total: Int
     public let limit: Int
@@ -264,6 +282,8 @@ public struct HistoryResponse: Decodable {
     public let sessions: [HistorySession]
 }
 
+/// One completed session in full: its totals, per-set rows and the Apple heart-rate observations
+/// linked to it. Display only: every training judgement stays on the server.
 public struct HistoryDetail: Decodable {
     public let sessionId: String
     public let workoutId: String?
@@ -290,12 +310,16 @@ public struct HistoryDetail: Decodable {
     public let hrRecovery: HistoryRecovery?
 }
 
+/// Recovery values measured after the final set. They track effort rather than recovery capacity,
+/// so the server's `caveat` must travel with them; nothing reads them back.
 public struct HistoryRecovery: Decodable {
     public let setsWithValue: Int?
     public let caveat: String?
     public let finalSet: HistoryFinalSetRecovery?
 }
 
+/// Heart-rate recovery at 60 s and 120 s after the final set. Either horizon may be missing; a nil
+/// value means "not recorded", never zero.
 public struct HistoryFinalSetRecovery: Decodable {
     public let hrEndBpm: Int?
     public let hrr60Bpm: Int?
@@ -315,6 +339,8 @@ public struct HistoryFinalSetRecovery: Decodable {
     }
 }
 
+/// Apple's average and peak heart rate for the workout linked to a session. Nil when no workout is
+/// linked, so "not recorded" never renders as a zero.
 public struct HistoryHeartRate: Decodable {
     public let avgBpm: Int?
     public let maxBpm: Int?
@@ -332,6 +358,8 @@ public struct HistoryHeartRate: Decodable {
     }
 }
 
+/// The average and peak heart rate during one exercise's block, from the linked workout's samples.
+/// It includes rest between the exercise's sets and never feeds training.
 public struct HistoryExerciseHeartRate: Decodable, Identifiable {
     public let exerciseId: String
     public let avgBpm: Int?
@@ -351,6 +379,8 @@ public struct HistoryExerciseHeartRate: Decodable, Identifiable {
     }
 }
 
+/// One performed set inside a history detail, formatted for display. A nil `loadKg` renders as
+/// bodyweight, and heart-rate recovery stays a descriptive value only.
 public struct HistoryDetailSet: Decodable, Identifiable {
     public let setId: Int?
     public let exerciseId: String
@@ -379,6 +409,7 @@ public struct HistoryDetailSet: Decodable, Identifiable {
     }
 }
 
+/// One completed session's summary row in the history list.
 public struct HistorySession: Decodable, Identifiable {
     public let sessionId: String
     public let occurredOn: String
@@ -398,6 +429,8 @@ public struct HistorySession: Decodable, Identifiable {
 
 // MARK: - Server error envelope
 
+/// The server's error envelope. `code` is the stable machine-readable reason, while `fields` and
+/// `details` carry per-field validation text and extra conflict context when the server has them.
 public struct ServerErrorBody: Decodable {
     public let error: String
     public let code: String?

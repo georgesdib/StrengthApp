@@ -2,8 +2,10 @@ import Combine
 import Foundation
 import StrengthCore
 
+/// Drives one explanation panel: load it, render it, or show why it could not be produced.
 @MainActor
 public final class NarrativePanelModel: ObservableObject {
+    /// The panel's render state.
     public enum Phase: Equatable {
         case idle
         case loading

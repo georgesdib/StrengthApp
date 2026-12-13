@@ -49,6 +49,7 @@ public struct ExtendRestIntent: LiveActivityIntent {
     }
 }
 
+/// The Live Activity button that ends the current rest without finishing the workout.
 @available(iOS 17.0, *)
 public struct SkipRestIntent: LiveActivityIntent {
     public static var title: LocalizedStringResource = "Skip rest"
@@ -100,20 +101,40 @@ public struct StartWorkoutCardIntent: LiveActivityIntent {
 
     public init() {}
 
+    /// Starts a card from a Control Center or Action button tap.
+    ///
+    /// It first heals a card the system is no longer drawing, then resolves a start from a rest
+    /// still running in the persisted interval, a watch rest not yet shown, or the persisted
+    /// active workout, in that order. A tap with none of these records why nothing started.
     public func perform() async throws -> some IntentResult {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
-            // The card cannot start from any surface while the per-app setting is off; record it
-            // so the workout screen can name the fix instead of the control doing nothing.
-            WorkoutCardDiagnostics.record(
-                "Live Activities are off for Strength. Turn them on in Settings → Strength → Live Activities."
-            )
+            recordDisabledSetting()
             return .result()
         }
+        if await healVisibleActivity() { return .result() }
+        if startFromPersistedRest() { return .result() }
+        if startFromWatchRest() { return .result() }
+        startFromActiveWorkout()
+        return .result()
+    }
+
+    /// Records the disabled per-app setting so the workout screen can name the fix instead of the
+    /// control doing nothing.
+    private func recordDisabledSetting() {
+        WorkoutCardDiagnostics.record(
+            "Live Activities are off for Strength. Turn them on in Settings → Strength → Live Activities."
+        )
+    }
+
+    /// Re-publishes a card that is still listed after the system stopped drawing it.
+    ///
+    /// A card can stay listed past its stale date: it is retired from the Lock Screen and the
+    /// Island but is not ended. Re-publishing it with a fresh stale date is the only recovery
+    /// from the control; a resting card keeps its countdown.
+    ///
+    /// - Returns: `true` when a card was already listed, whether or not it was healed.
+    private func healVisibleActivity() async -> Bool {
         guard Activity<WorkoutActivityAttributes>.activities.isEmpty else {
-            // A card can stay listed after the system stopped drawing it: once its stale date has
-            // passed it is retired from the Lock Screen and the Island but is not ended. Returning
-            // here made the control do nothing at the one moment it was needed. Re-publish an
-            // active card with a fresh stale date; a resting card keeps its countdown.
             var healed = false
             for activity in Activity<WorkoutActivityAttributes>.activities {
                 guard activity.content.state.phase == .active else { continue }
@@ -124,66 +145,111 @@ public struct StartWorkoutCardIntent: LiveActivityIntent {
                 healed = true
             }
             if healed { WorkoutCardDiagnostics.clear() }
-            return .result()
+            return true
         }
-        // A rest can be running while the app is closed, and the persisted interval is the
-        // source of truth for it. Start the countdown card from that record rather than showing
-        // the generic active card (or nothing, when the capture has not been refreshed yet).
-        if let rest = RestActivityStore.load(), !rest.isComplete(at: Date()) {
-            let state = WorkoutActivityAttributes.ContentState(
-                phase: .resting,
-                source: .phone,
-                workoutId: rest.workoutId ?? "",
-                endDate: rest.endsAt,
-                exerciseLabel: rest.exerciseLabel
-            )
-            let content = ActivityContent(
-                state: state,
-                staleDate: rest.endsAt.addingTimeInterval(600)
-            )
-            Self.start(content)
-            return .result()
+        return false
+    }
+
+    /// Starts the countdown card for a rest still running in the persisted interval.
+    ///
+    /// The persisted interval, not the app's in-memory timer, is the source of truth while the
+    /// app is closed.
+    ///
+    /// - Returns: Whether a running rest was found and a card started.
+    private func startFromPersistedRest() -> Bool {
+        guard let rest = RestActivityStore.load(), !rest.isComplete(at: Date()) else {
+            return false
         }
-        // A rest running on the wrist is stored here when the background start was refused and a
-        // notification was posted. Starting it from the control is the same recovery as tapping
-        // that notification, without requiring the phone app to have been opened first.
-        if let watchRest = WatchRestPendingStore.load(),
-           let endsAt = watchRest.endsAt, endsAt > Date() {
-            let label = watchRest.exerciseLabel?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let state = WorkoutActivityAttributes.ContentState(
-                phase: .resting,
-                source: .watch,
-                workoutId: watchRest.workoutId ?? watchRest.sessionId,
-                endDate: endsAt,
-                exerciseLabel: label.isEmpty ? "Rest" : label
-            )
-            let content = ActivityContent(
-                state: state,
-                staleDate: endsAt.addingTimeInterval(600)
-            )
-            Self.start(content)
-            return .result()
+        Self.start(Self.content(for: rest))
+        return true
+    }
+
+    /// Starts the countdown card for a rest the watch reported but the phone has not shown.
+    ///
+    /// - Returns: Whether an unshown watch rest was found and a card started.
+    private func startFromWatchRest() -> Bool {
+        guard let watchRest = WatchRestPendingStore.load(),
+              let endsAt = watchRest.endsAt, endsAt > Date() else {
+            return false
         }
+        Self.start(Self.content(for: watchRest, endsAt: endsAt))
+        return true
+    }
+
+    /// Starts the active card for the workout in the persisted capture.
+    ///
+    /// The card needs a real workout id, and inventing one would leave a card that cannot be
+    /// matched to a session, so a tap with no active workout records why nothing started.
+    private func startFromActiveWorkout() {
         guard let workout = (try? OfflineCaptureStore().load())?.activeWorkout,
               !workout.workoutId.isEmpty else {
             // Nothing is knowable from a blank Today screen; say so rather than appearing broken.
             WorkoutCardDiagnostics.record(
                 "The workout card needs an active workout on this phone. Open Strength once so a watch session is adopted."
             )
-            return .result()
+            return
         }
-        let state = WorkoutActivityAttributes.ContentState(
-            phase: .active,
-            source: Self.source(for: workout),
-            workoutId: workout.workoutId
+        Self.start(Self.activeContent(for: workout))
+    }
+
+    /// Builds the resting content for a phone-owned rest from the persisted interval.
+    ///
+    /// - Parameter rest: The persisted rest interval.
+    /// - Returns: The card content, with the rest's workout identifier when it has one.
+    private static func content(
+        for rest: RestActivityState
+    ) -> ActivityContent<WorkoutActivityAttributes.ContentState> {
+        ActivityContent(
+            state: WorkoutActivityAttributes.ContentState(
+                phase: .resting,
+                source: .phone,
+                workoutId: rest.workoutId ?? "",
+                endDate: rest.endsAt,
+                exerciseLabel: rest.exerciseLabel
+            ),
+            staleDate: rest.endsAt.addingTimeInterval(600)
         )
-        let content = ActivityContent(
-            state: state,
+    }
+
+    /// Builds the resting content for a rest the watch reported and the phone has not shown.
+    ///
+    /// - Parameters:
+    ///   - watchRest: The snapshot the watch persisted for the phone.
+    ///   - endsAt: The rest's end date.
+    /// - Returns: The card content, labelled `Rest` when the watch reported no usable label.
+    private static func content(
+        for watchRest: WatchRestSnapshot,
+        endsAt: Date
+    ) -> ActivityContent<WorkoutActivityAttributes.ContentState> {
+        let label = watchRest.exerciseLabel?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return ActivityContent(
+            state: WorkoutActivityAttributes.ContentState(
+                phase: .resting,
+                source: .watch,
+                workoutId: watchRest.workoutId ?? watchRest.sessionId,
+                endDate: endsAt,
+                exerciseLabel: label.isEmpty ? "Rest" : label
+            ),
+            staleDate: endsAt.addingTimeInterval(600)
+        )
+    }
+
+    /// Builds the active content for the persisted workout.
+    ///
+    /// - Parameter workout: The workout the card names.
+    /// - Returns: The card content, with the workout's ownership as its source.
+    private static func activeContent(
+        for workout: WorkoutDetail
+    ) -> ActivityContent<WorkoutActivityAttributes.ContentState> {
+        ActivityContent(
+            state: WorkoutActivityAttributes.ContentState(
+                phase: .active,
+                source: source(for: workout),
+                workoutId: workout.workoutId
+            ),
             staleDate: Date().addingTimeInterval(8 * 60 * 60)
         )
-        Self.start(content)
-        return .result()
     }
 
     /// Starts the card and records the reason when ActivityKit refuses, which is otherwise an
@@ -215,6 +281,7 @@ public struct StartWorkoutCardIntent: LiveActivityIntent {
     }
 
     private static func watchDeviceID() -> String? {
+        /// The persisted watch link; an unreadable or revoked link yields no watch device id.
         struct Link: Decodable {
             let deviceID: String
             let revoked: Bool?

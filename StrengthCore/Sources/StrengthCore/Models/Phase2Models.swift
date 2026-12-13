@@ -175,6 +175,8 @@ public struct PrescriptionPlan: Codable, Sendable {
     static let constraintVetoPrefix = "CONSTRAINT_VETO:"
 }
 
+/// One warm-up set from the plan: the percentage it was derived from, its reps, and the server's
+/// absolute load.
 public struct WarmupSet: Codable, Equatable, Sendable, Identifiable {
     public let percent: Double
     public let reps: Int
@@ -242,6 +244,9 @@ public struct SetGroup: Codable, Sendable, Equatable {
     }
 }
 
+/// One exercise slot in a server-issued plan, including its warm-up ramp and any ordered set
+/// groups. Every load, rep target and rest value is the server's decision; the client displays and
+/// captures them only.
 public struct PrescriptionItem: Codable, Sendable, Identifiable {
     public let orderIndex: Int?
     public let exerciseId: String?
@@ -423,6 +428,8 @@ public struct PlanRequestAck: Decodable {
     public let settings: PlanSettings?
 }
 
+/// The server's structured plan failure. `code` is the machine-readable reason and `suggestions`
+/// lists the recovery options the owner can act on, if any.
 public struct PlanErrorBody: Decodable, Equatable {
     public let code: String
     public let message: String
@@ -590,6 +597,8 @@ public struct SessionModification: Codable, Sendable, Equatable {
     public var isInjuryCaused: Bool { cause == "injury" }
 }
 
+/// One slot the resolver dropped from the plan, with the owner-facing reason and the canonical
+/// cause when the server recorded one.
 public struct OmittedSlot: Codable, Sendable, Equatable {
     public let slot: String
     public let reason: String?
@@ -734,6 +743,8 @@ public struct WorkoutDetail: Codable, Identifiable {
     }
 }
 
+/// One performed set on a canonical workout. A server `setId` is authoritative; a negative id marks
+/// a set the client added optimistically and the server has not acknowledged yet.
 public struct WorkoutSet: Codable, Identifiable, Sendable, Equatable {
     public let setId: Int?
     public let exerciseId: String
@@ -803,6 +814,7 @@ public struct WorkoutSet: Codable, Identifiable, Sendable, Equatable {
     }
 }
 
+/// A single rep's measured bar velocity within a set.
 public struct WorkoutRep: Codable, Identifiable, Sendable, Equatable {
     public let repIndex: Int
     public let velocityMps: Double
@@ -810,12 +822,15 @@ public struct WorkoutRep: Codable, Identifiable, Sendable, Equatable {
     public var id: Int { repIndex }
 }
 
+/// The per-rep velocity detail attached to a set, with its capture source and batch identity.
 public struct WorkoutRepDetail: Codable, Sendable, Equatable {
     public let reps: [WorkoutRep]
     public let source: String?
     public let batchId: String?
 }
 
+/// The server's velocity summary for a set: rep count, first and last velocity, spread, and the
+/// measured velocity loss.
 public struct WorkoutRepSummary: Codable, Sendable, Equatable {
     public let count: Int
     public let first: Double
@@ -827,6 +842,7 @@ public struct WorkoutRepSummary: Codable, Sendable, Equatable {
     public let lossPct: Double?
 }
 
+/// The owner's form-quality rating for one exercise in a workout, with an optional note.
 public struct WorkoutForm: Codable, Identifiable {
     public let formId: Int?
     public let workoutId: String?
@@ -847,6 +863,8 @@ public struct WorkoutForm: Codable, Identifiable {
 
 // MARK: - Progress
 
+/// The Progress read for a date: coverage, e1RM performance, per-pattern volume, back state,
+/// symptom rows and attendance. Every value is server-computed for display.
 public struct ProgressResponse: Decodable {
     public let onDate: String
     public let coverage: ProgressCoverage
@@ -858,12 +876,15 @@ public struct ProgressResponse: Decodable {
     public let note: String?
 }
 
+/// How much of the period carries an sRPE value, as counts and a percentage.
 public struct ProgressCoverage: Decodable {
     public let sessions: Int
     public let withSrpe: Int
     public let pct: Double
 }
 
+/// The e1RM performance series for the period, with the latest point, its median ratio and the
+/// number of lifts behind it.
 public struct ProgressPerformance: Decodable {
     public let points: [ProgressPoint]
     public let latest: ProgressPoint?
@@ -871,6 +892,7 @@ public struct ProgressPerformance: Decodable {
     public let n: Int
 }
 
+/// One dated performance ratio and the number of lifts it was computed from.
 public struct ProgressPoint: Decodable, Identifiable {
     public let date: String
     public let ratio: Double
@@ -879,6 +901,8 @@ public struct ProgressPoint: Decodable, Identifiable {
     public var id: String { date }
 }
 
+/// One movement pattern's average volume against its MRV landmark. `mrv` is nil for an untargeted
+/// pattern, which is a different statement from a zero landmark.
 public struct ProgressVolume: Decodable, Identifiable {
     public let pattern: String
     public let average: Double
@@ -889,6 +913,8 @@ public struct ProgressVolume: Decodable, Identifiable {
     public var id: String { pattern }
 }
 
+/// The recorded back-condition level and its date. A nil level means the server has no reading,
+/// not that the owner is healthy.
 public struct ProgressBack: Decodable {
     public let level: Int?
     public let date: String?
@@ -908,6 +934,8 @@ public struct ProgressSymptom: Decodable, Identifiable {
     public var id: Int { logId }
 }
 
+/// Attendance for the period: completed sessions against the target, as counts and a percentage.
+/// `target` and `pct` are nil when the server has no target to compare against.
 public struct ProgressAttendance: Decodable {
     public let weeks: Int
     public let from: String
@@ -919,6 +947,7 @@ public struct ProgressAttendance: Decodable {
 }
 
 
+/// Validation failures from `RepVelocityParser`, each with an owner-facing description.
 public enum RepVelocityParseError: LocalizedError, Equatable {
     case invalidNumber(String)
     case tooMany(reps: Int, provided: Int)
@@ -933,6 +962,8 @@ public enum RepVelocityParseError: LocalizedError, Equatable {
     }
 }
 
+/// Parses typed per-rep velocity text into `RepVelocity` values, rejecting non-positive numbers and
+/// more entries than the set has reps.
 public enum RepVelocityParser {
     /// Parse comma/space-separated m/s values for reps 1..n. Blank input means no detail.
     public static func parse(_ text: String, reps: Int) throws -> [RepVelocity]? {
@@ -958,6 +989,8 @@ public enum RepVelocityParser {
 
 // MARK: - Requests
 
+/// The plan-build request: confirmations, an optional scheduled-deload decision, the session
+/// settings, and one explicit illness choice when an episode is active.
 public struct IssuePrescriptionRequest: Encodable {
     public let confirmations: [String: Bool]?
     public let scheduledDeloadDecision: ScheduledDeloadDecisionRequest?
@@ -982,6 +1015,7 @@ public struct IssuePrescriptionRequest: Encodable {
     }
 }
 
+/// An illness episode write, addressed by the action the owner chose.
 public struct IllnessWriteRequest: Encodable {
     public let action: String
 
@@ -990,6 +1024,7 @@ public struct IllnessWriteRequest: Encodable {
     }
 }
 
+/// The server's illness episode state after a write.
 public struct IllnessResponse: Decodable {
     public let illness: IllnessState
 }
@@ -1025,6 +1060,7 @@ public struct ScheduledDeloadPostponeRequest: Encodable, Equatable, Sendable {
     }
 }
 
+/// Acknowledgement of a postponed scheduled deload, echoing the event and its new date.
 public struct ScheduledDeloadPostponeAck: Decodable, Equatable, Sendable {
     public let ok: Bool?
     public let eventId: String?
@@ -1037,6 +1073,8 @@ public struct ScheduledDeloadPostponeAck: Decodable, Equatable, Sendable {
     }
 }
 
+/// A decision on one scheduled deload event. `expectedDecisionId` carries the
+/// optimistic-concurrency guard and is encoded as an explicit null when absent.
 public struct ScheduledDeloadDecisionRequest: Encodable, Equatable, Sendable {
     public let eventId: String
     public let decision: String
@@ -1066,6 +1104,8 @@ public struct ScheduledDeloadDecisionRequest: Encodable, Equatable, Sendable {
     }
 }
 
+/// A start request for an issued plan. `executionId` binds the workout id, and `startedAt` carries
+/// the athlete's recorded start when the start came from a cached plan while offline.
 public struct StartWorkoutRequest: Codable, Equatable {
     public let issuedPlanId: String
     /// The plan's execution identity; it binds the workout id. Omitted by older clients.
@@ -1080,6 +1120,7 @@ public struct StartWorkoutRequest: Codable, Equatable {
     }
 }
 
+/// One rep's bar velocity submitted with a set.
 public struct RepVelocity: Codable, Equatable, Sendable, Identifiable {
     public let repIndex: Int
     public let velocityMps: Double
@@ -1092,6 +1133,8 @@ public struct RepVelocity: Codable, Equatable, Sendable, Identifiable {
     public var id: Int { repIndex }
 }
 
+/// A request to add one performed set, including its attribution to a plan slot and any per-rep
+/// velocities. `originDeviceId` names the capturing device and is validated against the pairing.
 public struct AddSetRequest: Codable, Equatable {
     public let exerciseId: String
     public let loadKg: Double?
@@ -1166,6 +1209,7 @@ public struct AddSetRequest: Codable, Equatable {
     }
 }
 
+/// A form-quality rating for one exercise in a workout.
 public struct FormRatingRequest: Codable, Equatable {
     public let exerciseId: String
     public let rating: Int
@@ -1178,6 +1222,7 @@ public struct FormRatingRequest: Codable, Equatable {
     }
 }
 
+/// A request to remove one set by its server id.
 public struct RemoveSetRequest: Codable, Equatable {
     public let setId: Int
 
@@ -1210,6 +1255,8 @@ public struct UpdateSetRequest: Codable, Equatable {
     }
 }
 
+/// A request to finish a workout. `pendingDevices` names devices whose events had not arrived; a
+/// non-empty list opens the server's late-reconciliation window.
 public struct CompleteWorkoutRequest: Codable, Equatable {
     public let sessionRpe: Double?
     public let notRecorded: Bool
@@ -1252,6 +1299,7 @@ public struct CompleteWorkoutRequest: Codable, Equatable {
     }
 }
 
+/// Names the device whose late events a reconciliation read should wait for.
 public struct ReconciliationDeviceRequest: Encodable, Equatable {
     public let deviceId: String
 
@@ -1260,10 +1308,12 @@ public struct ReconciliationDeviceRequest: Encodable, Equatable {
     }
 }
 
+/// The reconciliation state the server reports after a late-device registration.
 public struct WorkoutReconciliationResponse: Decodable, Equatable {
     public let reconciliation: WorkoutReconciliation
 }
 
+/// A request with no body, sent where the route still expects a JSON object.
 public struct EmptyRequest: Encodable {
     public init() {}
 }
@@ -1275,6 +1325,7 @@ public struct EmptyResponse: Decodable {
 
 // MARK: - Exercise catalogue and plan edits (R8)
 
+/// One exercise the owner may substitute into a plan slot.
 public struct ExerciseOption: Codable, Identifiable, Equatable {
     public let id: String
     public let display: String
@@ -1287,10 +1338,13 @@ public struct ExerciseOption: Codable, Identifiable, Equatable {
     }
 }
 
+/// The substitution catalogue the server offers for plan edits.
 public struct ExerciseCatalogueResponse: Decodable {
     public let exercises: [ExerciseOption]
 }
 
+/// A selectable occurrence of one exercise in a plan. `index` is the display position, while
+/// `identity` is the stable value the server expects back.
 public struct PlanItemChoice: Identifiable {
     public let index: Int
     public let identity: Int

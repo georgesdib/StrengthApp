@@ -72,6 +72,7 @@ public struct RemoteHealthFinalization: Codable, Equatable, Sendable {
     }
 }
 
+/// The watch's persisted record of the active session, written before anything reaches the server.
 public struct WatchSessionRecord: Codable, Equatable, Sendable {
     public var sessionUUID: String
     /// The server device that owns this execution, as provenance for the ledger. Optional so a

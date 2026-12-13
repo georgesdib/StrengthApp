@@ -3,8 +3,11 @@ import Foundation
 import StrengthCore
 import WatchConnectivity
 
+/// Owns the watch side of WatchConnectivity: it receives credentials and plan payloads from the
+/// phone and queues execution work until the phone is reachable.
 @MainActor
 final class WatchSessionController: NSObject, ObservableObject {
+    /// The watch's pairing state with the phone.
     enum State: Equatable {
         case waiting
         case ready(host: String)

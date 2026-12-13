@@ -13,6 +13,8 @@ public struct CardioWeek: Decodable, Identifiable, Equatable {
     public let unclassifiedMinutes: Double
 }
 
+/// Rolling cardio totals for one window key, already classified by the server into moderate,
+/// vigorous and equivalent minutes.
 public struct CardioRolling: Decodable, Equatable {
     public let totalMinutes: Double
     public let equivalentMinutes: Double
@@ -21,6 +23,8 @@ public struct CardioRolling: Decodable, Equatable {
     public let unclassifiedMinutes: Double
 }
 
+/// One recent cardio workout as the server lists it. `hidden` marks an activity the owner excluded
+/// from the totals.
 public struct CardioRecentWorkout: Decodable, Identifiable, Equatable {
     public let id: String
     public let activity: String
@@ -30,12 +34,18 @@ public struct CardioRecentWorkout: Decodable, Identifiable, Equatable {
     public let hidden: Bool
 }
 
+/// The cardio summary: recent weeks, rolling windows keyed by window length, and the timestamp of
+/// the latest imported workout.
 public struct CardioSummaryBody: Decodable, Equatable {
     public let weeks: [CardioWeek]
     public let rolling: [String: CardioRolling]
     public let latestWorkoutAt: String?
 }
 
+/// The server's time-in-zone assessment for the cardio window.
+///
+/// The minute values are the server's integrated figures. The coverage fields are optional so an
+/// older payload still decodes; they describe how much workout time the samples actually observed.
 public struct CardioTimeInZone: Decodable, Equatable {
     public let eligibleWorkouts: Int
     public let coverageShare: Double
@@ -82,6 +92,8 @@ public struct CardioTimeInZone: Decodable, Equatable {
     }
 }
 
+/// The optional assessment block on the cardio payload. It declares no coding keys, so the shared
+/// snake-case strategy is what matches `timeInZone`.
 public struct CardioAssessment: Decodable, Equatable {
     // No CodingKeys: the client decodes with .convertFromSnakeCase, so an explicit
     // "time_in_zone" key would never match the converted "timeInZone" and the optional would
@@ -89,6 +101,8 @@ public struct CardioAssessment: Decodable, Equatable {
     public let timeInZone: CardioTimeInZone?
 }
 
+/// The full cardio overview payload: the summary, the recent workout list, and the assessment when
+/// the server has enough data to compute one.
 public struct CardioActivityPayload: Decodable, Equatable {
     public let summary: CardioSummaryBody
     public let recent: [CardioRecentWorkout]

@@ -2,23 +2,19 @@ import SwiftUI
 import UIKit
 import StrengthCore
 
+/// Identifies the workout whose report sheet is presented.
 private struct WorkoutReportTarget: Identifiable {
     let id: String
 }
 
+/// The live workout screen for a workout this phone is recording: execution rows, set capture and
+/// the finish or abandon flow.
 struct ActiveWorkoutView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var exerciseId = ""
     @State private var selectedPlanItemIndex: Int?
-    @State private var loadText = ""
-    @State private var repsText = ""
-    @State private var rirText = ""
-    @State private var velocityText = ""
-    @State private var showingRepVelocity = false
-    @State private var repVelocityText = ""
-    @State private var addOperation = OperationKey<AddSetRequest>()
     @State private var addError: String?
 
     @State private var rpe: Int? = 7
@@ -695,105 +691,6 @@ struct ActiveWorkoutView: View {
         }
     }
 
-    private func addSet(to workout: WorkoutDetail) async {
-        addError = nil
-        guard let reps = Int(repsText.trimmingCharacters(in: .whitespaces)) else {
-            addError = "Reps are required."
-            return
-        }
-        let load = parseDouble(loadText)
-        if !loadText.trimmingCharacters(in: .whitespaces).isEmpty && load == nil {
-            addError = "Load must be a number."
-            return
-        }
-        let rir = parseInt(rirText)
-        if !rirText.trimmingCharacters(in: .whitespaces).isEmpty && rir == nil {
-            addError = "RIR must be a whole number."
-            return
-        }
-        let velocity = parseDouble(velocityText)
-        if !velocityText.trimmingCharacters(in: .whitespaces).isEmpty
-            && (velocity == nil || (velocity ?? 0) <= 0) {
-            addError = "Velocity must be a positive number."
-            return
-        }
-        let repVelocities: [RepVelocity]?
-        do {
-            repVelocities = try RepVelocityParser.parse(repVelocityText, reps: reps)
-        } catch {
-            addError = error.localizedDescription
-            return
-        }
-        let index = nextSetIndex(for: exerciseId, in: workout)
-        // Unique exercises keep automatic attribution. A repeated exercise is only attributed
-        // when the owner selects the exact plan item; otherwise the safe nil fallback is kept.
-        let planIndex = workout.plan?.resolvedPlanItemIdentity(
-            for: exerciseId,
-            selected: selectedPlanItemIndex
-        )
-        let request = AddSetRequest(
-            exerciseId: exerciseId,
-            loadKg: load,
-            reps: reps,
-            rir: rir,
-            velocityMps: velocity,
-            setIndex: index,
-            planItemIndex: planIndex,
-            repVelocities: repVelocities
-        )
-        let key = addOperation.use(request)
-        let localSetID = UUID().uuidString.lowercased()
-        let completedAt = ExecutionEvent.nowISO()
-        model.recordExecutionEvent(ExecutionEvent(
-            eventType: .setStarted,
-            planItemIndex: planIndex,
-            localSetId: localSetID,
-            payload: [
-                "set_index": .number(Double(index)),
-                "exercise_id": .string(exerciseId),
-            ]
-        ))
-        if await model.addSet(request, idempotencyKey: key) {
-            let savedSet = (model.activeWorkout?.sets ?? []).last {
-                $0.exerciseId == exerciseId
-                    && $0.setIndex == index
-                    && $0.planItemIndex == planIndex
-            }
-            model.recordExecutionEvent(ExecutionEvent(
-                eventType: .setCompleted,
-                occurredAt: completedAt,
-                planItemIndex: planIndex,
-                setId: savedSet?.setId.flatMap { $0 > 0 ? $0 : nil },
-                localSetId: localSetID,
-                payload: [
-                    "set_index": .number(Double(index)),
-                    "exercise_id": .string(exerciseId),
-                ]
-            ))
-            let plannedRest = workout.plan?.items.first {
-                ($0.orderIndex ?? -1) == planIndex
-            }?.restS ?? 120
-            // Every logged set rests; RIR 6 still marks a warm-up for volume purposes.
-            model.startRest(
-                seconds: plannedRest,
-                planItemIndex: planIndex,
-                exerciseId: exerciseId
-            )
-            // The rest bar sits above the tab bar; leaving the keyboard up can hide it on the
-            // smaller phones, so dismiss the form that just completed.
-            hideKeyboard()
-            loadText = ""
-            repsText = ""
-            rirText = ""
-            velocityText = ""
-            repVelocityText = ""
-            addOperation.acknowledged()
-            addError = nil
-        } else {
-            addError = model.mutationError
-        }
-    }
-
     private func removePendingSet(_ localSetId: Int) async {
         if !(await model.cancelOfflineSet(localSetId: localSetId)) {
             addError = model.mutationError
@@ -921,10 +818,12 @@ struct ActiveWorkoutView: View {
     }
 }
 
+/// Identifies the execution row a sheet is presented for.
 struct ExecutionTarget: Identifiable {
     let id: Int
 }
 
+/// The searchable picker used to substitute or add an exercise from the server's catalogue.
 private struct ExercisePickerSheet: View {
     @ObservedObject var model: AppModel
     let title: String

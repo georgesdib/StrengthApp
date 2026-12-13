@@ -2,6 +2,7 @@ import SwiftUI
 import StrengthCore
 import StrengthIntelligence
 
+/// The progress tab: the server's training overview, per-exercise progression and cardio activity.
 struct ProgressDashboardView: View {
     @ObservedObject var model: AppModel
     @State private var weeks = 8

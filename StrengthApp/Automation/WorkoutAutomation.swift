@@ -15,6 +15,7 @@ protocol ShortcutURLOpening {
     func open(_ url: URL) async -> Bool
 }
 
+/// The production URL opener, backed by `UIApplication`. Injected so automation is testable.
 struct SystemShortcutURLOpener: ShortcutURLOpening {
     func open(_ url: URL) async -> Bool {
         await withCheckedContinuation { continuation in

@@ -17,6 +17,8 @@ public struct ExplainCitation: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// A grounded answer to one project-knowledge question, with the citations the server used and
+/// any warnings raised.
 public struct ExplainResponse: Codable, Equatable, Sendable {
     public let answer: String
     public let citations: [ExplainCitation]

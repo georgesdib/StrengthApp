@@ -2,6 +2,8 @@ import Foundation
 import HealthKit
 import StrengthCore
 
+/// A failure reading HealthKit activity. A store locked behind the iPhone passcode is separate
+/// from a real query failure because it is retried rather than reported.
 enum HealthKitActivityError: LocalizedError {
     case unavailable
     case denied
@@ -36,6 +38,8 @@ enum HealthKitActivityError: LocalizedError {
     }
 }
 
+/// Reads HealthKit activity incrementally and advances the export cursors. Only the app that
+/// owns the store may implement it; the sync engine never reads HealthKit directly.
 protocol HealthKitActivityProviding {
     var isAvailable: Bool { get }
     var lastSyncedAt: Date { get }

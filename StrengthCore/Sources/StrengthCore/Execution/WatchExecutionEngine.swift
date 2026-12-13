@@ -35,6 +35,7 @@ public enum WatchEndedReason: Equatable, Sendable {
     }
 }
 
+/// The watch's execution lifecycle; `readOnly` and `ended` accept no further writes.
 public enum WatchExecutionPhase: Equatable, Sendable {
     case ready
     case starting
@@ -52,6 +53,7 @@ public enum WatchExecutionPhase: Equatable, Sendable {
 /// schedules its own timer.
 /// One read-only row on the active-session Plan screen. It carries no action.
 public struct WatchPlanRow: Identifiable, Equatable, Sendable {
+    /// One plan row's position relative to the lifter's progress.
     public enum Status: Equatable, Sendable {
         case completed
         case current
@@ -81,6 +83,7 @@ public struct WatchPlanRow: Identifiable, Equatable, Sendable {
     public var id: Int { orderIndex }
 }
 
+/// The result of one flush pass; only `retry` asks the caller to try again later.
 public enum WatchFlushStop: Equatable, Sendable {
     case nothingToSend
     case allSent
@@ -117,6 +120,7 @@ extension WatchFlushStop: CustomStringConvertible {
 /// outside this type so the rules are testable on the iPhone simulator.
 @MainActor
 public final class WatchExecutionEngine {
+    /// One set captured on the watch, with the plan slot it fills.
     public struct SetEntry: Equatable, Sendable {
         public var exerciseId: String
         public var planItemIndex: Int?
@@ -1070,6 +1074,11 @@ public final class WatchExecutionEngine {
         }
     }
 
+    /// Start a session from the cached plan when the phone or server is unreachable.
+    ///
+    /// The execution id and the athlete's recorded start come from the cache, so the offline
+    /// start and its later sync name the same workout. Nothing is invented: a cache without an
+    /// execution id cannot start offline and returns false.
     private func startOffline(
         _ cache: WatchPlanCache,
         session: IOSSession,
@@ -1206,6 +1215,7 @@ public final class WatchExecutionEngine {
 
     // MARK: - HealthKit finalisation
 
+    /// The HealthKit facts the engine hands to the saver, taken from the persisted session record.
     public struct HealthKitInput: Equatable, Sendable {
         public let sessionUUID: String
         public let startedAt: Date
@@ -1699,130 +1709,219 @@ public final class WatchExecutionEngine {
         return capture.operations.contains { $0.isReplayable(now: now()) }
     }
 
-    private func performFlush(session: IOSSession) async -> WatchFlushStop {
-        if case .readOnly = phase { return .nothingToSend }
-        // A session the phone ended may still owe sets that belong to its late window. A session
-        // the server ended has nothing to send.
-        if case .ended = phase, !isRemotelyEnded { return .nothingToSend }
-        let capture: OfflineCapture
-        do {
-            capture = try store.load()
-        } catch {
-            return .storage(message(for: error))
-        }
-        apply(capture)
+    /// Retry bookkeeping that survives between operations inside one flush pass.
+    private struct FlushProgress {
         var sentAny = false
         var offPlanRetried: Set<String> = []
         var collisionRetried: Set<String> = []
-        // Each pass reloads the queue so an off-plan rewrite is what gets sent, and so work added
-        // while this loop is awaiting cannot be skipped or reordered.
+    }
+
+    /// The result of reconciling one failed send: keep going with updated progress, or stop the
+    /// pass with the reason the caller reports.
+    private enum FlushStep {
+        case retry(FlushProgress)
+        case stop(WatchFlushStop)
+    }
+
+    /// The queue read for one flush step, or the stop a storage failure reports.
+    private enum FlushQueueLoad {
+        case loaded(OfflineCapture)
+        case stopped(WatchFlushStop)
+    }
+
+    /// Sends replayable operations in order, stopping on the first failure. Acknowledged work is
+    /// removed from the queue only after the server accepted it.
+    ///
+    /// The pass reloads the queue before every step so an off-plan rewrite is what gets sent
+    /// next, and so work added while a send is awaiting cannot be skipped or reordered. Each
+    /// persistence point stays inside the step that owns it, so the queue and the adopted active
+    /// workout never disagree.
+    private func performFlush(session: IOSSession) async -> WatchFlushStop {
+        if let stop = flushGateStop() { return stop }
+        var progress = FlushProgress()
         while true {
-            let current: OfflineCapture
-            do {
-                current = try store.load()
-            } catch {
-                return .storage(message(for: error))
+            let capture: OfflineCapture
+            switch loadFlushQueue() {
+            case .stopped(let stop):
+                return stop
+            case .loaded(let loaded):
+                capture = loaded
             }
-            apply(current)
-            guard let operation = current.operations.first(where: {
-                $0.isReplayable(now: now())
-            }) else {
+            apply(capture)
+            guard let operation = nextReplayableOperation(in: capture) else {
                 ladder.succeeded()
                 nextRetryAt = nil
-                return sentAny ? .allSent : .nothingToSend
+                return progress.sentAny ? .allSent : .nothingToSend
             }
             do {
-                _ = try store.markAttempted(operation.operationId)
-                let detail = try await sendWithAckDeadline(operation, session: session)
-                _ = try store.remove(operation.operationId)
-                if let detail {
-                    _ = try store.setActiveWorkout(detail)
-                    workout = detail
-                    if operation.kind == .addSet {
-                        rememberSetID(for: operation, in: detail)
-                    }
-                }
-                if operation.kind == .completeWorkout {
-                    markFinishAcknowledged()
-                }
-                sentAny = true
+                try await sendAndAcknowledge(operation, session: session)
+                progress.sentAny = true
                 ladder.succeeded()
                 nextRetryAt = nil
                 markOnline(session)
             } catch {
-                // A start replayed after another pairing device completed the session must not
-                // block the queued sets: the start already owns that execution id, and the
-                // late-reconciliation window is what accepts the sets next.
-                if operation.kind == .start,
-                   let api = error as? APIError,
-                   case let .server(_, code, _, _, details) = api,
-                   code == "plan_consumed",
-                   details["workout_id"]?.stringValue == operation.workoutId {
-                    _ = try? store.remove(operation.operationId)
-                    sentAny = true
-                    ladder.succeeded()
-                    nextRetryAt = nil
-                    continue
+                switch await handleFlushFailure(
+                    error, operation: operation, session: session, progress: progress
+                ) {
+                case .retry(let updatedProgress):
+                    progress = updatedProgress
+                case .stop(let stop):
+                    return stop
                 }
-                // A finish whose first response was lost comes back as 409 workout_not_active:
-                // the server already holds the session. Acknowledge it instead of stranding the
-                // watch on the progress screen with nothing left in the queue.
-                if operation.kind == .completeWorkout,
-                   let api = error as? APIError,
-                   case let .server(status, code, _, _, _) = api,
-                   status == 409, code == "workout_not_active" {
-                    _ = try? store.remove(operation.operationId)
-                    markFinishAcknowledged()
-                    sentAny = true
-                    ladder.succeeded()
-                    nextRetryAt = nil
-                    continue
-                }
-                // Direct-to-server fallback: if another device already owns this index, move
-                // the set after the server's current maximum and retry once. This is the same
-                // never-reject rule the phone applies on the relay path.
-                if !collisionRetried.contains(operation.operationId),
-                   isSetIndexConflict(error),
-                   case .addSet(let body) = operation.body,
-                   let requested = body.setIndex {
-                    do {
-                        if let assigned = try await renumberAfterCollision(
-                            operation: operation,
-                            body: body,
-                            session: session
-                        ), assigned != requested {
-                            _ = try store.replaceAddSetIndex(
-                                operationId: operation.operationId,
-                                setIndex: assigned
-                            )
-                            collisionRetried.insert(operation.operationId)
-                            continue
-                        }
-                    } catch {
-                        // A read failure leaves the original conflict to be reported; the set
-                        // stays in the ledger.
-                    }
-                }
-                if !offPlanRetried.contains(operation.operationId),
-                   isPlanItemMismatch(error),
-                   case .addSet(let body) = operation.body,
-                   let original = body.planItemIndex {
-                    do {
-                        try applyOffPlanRewrite(
-                            operationId: operation.operationId,
-                            originalIndex: original
-                        )
-                    } catch {
-                        return .storage(message(for: error))
-                    }
-                    offPlanRetried.insert(operation.operationId)
-                    continue
-                }
-                let stop = handle(error, operation: operation)
-                refresh()
-                return stop
             }
         }
+    }
+
+    /// The phases that must not send: read-only has no queue to drain, and a session the server
+    /// ended has nothing left to send.
+    private func flushGateStop() -> WatchFlushStop? {
+        if case .readOnly = phase { return .nothingToSend }
+        // A session the phone ended may still owe sets that belong to its late window. A session
+        // the server ended has nothing to send.
+        if case .ended = phase, !isRemotelyEnded { return .nothingToSend }
+        return nil
+    }
+
+    /// Reads the queue for one step. Every storage failure in the pass reports the same stop.
+    private func loadFlushQueue() -> FlushQueueLoad {
+        do {
+            return .loaded(try store.load())
+        } catch {
+            return .stopped(.storage(message(for: error)))
+        }
+    }
+
+    /// The next operation eligible to send now. The ledger owns attempts, retry windows and
+    /// conflicts; the flush only asks for the first replayable row.
+    private func nextReplayableOperation(in capture: OfflineCapture) -> OfflineOperation? {
+        capture.operations.first(where: { $0.isReplayable(now: now()) })
+    }
+
+    /// Sends one queued operation and, only once the server accepted it, prunes the ledger and
+    /// adopts the returned workout. The attempt is recorded first so a crash mid-send cannot
+    /// retry without a trace; the removal is what makes the server's acceptance durable.
+    private func sendAndAcknowledge(
+        _ operation: OfflineOperation,
+        session: IOSSession
+    ) async throws {
+        _ = try store.markAttempted(operation.operationId)
+        let detail = try await sendWithAckDeadline(operation, session: session)
+        _ = try store.remove(operation.operationId)
+        if let detail {
+            _ = try store.setActiveWorkout(detail)
+            workout = detail
+            if operation.kind == .addSet {
+                rememberSetID(for: operation, in: detail)
+            }
+        }
+        if operation.kind == .completeWorkout {
+            markFinishAcknowledged()
+        }
+    }
+
+    /// Classifies a failed send. The two "already done" responses and the two rewrite retries
+    /// return updated progress so the pass continues with the same ledger; everything else maps
+    /// to the stop the caller reports. The recoveries run before `handle` so a conflict that can
+    /// be repaired is never surfaced as a failure.
+    ///
+    /// The recoveries run in a fixed order. Steps 3 and 4 are attempted at most once per
+    /// operation, guarded by the retry sets in ``FlushProgress``; steps 1 and 2 acknowledge the
+    /// row and drop it rather than retrying it:
+    ///
+    /// 1. `plan_consumed` on a start: another device already owns the execution id, so the start
+    ///    is acknowledged and dropped.
+    /// 2. 409 `workout_not_active` on a finish: the server already holds the session, so the
+    ///    finish is acknowledged.
+    /// 3. Set-index collision: the queued set is renumbered after the server's current maximum.
+    /// 4. Plan-item mismatch: the queued set is rewritten as off-plan work.
+    ///
+    /// Only when all four decline does the error map to a terminal stop. A failure inside a
+    /// recovery is not retried here: a failed renumber read leaves the original conflict to be
+    /// reported, and a failed off-plan rewrite reports its storage error.
+    private func handleFlushFailure(
+        _ error: Error,
+        operation: OfflineOperation,
+        session: IOSSession,
+        progress: FlushProgress
+    ) async -> FlushStep {
+        var progress = progress
+        // A start replayed after another pairing device completed the session must not block
+        // the queued sets: the start already owns that execution id, and the
+        // late-reconciliation window is what accepts the sets next.
+        if operation.kind == .start,
+           let api = error as? APIError,
+           case let .server(_, code, _, _, details) = api,
+           code == "plan_consumed",
+           details["workout_id"]?.stringValue == operation.workoutId {
+            // Best effort: if the row cannot be dropped, the next pass sees the same error and
+            // takes this branch again instead of blocking the queue.
+            _ = try? store.remove(operation.operationId)
+            progress.sentAny = true
+            ladder.succeeded()
+            nextRetryAt = nil
+            return .retry(progress)
+        }
+        // A finish whose first response was lost comes back as 409 workout_not_active: the
+        // server already holds the session. Acknowledge it instead of stranding the watch on the
+        // progress screen with nothing left in the queue.
+        if operation.kind == .completeWorkout,
+           let api = error as? APIError,
+           case let .server(status, code, _, _, _) = api,
+           status == 409, code == "workout_not_active" {
+            // Also best effort; a retained row fails identically next pass and is reacknowledged.
+            _ = try? store.remove(operation.operationId)
+            markFinishAcknowledged()
+            progress.sentAny = true
+            ladder.succeeded()
+            nextRetryAt = nil
+            return .retry(progress)
+        }
+        // Direct-to-server fallback: if another device already owns this index, move the set
+        // after the server's current maximum and retry once. This is the same never-reject rule
+        // the phone applies on the relay path.
+        if !progress.collisionRetried.contains(operation.operationId),
+           isSetIndexConflict(error),
+           case .addSet(let body) = operation.body,
+           let requested = body.setIndex {
+            do {
+                if let assigned = try await renumberAfterCollision(
+                    operation: operation,
+                    body: body,
+                    session: session
+                ), assigned != requested {
+                    // Only an actually different index is a repair; an equal one means the
+                    // conflict was about something else, so fall through to the normal mapping.
+                    _ = try store.replaceAddSetIndex(
+                        operationId: operation.operationId,
+                        setIndex: assigned
+                    )
+                    progress.collisionRetried.insert(operation.operationId)
+                    return .retry(progress)
+                }
+            } catch {
+                // A read or ledger-write failure leaves the original conflict to be reported;
+                // the set stays in the ledger.
+            }
+        }
+        if !progress.offPlanRetried.contains(operation.operationId),
+           isPlanItemMismatch(error),
+           case .addSet(let body) = operation.body,
+           let original = body.planItemIndex {
+            do {
+                try applyOffPlanRewrite(
+                    operationId: operation.operationId,
+                    originalIndex: original
+                )
+            } catch let storageError {
+                return .stop(.storage(message(for: storageError)))
+            }
+            progress.offPlanRetried.insert(operation.operationId)
+            return .retry(progress)
+        }
+        // No recovery applied: this is a terminal stop for the pass.
+        let stop = handle(error, operation: operation)
+        refresh()
+        return .stop(stop)
     }
 
     /// A foreground, network-path change or explicit retry starts a new retry burst.

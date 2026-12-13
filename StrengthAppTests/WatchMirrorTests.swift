@@ -288,6 +288,44 @@ final class WatchMirrorTests: XCTestCase {
         XCTAssertEqual(engine.completedSetCount, 2)
     }
 
+    func testAPhoneCorrectionToAnExistingSetReachesTheWatch() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        XCTAssertTrue(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, sets: [recordedSet(7, loadKg: 100, reps: 5)]),
+            deviceID: "watch-1"
+        ))
+        // A correction keeps the server set id and changes only the values, so a payload the wrist
+        // already holds a row for must still replace that row.
+        XCTAssertTrue(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, sets: [recordedSet(7, loadKg: 90, reps: 4)]),
+            deviceID: "watch-1"
+        ))
+
+        let set = try XCTUnwrap(engine.workout?.sets?.first)
+        XCTAssertEqual(set.setId, 7)
+        XCTAssertEqual(set.loadKg, 90)
+        XCTAssertEqual(set.reps, 4)
+        XCTAssertEqual(engine.completedSetCount, 1)
+    }
+
+    func testAnUnchangedSetSnapshotIsNotRewritten() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        let sets = [recordedSet(1), recordedSet(2)]
+
+        XCTAssertTrue(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, sets: sets),
+            deviceID: "watch-1"
+        ))
+        // A redundant push of rows the wrist already shows must not touch storage.
+        XCTAssertFalse(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, sets: sets),
+            deviceID: "watch-1"
+        ))
+    }
+
     func testAPhoneStartedVisitSuppressesTheWatchesDuplicateStart() async throws {
         let engine = makeEngine()
         _ = await engine.start(issuedPlanID: "plan-1", session: session())

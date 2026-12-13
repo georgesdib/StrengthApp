@@ -78,7 +78,7 @@ public enum SetMerge {
 /// reached the watch. A union keyed by the set identity keeps the shape of both instead of letting
 /// a stale snapshot delete a set the other device knows about; for a row both hold, the payload
 /// wins because it is the newer server read. A removal made on the phone is the one case a union
-/// cannot see, and the watch's next reconcile learns it from the server.
+/// cannot see: the watch learns it only when one of its own writes returns a fresh workout detail.
 public enum RemoteSetMerge {
     public static func merge(_ remote: [WorkoutSet], into current: [WorkoutSet]) -> [WorkoutSet] {
         var byIdentity: [String: WorkoutSet] = [:]

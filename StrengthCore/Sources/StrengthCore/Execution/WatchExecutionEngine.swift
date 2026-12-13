@@ -810,7 +810,9 @@ public final class WatchExecutionEngine {
         guard let remote, !remote.isEmpty, let workout else { return false }
         let current = workout.sets ?? []
         let merged = RemoteSetMerge.merge(remote, into: current)
-        guard merged.map(\.id) != current.map(\.id) else { return false }
+        // Compare the rows, not their identities: a correction keeps the server set id and changes
+        // only the values, so an id-only check would leave the old load and reps on the wrist.
+        guard merged != current else { return false }
         let updated = WorkoutDetail(
             workoutId: workout.workoutId,
             prescriptionId: workout.prescriptionId,

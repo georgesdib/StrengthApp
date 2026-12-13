@@ -734,7 +734,7 @@ public struct WorkoutDetail: Codable, Identifiable {
     }
 }
 
-public struct WorkoutSet: Codable, Identifiable, Sendable {
+public struct WorkoutSet: Codable, Identifiable, Sendable, Equatable {
     public let setId: Int?
     public let exerciseId: String
     public let setIndex: Int?
@@ -803,20 +803,20 @@ public struct WorkoutSet: Codable, Identifiable, Sendable {
     }
 }
 
-public struct WorkoutRep: Codable, Identifiable, Sendable {
+public struct WorkoutRep: Codable, Identifiable, Sendable, Equatable {
     public let repIndex: Int
     public let velocityMps: Double
 
     public var id: Int { repIndex }
 }
 
-public struct WorkoutRepDetail: Codable, Sendable {
+public struct WorkoutRepDetail: Codable, Sendable, Equatable {
     public let reps: [WorkoutRep]
     public let source: String?
     public let batchId: String?
 }
 
-public struct WorkoutRepSummary: Codable, Sendable {
+public struct WorkoutRepSummary: Codable, Sendable, Equatable {
     public let count: Int
     public let first: Double
     public let last: Double

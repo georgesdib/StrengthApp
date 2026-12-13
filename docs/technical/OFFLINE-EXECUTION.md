@@ -293,6 +293,31 @@ offline and the plan on screen updates immediately.
 - **Refusals stay visible.** A window-closed or removed-set refusal keeps the change shown as
   unsent and never retries it, exactly as before.
 
+## The watch hands writes to the phone (2026-12-13, P3)
+
+A set logged on the wrist used to depend on the wrist being awake and in range at the moment the
+phone could finally reach the server. If the phone could not commit, it answered "retryable" and
+the set waited on the watch — which is exactly the device most likely to be suspended.
+
+- **Accept-and-hold.** When the phone's commit fails on a transport error or a 5xx, the phone now
+  writes the watch's set, form rating or event batch into its own ledger under the watch's device
+  id and operation id, and answers with its optimistic workout. The wrist treats that as a commit;
+  the phone flushes it later, awake watch or not, and a retry still dedupes.
+- **Only undelivered work is held.** A 4xx is the server's answer and still reaches the watch as a
+  rejection, so a refused set is never acknowledged as saved (O7).
+- **Start, finish and abandon stay with the watch.** Each of them changes what the session *is*,
+  and the phone cannot represent the result without the server's answer: holding them would mean
+  inventing a session state. The watch keeps those operations and retries, as before.
+- **The clock survives.** A watch bootstrap that cannot reach the server is answered with the
+  phone's last-known clock instead of failing, so a watch that starts offline still has a usable
+  offset.
+- **A later refusal is the phone's to own.** If the server eventually rejects a held write, the
+  phone shows it as unsent; the watch is not told retroactively. That is accepted: the wrist has
+  no place to show it, and the server preserved the payload for audit.
+
+Not covered: the watch's `today` and `reconcile` reads still fail when the server is unreachable;
+they need watch-side rendering work rather than a relay change.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

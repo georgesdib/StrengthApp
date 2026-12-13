@@ -1094,6 +1094,18 @@ final class WatchPairingCoordinator: ObservableObject {
         )
     }
 
+    /// Set by `AppModel` before any relay can arrive.
+    ///
+    /// Taking ownership means writing the operation into the phone's durable ledger, so it
+    /// survives a suspended watch, and answering with the phone's optimistic workout. Returning
+    /// nil declines: the phone could not take the work, and the watch keeps it.
+    var holdAddSet: ((AddSetRequest, String, String?) async -> WorkoutDetail?)?
+    var holdRateForm: ((FormRatingRequest, String, String?) async -> WorkoutDetail?)?
+    var holdExecutionEvents: (([ExecutionEvent], String, String) async -> Bool)?
+    /// The phone's last-known bootstrap, used to answer a watch that needs the clock while the
+    /// server is unreachable.
+    var cachedBootstrap: (() -> BootstrapResponse?)?
+
     /// Commits one watch operation with the phone's credential. The watch token that travelled
     /// with the request is not used for execution writes; the watch keeps it for reads only.
     ///
@@ -1140,12 +1152,81 @@ final class WatchPairingCoordinator: ObservableObject {
                 return try await relayRateForm(request, session: commitSession, coders: coders)
             }
         } catch {
+            if let held = await heldResponse(
+                for: request, error: error, coders: RelayCoders()
+            ) {
+                return held
+            }
             return WatchRelayResponse(
                 requestId: request.requestId,
                 ok: false,
                 errorMessage: message(for: error),
                 retryable: Self.isRetryable(error)
             )
+        }
+    }
+
+
+    /// Answer a relayed operation the server could not accept by taking durable ownership of it.
+    ///
+    /// Only failures that say nothing about validity are held: a transport failure or a 5xx. A
+    /// 4xx is the server's answer and must reach the watch as a rejection (O7). The reply carries
+    /// the phone's optimistic state, so the watch applies the same view a commit would have given
+    /// it, and the entry survives a watch that is suspended a second later.
+    private func heldResponse(
+        for request: WatchRelayRequest,
+        error: Error,
+        coders: RelayCoders
+    ) async -> WatchRelayResponse? {
+        guard Self.isHoldable(error) else { return nil }
+        switch request.operation {
+        case .addSet:
+            guard let key = request.idempotencyKey,
+                  let body = try? coders.payload(AddSetRequest.self, from: request),
+                  let held = await holdAddSet?(body, key, request.deviceID) else { return nil }
+            return relaySuccess(request, payload: coders.encode(held))
+        case .rateForm:
+            guard let key = request.idempotencyKey,
+                  let body = try? coders.payload(FormRatingRequest.self, from: request),
+                  let held = await holdRateForm?(body, key, request.deviceID) else { return nil }
+            return relaySuccess(request, payload: coders.encode(held))
+        case .executionEvents:
+            guard let key = request.idempotencyKey,
+                  let workoutId = request.workoutId,
+                  let events = try? coders.payload(
+                      ExecutionEventsRequest.self, from: request
+                  ).events,
+                  await holdExecutionEvents?(events, key, workoutId) == true else { return nil }
+            let object: [String: Any] = [
+                "workout_id": workoutId,
+                "accepted": events.map(\.eventId),
+                "duplicates": [String](),
+                "received_at": ExecutionEvent.nowISO(),
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: object) else {
+                return nil
+            }
+            return relaySuccess(request, payload: data)
+        case .bootstrap:
+            guard let bootstrap = cachedBootstrap?() else { return nil }
+            return relaySuccess(request, payload: coders.encode(bootstrap))
+        case .start, .finish, .abandon:
+            // These change what the session is, and the phone may not be able to represent the
+            // result without the server: it keeps its own view and the watch keeps the operation.
+            return nil
+        }
+    }
+
+    /// Whether a relay failure leaves the operation valid but undelivered.
+    private static func isHoldable(_ error: Error) -> Bool {
+        guard let api = error as? APIError else { return false }
+        switch api {
+        case .transport, .decoding:
+            return true
+        case .server(let status, _, _, _, _), .http(let status, _, _):
+            return status >= 500
+        default:
+            return false
         }
     }
 

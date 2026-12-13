@@ -1052,8 +1052,40 @@ final class AppModel: ObservableObject {
     /// Launch is also the first moment the scene (and the owner's unlock) is available, so a
     /// capture locked out by a background wake retries here. A workout that was already running
     /// gets its card back even when the refresh fails.
+    /// Let the watch hand a write to the phone when the server cannot take it (plan §22.5 P3).
+    ///
+    /// The operation is written into the phone's durable ledger under the watch's own device id
+    /// and operation id, so the phone can flush it while the watch is suspended and a retry still
+    /// dedupes. The reply carries the phone's optimistic workout, which is the state a commit
+    /// would have produced, so the wrist does not need a second code path.
+    private func installRelayHolding() {
+        watchPairing.holdAddSet = { [weak self] body, key, deviceId in
+            guard let self, let workout = self.activeWorkout else { return nil }
+            let stamped = body.withOriginDeviceId(deviceId ?? self.device?.deviceID)
+            guard self.queueAddSet(stamped, idempotencyKey: key, workout: workout) else {
+                return nil
+            }
+            return self.activeWorkout
+        }
+        watchPairing.holdRateForm = { [weak self] body, key, _ in
+            guard let self, let workout = self.activeWorkout else { return nil }
+            guard self.queueForm(body, idempotencyKey: key, workout: workout) else {
+                return nil
+            }
+            self.recordFormRating(body)
+            return self.activeWorkout
+        }
+        watchPairing.holdExecutionEvents = { [weak self] events, _, workoutId in
+            guard let self, self.activeWorkout?.workoutId == workoutId else { return false }
+            self.recordExecutionEvents(events)
+            return self.offlineTelemetryError == nil
+        }
+        watchPairing.cachedBootstrap = { [weak self] in self?.bootstrap }
+    }
+
     func onLaunch() async {
         guard phase == .loading else { return }
+        installRelayHolding()
         // A model created by a background wake may have been locked out of the capture. This is
         // the first moment the scene (and the owner's unlock) is available to retry it.
         if offlineStorageLocked || offlineRecoveryError != nil {

@@ -39,6 +39,130 @@ final class WatchRelayGatewayTests: XCTestCase {
         )
         XCTAssertEqual(bootstrap.apiVersion, "1")
     }
+
+    func testAPhoneThatCannotReachTheServerHoldsTheSet() async throws {
+        let transport = StubTransport { _ in (500, Data()) }
+        let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
+        let coordinator = WatchPairingCoordinator(
+            client: IOSAPIClient(transport: transport),
+            store: PairedStore(defaults: defaults)
+        )
+        coordinator.updateSession(
+            IOSSession(
+                baseURL: URL(string: "http://home.local:8000")!,
+                token: "phone-token",
+                deviceID: "phone-1"
+            ),
+            homeBaseURL: "http://home.local:8000"
+        )
+        let workout = try JSONDecoder.withSnakeCase.decode(
+            WorkoutDetail.self, from: Data(Fixtures.workoutWithSet.utf8)
+        )
+        var heldKey: String?
+        var heldDevice: String?
+        coordinator.holdAddSet = { _, key, deviceId in
+            heldKey = key
+            heldDevice = deviceId
+            return workout
+        }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let body = AddSetRequest(
+            exerciseId: "competition_squat",
+            loadKg: 150,
+            reps: 3,
+            rir: 1,
+            velocityMps: nil,
+            setIndex: 2,
+            planItemIndex: 0
+        )
+        let request = WatchRelayRequest(
+            operation: .addSet,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-1",
+            workoutId: "workout-1",
+            idempotencyKey: "watch-op-1",
+            payload: try encoder.encode(body)
+        )
+        let encoded = try XCTUnwrap(WatchRelayCoding.encodeRequest(request))
+        let reply = expectation(description: "relay reply")
+        var response: WatchRelayResponse?
+        coordinator.watchConnectivityDidReceiveMessage(
+            ["kind": "relay", "request": encoded]
+        ) { dictionary in
+            response = (dictionary["response"] as? String)
+                .flatMap(WatchRelayCoding.decodeResponse)
+            reply.fulfill()
+        }
+        await fulfillment(of: [reply], timeout: 5)
+
+        let value = try XCTUnwrap(response)
+        XCTAssertTrue(value.ok, "the phone owns the set instead of failing the relay")
+        XCTAssertNotEqual(value.retryable, true)
+        XCTAssertEqual(heldKey, "watch-op-1")
+        XCTAssertEqual(heldDevice, "watch-1")
+        let returned = try JSONDecoder.withSnakeCase.decode(
+            WorkoutDetail.self, from: try XCTUnwrap(value.payload)
+        )
+        XCTAssertEqual(returned.workoutId, "workout-1")
+    }
+
+    func testARejectedRelayIsNotHeld() async throws {
+        let transport = StubTransport { _ in (409, Data(#"{"error":"closed","code":"reconciliation_window_closed"}"#.utf8)) }
+        let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
+        let coordinator = WatchPairingCoordinator(
+            client: IOSAPIClient(transport: transport),
+            store: PairedStore(defaults: defaults)
+        )
+        coordinator.updateSession(
+            IOSSession(
+                baseURL: URL(string: "http://home.local:8000")!,
+                token: "phone-token",
+                deviceID: "phone-1"
+            ),
+            homeBaseURL: "http://home.local:8000"
+        )
+        var held = false
+        coordinator.holdAddSet = { _, _, _ in
+            held = true
+            return nil
+        }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let request = WatchRelayRequest(
+            operation: .addSet,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-1",
+            workoutId: "workout-1",
+            idempotencyKey: "watch-op-2",
+            payload: try encoder.encode(AddSetRequest(
+                exerciseId: "competition_squat",
+                loadKg: 150,
+                reps: 3,
+                rir: 1,
+                velocityMps: nil,
+                setIndex: 2,
+                planItemIndex: 0
+            ))
+        )
+        let encoded = try XCTUnwrap(WatchRelayCoding.encodeRequest(request))
+        let reply = expectation(description: "relay reply")
+        var response: WatchRelayResponse?
+        coordinator.watchConnectivityDidReceiveMessage(
+            ["kind": "relay", "request": encoded]
+        ) { dictionary in
+            response = (dictionary["response"] as? String)
+                .flatMap(WatchRelayCoding.decodeResponse)
+            reply.fulfill()
+        }
+        await fulfillment(of: [reply], timeout: 5)
+
+        let value = try XCTUnwrap(response)
+        XCTAssertFalse(value.ok, "a 4xx is the server's answer and reaches the watch as a rejection")
+        XCTAssertFalse(held, "a refusal is never held")
+    }
 }
 
 private extension JSONDecoder {

@@ -2,7 +2,7 @@ import Foundation
 
 /// One exercise's catalogue detail: its properties, whether e1RM applies, and the e1RM series when
 /// it does. `e1rmReason` explains an inapplicable or unavailable estimate.
-public struct ExerciseDetailResponse: Decodable {
+public struct ExerciseDetailResponse: Codable {
     public let exercise: ExerciseDetailSummary
     public let properties: [String: JSONValue]
     public let e1rmApplicable: Bool
@@ -11,7 +11,7 @@ public struct ExerciseDetailResponse: Decodable {
 }
 
 /// The exercise identity carried by a detail response.
-public struct ExerciseDetailSummary: Decodable, Equatable {
+public struct ExerciseDetailSummary: Codable, Equatable {
     public let id: String
     public let display: String
     public let pattern: String?
@@ -20,7 +20,7 @@ public struct ExerciseDetailSummary: Decodable, Equatable {
 
 /// The server's e1RM series for one exercise, with the basis, decay and calibration it was
 /// computed under, plus its points, degraded points and breaks.
-public struct ExerciseE1RMResponse: Decodable {
+public struct ExerciseE1RMResponse: Codable {
     public let exerciseId: String
     public let from: String
     public let to: String
@@ -34,7 +34,7 @@ public struct ExerciseE1RMResponse: Decodable {
 }
 
 /// One dated e1RM estimate with the rolling median and window size behind it.
-public struct ExerciseE1RMPoint: Decodable, Identifiable {
+public struct ExerciseE1RMPoint: Codable, Identifiable {
     public let date: String
     public let kg: Double
     public let rollingMedianKg: Double
@@ -44,7 +44,7 @@ public struct ExerciseE1RMPoint: Decodable, Identifiable {
 }
 
 /// An e1RM estimate the server marked as degraded, with its quality level and the reason.
-public struct ExerciseE1RMDegraded: Decodable, Identifiable {
+public struct ExerciseE1RMDegraded: Codable, Identifiable {
     public let date: String
     public let kg: Double
     public let quality: String
@@ -54,7 +54,7 @@ public struct ExerciseE1RMDegraded: Decodable, Identifiable {
 }
 
 /// A gap in the e1RM series, with the reason the server recorded for it.
-public struct ExerciseE1RMBreak: Decodable, Identifiable {
+public struct ExerciseE1RMBreak: Codable, Identifiable {
     public let date: String
     public let reason: String
 
@@ -63,7 +63,7 @@ public struct ExerciseE1RMBreak: Decodable, Identifiable {
 
 /// The server's summary of an e1RM series: latest and best values, the recent median and the trend
 /// statement. Nil values mean the server had no qualifying data, not zero.
-public struct ExerciseE1RMSummary: Decodable {
+public struct ExerciseE1RMSummary: Codable {
     public let n: Int
     public let status: String
     public let latest: ExerciseE1RMValue?
@@ -74,14 +74,14 @@ public struct ExerciseE1RMSummary: Decodable {
 }
 
 /// One dated e1RM value used as a reference point, such as the latest or the best.
-public struct ExerciseE1RMValue: Decodable, Equatable {
+public struct ExerciseE1RMValue: Codable, Equatable {
     public let date: String
     public let kg: Double
 }
 
 /// A page of history for one exercise, including the exercises folded into it and the paging
 /// envelope (`total`, `limit`, `offset`, `hasMore`).
-public struct ExerciseHistoryResponse: Decodable {
+public struct ExerciseHistoryResponse: Codable {
     public let exerciseId: String
     public let includedExercises: [ExerciseHistoryIncluded]
     public let limit: Int
@@ -94,13 +94,13 @@ public struct ExerciseHistoryResponse: Decodable {
 }
 
 /// An exercise whose sets are folded into this history, for example a substituted variant.
-public struct ExerciseHistoryIncluded: Decodable, Identifiable, Equatable {
+public struct ExerciseHistoryIncluded: Codable, Identifiable, Equatable {
     public let id: String
     public let display: String
 }
 
 /// One session's sets for the requested exercise, grouped under the session they belong to.
-public struct ExerciseHistorySession: Decodable, Identifiable, Equatable {
+public struct ExerciseHistorySession: Codable, Identifiable, Equatable {
     public let sessionId: String
     public let occurredOn: String
     public let sessionType: String?
@@ -111,7 +111,7 @@ public struct ExerciseHistorySession: Decodable, Identifiable, Equatable {
 
 /// One performed set in an exercise history row, formatted for display. A nil load renders as
 /// bodyweight.
-public struct ExerciseHistorySet: Decodable, Identifiable, Equatable {
+public struct ExerciseHistorySet: Codable, Identifiable, Equatable {
     public let setIndex: Int
     public let loadKg: Double?
     public let loadBasis: String?

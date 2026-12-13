@@ -290,6 +290,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var exerciseHistoryHasMore = false
     @Published private(set) var isLoadingExerciseHistory = false
     @Published private(set) var exerciseHistoryError: String?
+    /// Progress of the offline reference capture shown while it runs (plan §22.5 P0).
+    @Published private(set) var referenceCapture: ReferenceCaptureState = .idle
     /// Why the last finished session was not written to Apple Health, keyed by that workout. The
     /// session is already committed to the server; this only explains the missing Health record.
     @Published private(set) var healthKitWorkoutNotice: HealthKitWorkoutNotice?
@@ -448,9 +450,15 @@ final class AppModel: ObservableObject {
     /// answering 5xx is reachable, and its next write deserves a real attempt (plan §22.6).
     private var refreshFailedOnTransport = false
     private let exerciseCatalogueCache: ExerciseCatalogueCache
+    private let exerciseReferenceCache: ExerciseReferenceCache
     private let automation: WorkoutAutomation
     private let phoneHealthKitWriter: any PhoneHealthKitWorkoutWriting
     private var exerciseCatalogueLoadedServerURL: String?
+    /// How many reference requests the capture keeps in flight: enough to hide round-trip
+    /// latency, few enough that a home server is not asked for two hundred at once.
+    private static let referenceCaptureConcurrency = 5
+    /// The sweep in progress, if any; callers wait on it instead of starting a second one.
+    private var referenceCaptureInFlight: Task<Void, Never>?
     private var exerciseDetailCache: [String: ExerciseDetailResponse] = [:]
     private var exerciseHistoryExerciseId: String?
     private var refreshInFlight = false
@@ -468,6 +476,7 @@ final class AppModel: ObservableObject {
         offlineStore: OfflineCaptureStore? = nil,
         watchConnectivity: WatchConnectivitySession? = nil,
         exerciseCatalogueCache: ExerciseCatalogueCache? = nil,
+        exerciseReferenceCache: ExerciseReferenceCache? = nil,
         automation: WorkoutAutomation? = nil,
         phoneHealthKitWriter: (any PhoneHealthKitWorkoutWriting)? = nil
     ) {
@@ -520,6 +529,7 @@ final class AppModel: ObservableObject {
         self.healthKitDefaults = healthKitDefaults
         self.offlineStore = captureStore
         self.exerciseCatalogueCache = exerciseCatalogueCache ?? ExerciseCatalogueCache()
+        self.exerciseReferenceCache = exerciseReferenceCache ?? ExerciseReferenceCache()
         self.automation = resolvedAutomation
         self.phoneHealthKitWriter = phoneHealthKitWriter
             ?? PhoneHealthKitWorkoutWriter(authorization: healthKitAuthorization)
@@ -1899,6 +1909,11 @@ final class AppModel: ObservableObject {
         if newToday.activeWorkout == nil {
             applyPlanState(planStateResponse)
             resumePlanPollingIfNeeded()
+            // The plan download is the one guaranteed-online moment: capture the reference data
+            // the workout screens need offline, in the background so Start is not delayed.
+            if planStateResponse.status == "ready" {
+                Task { await captureReferenceData() }
+            }
         } else {
             stopPlanPolling()
         }
@@ -2679,6 +2694,19 @@ final class AppModel: ObservableObject {
         let outcome = await refresh()
         guard outcome.succeeded, healthKitEnabled else { return }
         await syncHealthKit()
+    }
+
+    /// The athlete-initiated refresh (plan §22.4.1 trigger 4).
+    ///
+    /// It repairs the three things that can be repaired on demand: the authoritative reads, any
+    /// write still waiting, and the offline reference data. The capture is TTL-bounded, so a
+    /// repeated tap costs little; it never creates, starts or finishes a workout.
+    func manualRefresh() async {
+        await refreshWithHealthKit()
+        if hasPendingOfflineCapture || !pendingMutations.isEmpty {
+            await syncOfflineCapture()
+        }
+        await captureReferenceData()
     }
 
     /// Import the newest eligible bodyweight sample.
@@ -3506,14 +3534,151 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Capture exercise detail and history for every catalogue exercise, incrementally.
+    ///
+    /// Entries still inside `ExerciseReferenceCache.ttl` are skipped, so a re-issued plan costs no
+    /// requests and a new exercise costs two. The capture is background work: a plan is ready to
+    /// start before it finishes, each finished entry is written through, and a failure only costs
+    /// that exercise until the next trigger.
+    ///
+    /// One capture runs at a time: a caller that arrives while another sweep is running waits for
+    /// it rather than starting a second pass over the library, which is what makes the plan
+    /// download trigger, the manual refresh and a test all agree on the number of requests.
+    func captureReferenceData(force: Bool = false) async {
+        guard session != nil else { return }
+        if let inFlight = referenceCaptureInFlight {
+            await inFlight.value
+            guard force else { return }
+        }
+        let task = Task { await runReferenceCapture(force: force) }
+        referenceCaptureInFlight = task
+        await task.value
+        referenceCaptureInFlight = nil
+    }
+
+    /// The sweep itself, called by `captureReferenceData` so callers can coalesce on it.
+    private func runReferenceCapture(force: Bool) async {
+        guard let session else { return }
+        await loadExerciseCatalogue()
+        let ids = exerciseCatalogue.map(\.id)
+        guard !ids.isEmpty else { return }
+        let serverURL = session.baseURL.absoluteString
+        var bundle = exerciseReferenceCache.load(serverURL: serverURL)
+        let now = Date()
+        let targets = ids.filter { id in
+            guard !force, let entry = bundle.entries[id] else { return true }
+            return !ExerciseReferenceCache.isFresh(entry, now: now)
+        }
+        guard !targets.isEmpty else {
+            referenceCapture = .finished(at: bundle.updatedAt, failed: 0)
+            return
+        }
+        referenceCapture = .running(done: 0, total: targets.count)
+        var done = 0
+        var failed = 0
+        await withTaskGroup(of: (String, CachedExerciseReference?).self) { group in
+            let limit = min(Self.referenceCaptureConcurrency, targets.count)
+            for id in targets.prefix(limit) {
+                group.addTask { [client] in
+                    await Self.referenceEntry(id, client: client, session: session)
+                }
+            }
+            var next = limit
+            for await (id, entry) in group {
+                done += 1
+                if let entry {
+                    bundle.entries[id] = entry
+                } else {
+                    failed += 1
+                }
+                if done % 10 == 0 {
+                    bundle.updatedAt = Date()
+                    try? exerciseReferenceCache.save(bundle)
+                }
+                if next < targets.count {
+                    let id = targets[next]
+                    next += 1
+                    group.addTask { [client] in
+                        await Self.referenceEntry(id, client: client, session: session)
+                    }
+                }
+                referenceCapture = .running(done: done, total: targets.count)
+            }
+        }
+        bundle.updatedAt = Date()
+        try? exerciseReferenceCache.save(bundle)
+        referenceCapture = .finished(at: bundle.updatedAt, failed: failed)
+    }
+
+    /// Fetch one exercise's two reference responses, or nil when either cannot be read.
+    ///
+    /// Both halves make one entry, so a half-read is not stored: the next capture would otherwise
+    /// believe it already has data it never had.
+    private static func referenceEntry(
+        _ exerciseId: String,
+        client: IOSAPIClient,
+        session: IOSSession
+    ) async -> (String, CachedExerciseReference?) {
+        do {
+            async let detail = client.exerciseDetail(exerciseId: exerciseId, session: session)
+            // One bounded page, as O6 decided: five sessions is enough to show a trend offline,
+            // and a longer page would multiply the size of a library-wide capture by four.
+            async let history = client.exerciseHistory(
+                exerciseId: exerciseId, limit: 5, offset: 0, session: session
+            )
+            let (loadedDetail, loadedHistory) = try await (detail, history)
+            return (exerciseId, CachedExerciseReference(
+                exerciseId: exerciseId,
+                fetchedAt: Date(),
+                detail: loadedDetail,
+                history: loadedHistory
+            ))
+        } catch {
+            return (exerciseId, nil)
+        }
+    }
+
+    /// The cached reference entry for one exercise on the active server, if any.
+    private func cachedReference(_ exerciseId: String) -> CachedExerciseReference? {
+        guard let session else { return nil }
+        return exerciseReferenceCache
+            .load(serverURL: session.baseURL.absoluteString)
+            .entries[exerciseId]
+    }
+
+    /// Refresh one cached entry after a live read.
+    ///
+    /// Only an existing entry is updated: one read cannot create an entry, because the capture
+    /// writes both halves and a half-filled entry would look complete to the next capture.
+    private func cacheReference(
+        exerciseId: String,
+        detail: ExerciseDetailResponse? = nil,
+        history: ExerciseHistoryResponse? = nil
+    ) {
+        guard let session else { return }
+        let serverURL = session.baseURL.absoluteString
+        var bundle = exerciseReferenceCache.load(serverURL: serverURL)
+        guard let existing = bundle.entries[exerciseId] else { return }
+        bundle.entries[exerciseId] = CachedExerciseReference(
+            exerciseId: exerciseId,
+            fetchedAt: Date(),
+            detail: detail ?? existing.detail,
+            history: history ?? existing.history
+        )
+        bundle.updatedAt = Date()
+        try? exerciseReferenceCache.save(bundle)
+    }
+
     /// - Parameter forceNetwork: ask the server even when the app already believes it is offline.
     func loadExerciseDetail(exerciseId: String, forceNetwork: Bool = false) async {
         guard let session else { return }
         exerciseDetail = exerciseDetailCache[exerciseId]
-        // No durable detail cache exists yet (P0 adds one), so answering immediately beats a
-        // ten-second wait for a request that cannot land. Whatever is already shown stays shown.
+        // Answer from the captured bundle instead of waiting for a request that cannot land.
         if !forceNetwork, knownOffline {
-            if exerciseDetail == nil {
+            if let cached = cachedReference(exerciseId)?.detail {
+                exerciseDetail = cached
+                exerciseDetailError = nil
+            } else if exerciseDetail == nil {
                 exerciseDetailError = "This exercise's detail needs the server. It will load when it is reachable."
             }
             return
@@ -3528,6 +3693,7 @@ final class AppModel: ObservableObject {
             )
             exerciseDetailCache[exerciseId] = detail
             exerciseDetail = detail
+            cacheReference(exerciseId: exerciseId, detail: detail)
             offlineHint.noteSuccess()
         } catch {
             noteOfflineHint(for: error)
@@ -3558,11 +3724,18 @@ final class AppModel: ObservableObject {
         // A reset may replace a request for a different exercise; only pagination is blocked
         // while another page is in flight. The response is applied only if this exercise is
         // still the one on screen, so a slow reply cannot overwrite another screen's history.
-        // No durable history cache exists yet (P0 adds one), so an immediate answer beats a
-        // ten-second wait for a request that cannot land.
+        // Answer from the captured bundle instead of waiting for a request that cannot land. A
+        // later page has nothing cached, so pagination simply stops until the server is back.
         if !forceNetwork, knownOffline {
-            if exerciseHistorySessions.isEmpty {
+            if reset, let cached = cachedReference(exerciseId)?.history {
+                exerciseHistorySessions = cached.sessions
+                exerciseHistoryIncluded = cached.includedExercises
+                exerciseHistoryTotal = cached.total
+                exerciseHistoryHasMore = cached.hasMore
+                exerciseHistoryError = nil
+            } else if exerciseHistorySessions.isEmpty {
                 exerciseHistoryError = "History needs the server. It will load when it is reachable."
+                exerciseHistoryHasMore = false
             }
             return
         }
@@ -3592,6 +3765,9 @@ final class AppModel: ObservableObject {
             exerciseHistoryIncluded = response.includedExercises
             exerciseHistoryTotal = response.total
             exerciseHistoryHasMore = response.hasMore
+            if offset == 0 {
+                cacheReference(exerciseId: exerciseId, history: response)
+            }
             offlineHint.noteSuccess()
         } catch {
             guard exerciseHistoryExerciseId == exerciseId else { return }

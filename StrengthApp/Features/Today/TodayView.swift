@@ -280,6 +280,20 @@ struct TodayView: View {
                     }
                 }
 
+                if case .running(let done, let total) = model.referenceCapture {
+                    Section("Offline data") {
+                        ProgressView(
+                            value: Double(done),
+                            total: Double(max(total, 1))
+                        ) {
+                            Text("Preparing exercises… \(done)/\(total)")
+                        }
+                        Text("Detail and history for the exercise library, captured while the server is reachable.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 if model.hasPendingOfflineCapture {
                     Section("Offline capture") {
                         Label(
@@ -407,7 +421,7 @@ struct TodayView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        Task { await model.refreshWithHealthKit() }
+                        Task { await model.manualRefresh() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
@@ -415,7 +429,7 @@ struct TodayView: View {
                     .accessibilityLabel("Refresh today")
                 }
             }
-            .refreshable { await model.refreshWithHealthKit() }
+            .refreshable { await model.manualRefresh() }
             .task {
                 if model.today == nil {
                     await model.refresh()

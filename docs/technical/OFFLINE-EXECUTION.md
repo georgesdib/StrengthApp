@@ -214,6 +214,30 @@ Not yet covered: **substitution and add-exercise** still await the POST. The jou
 them is not an offline queue, so their short-circuit arrives with the `.executionChange` ledger
 entry in P2. Until then their optimistic row keeps the change; only the stall remains.
 
+## Offline reference data (2026-12-13, P0)
+
+Exercise detail and history used to need the server, and a substitution could land on an exercise
+nobody had opened before. The plan download now captures both for the whole exercise library, so
+the screens work with no connection.
+
+- **Cache.** `ExerciseReferenceCache` stores one entry per exercise — detail plus the first history
+  page of five sessions — keyed by server URL, versioned, written atomically and excluded from
+  backups. It is display data, never training authority.
+- **Incremental.** An entry inside its seven-day TTL is not fetched again. The first sweep of a
+  library is the expensive one (two requests per exercise); a re-issued plan with a warm cache
+  costs nothing, and a new exercise costs two.
+- **Triggers.** The plan download is the guaranteed-online moment; the manual refresh (toolbar,
+  pull to refresh, or the pending banner) re-runs the sweep after flushing whatever is waiting.
+  One sweep runs at a time, so a plan download and a refresh cannot double the work.
+- **Bounded and resilient.** Five requests in flight, one history page per exercise, each finished
+  entry written through. An exercise that fails is skipped and retried on the next trigger; the
+  rest of the bundle stays usable.
+- **Serving.** Offline, detail and history come from the bundle; a miss shows the empty state with
+  the server-required message. Online, a live read refreshes an existing entry, so the bundle ages
+  from real use as well as from captures. Pagination beyond the first page stops offline.
+- **Progress.** Today shows "Preparing exercises… n/total" while a sweep runs; Start is never
+  blocked by it.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

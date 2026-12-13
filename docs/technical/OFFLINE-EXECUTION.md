@@ -320,8 +320,11 @@ the set waited on the watch — which is exactly the device most likely to be su
   phone shows it as unsent; the watch is not told retroactively. That is accepted: the wrist has
   no place to show it, and the server preserved the payload for audit.
 
-Not covered: the watch's `today` and `reconcile` reads still fail when the server is unreachable;
-they need watch-side rendering work rather than a relay change.
+- **Reads degrade instead of blocking.** A failed `today` or `reconcile` keeps the local session,
+  marks the watch offline ("Offline — changes stay on the watch") and leaves a transport failure a
+  sync status rather than an error. A snapshot that reports the session completed ends it as
+  "Ended on your iPhone" and keeps the sets locally. The rest timer and set logging never wait on
+  a read at all.
 
 ## Status and accepted limitations
 

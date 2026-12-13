@@ -944,6 +944,45 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(engine.workout?.plan?.items.first?.loadKg, 140)
     }
 
+    func testAFailedReadKeepsTheSessionAndMarksTheWatchOffline() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/execution") == true {
+                throw URLError(.notConnectedToInternet)
+            }
+            return (200, Data(Self.watchWorkout.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        _ = await engine.reconcile(session: session())
+
+        XCTAssertEqual(engine.phase, .active, "a failed read never discards the session")
+        XCTAssertEqual(
+            engine.network, .offline,
+            "the wrist says it is not synced instead of pretending the data is current"
+        )
+        XCTAssertNil(
+            engine.lastError,
+            "an unreachable server is a sync status, not a red action error"
+        )
+    }
+
+    func testACompletedSnapshotEndsTheSessionAndNamesThePhone() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/execution") == true {
+                return (200, Data(Self.executionPayload(status: "completed").utf8))
+            }
+            return (200, Data(Self.watchWorkout.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        _ = await engine.reconcile(session: session())
+
+        XCTAssertEqual(engine.phase, .ended(.completed))
+        XCTAssertEqual(WatchEndedReason.completed.title, "Ended on your iPhone")
+    }
+
     func testAbandonedStatusMapsToAnExplicitReason() async throws {
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/execution") == true {

@@ -17,7 +17,7 @@ public enum WatchEndedReason: Equatable, Sendable {
 
     public var title: String {
         switch self {
-        case .completed: return "Workout completed elsewhere"
+        case .completed: return "Ended on your iPhone"
         case .abandoned: return "Workout abandoned elsewhere"
         case .unavailable: return "Workout ended elsewhere"
         }
@@ -26,7 +26,7 @@ public enum WatchEndedReason: Equatable, Sendable {
     public var message: String {
         switch self {
         case .completed:
-            return "This workout was completed on another device. The sets recorded on this watch are preserved locally."
+            return "This workout was completed on your iPhone. The sets recorded on this watch are kept locally."
         case .abandoned:
             return "This workout was abandoned on another device. The sets recorded on this watch are preserved locally."
         case .unavailable:

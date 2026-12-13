@@ -292,6 +292,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var exerciseHistoryError: String?
     /// Progress of the offline reference capture shown while it runs (plan §22.5 P0).
     @Published private(set) var referenceCapture: ReferenceCaptureState = .idle
+    /// Server set ids with a queued correction, so the row can say it is waiting to sync.
+    @Published private(set) var pendingSetCorrections: Set<Int> = []
     /// Why the last finished session was not written to Apple Health, keyed by that workout. The
     /// session is already committed to the server; this only explains the missing Health record.
     @Published private(set) var healthKitWorkoutNotice: HealthKitWorkoutNotice?
@@ -3327,16 +3329,16 @@ final class AppModel: ObservableObject {
     }
 
     /// One correction event, keeping the server set identity. A refused late correction is
-    /// shown as unsent and never retried automatically.
+    /// shown as unsent and never retried automatically. Offline, the correction is queued and
+    /// replayed under the same identity (plan §22.5 P1).
     func updateSet(
         workoutId: String,
         body: UpdateSetRequest,
         idempotencyKey: String
     ) async -> Bool {
         guard !isSaving, let session else { return false }
-        guard !offlineCaptureActive else {
-            mutationError = "Correcting a server-confirmed set requires a connection. Pending local sets can still be changed."
-            return false
+        if knownOffline, let workout = activeWorkout, workout.workoutId == workoutId {
+            return queueUpdateSet(body, idempotencyKey: idempotencyKey, workout: workout)
         }
         guard permitsMutation(kind: .updateSet, operationId: idempotencyKey) else {
             return false
@@ -3356,6 +3358,13 @@ final class AppModel: ObservableObject {
             pushExecutionToWatch()
             return true
         } catch {
+            if shouldQueueOffline(error), let workout = activeWorkout {
+                // The network died between the tap and the request: queue the correction instead
+                // of losing it, with the same operation id the journal used so a replay that the
+                // server already saw stays a replay.
+                client.discardPendingOperation(idempotencyKey)
+                return queueUpdateSet(body, idempotencyKey: idempotencyKey, workout: workout)
+            }
             if let api = error as? APIError, api.code == "late_event_rejected" {
                 mutationError = "This correction was not sent: the server preserved it for audit and refused to change a removed set. It will not be retried."
                 return false
@@ -3363,15 +3372,6 @@ final class AppModel: ObservableObject {
             if let api = error as? APIError,
                api.code == "reconciliation_window_closed" {
                 mutationError = "This correction was not sent: the reconciliation window has closed. The server preserved it for audit; it will not be retried."
-                return false
-            }
-            if let api = error as? APIError,
-               api.code == "reconciliation_window_closed" {
-                mutationError = "This set was not sent: the reconciliation window has closed. The server preserved it for audit; it will not be retried."
-                return false
-            }
-            if let api = error as? APIError, api.code == "late_event_rejected" {
-                mutationError = "This set was not sent: the server preserved it for audit and refused the change."
                 return false
             }
             if let api = error as? APIError,
@@ -3383,15 +3383,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// One removal event, keeping the append-only record. Offline, the removal is queued and
+    /// the row leaves the local view immediately (plan §22.5 P1).
     func removeSet(
         workoutId: String,
         setId: Int,
         idempotencyKey: String
     ) async -> Bool {
         guard !isSaving, let session else { return false }
-        guard !offlineCaptureActive else {
-            mutationError = "Removing a server-confirmed set requires a connection. Pending local sets can still be removed."
-            return false
+        if knownOffline, let workout = activeWorkout, workout.workoutId == workoutId {
+            return queueRemoveSet(
+                setId: setId, idempotencyKey: idempotencyKey, workout: workout
+            )
         }
         guard permitsMutation(kind: .removeSet, operationId: idempotencyKey) else {
             return false
@@ -3411,6 +3414,12 @@ final class AppModel: ObservableObject {
             pushExecutionToWatch()
             return true
         } catch {
+            if shouldQueueOffline(error), let workout = activeWorkout {
+                client.discardPendingOperation(idempotencyKey)
+                return queueRemoveSet(
+                    setId: setId, idempotencyKey: idempotencyKey, workout: workout
+                )
+            }
             if let api = error as? APIError,
                api.code == "reconciliation_window_closed" {
                 mutationError = "This removal was not sent: the reconciliation window has closed. The server preserved it for audit; it will not be retried."
@@ -4837,6 +4846,163 @@ final class AppModel: ObservableObject {
         return true
     }
 
+    /// Queue one correction of a server-confirmed set (plan §22.5 P1).
+    ///
+    /// The correction is a full four-field snapshot, so replay is last-write-wins by D5 and never
+    /// half-applies. A correction that has never been attempted is replaced by the newer one, so
+    /// fixing the same set twice offline sends one request and the last value wins.
+    private func queueUpdateSet(
+        _ body: UpdateSetRequest,
+        idempotencyKey: String,
+        workout: WorkoutDetail
+    ) -> Bool {
+        guard !offlineRecoveryBlocksWrites() else { return false }
+        guard !offlineFinishPending else {
+            mutationError = "This workout is already queued for finish."
+            return false
+        }
+        do {
+            dropPendingCorrections(for: body.setId)
+            var sets = workout.sets ?? []
+            if let index = sets.firstIndex(where: { $0.setId == body.setId }) {
+                sets[index] = sets[index].corrected(
+                    loadKg: body.loadKg,
+                    reps: body.reps,
+                    rir: body.rir,
+                    velocity: body.velocityMps
+                )
+            }
+            let updated = workout.replacing(sets: sets)
+            let operation = OfflineOperation(
+                operationId: idempotencyKey,
+                workoutId: workout.workoutId,
+                body: .updateSet(body),
+                createdAt: Date(),
+                deviceId: device?.deviceID,
+                planWatermark: executionView?.watermark
+            )
+            offlineCapture = try offlineStore.record(operation, activeWorkout: updated)
+            pendingSetCorrections.insert(body.setId)
+            _ = apply(.operationQueued(updated))
+            isOffline = true
+            return true
+        } catch {
+            _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
+            return false
+        }
+    }
+
+    /// Queue one removal of a server-confirmed set (plan §22.5 P1).
+    ///
+    /// The row disappears locally at once: a screen still showing a set the athlete removed is
+    /// worse than totals that change again when the server answers.
+    private func queueRemoveSet(
+        setId: Int,
+        idempotencyKey: String,
+        workout: WorkoutDetail
+    ) -> Bool {
+        guard !offlineRecoveryBlocksWrites() else { return false }
+        guard !offlineFinishPending else {
+            mutationError = "This workout is already queued for finish."
+            return false
+        }
+        do {
+            dropPendingCorrections(for: setId)
+            let sets = (workout.sets ?? []).filter { $0.setId != setId }
+            let updated = workout.replacing(sets: sets)
+            let operation = OfflineOperation(
+                operationId: idempotencyKey,
+                workoutId: workout.workoutId,
+                body: .removeSet(RemoveSetRequest(setId: setId)),
+                createdAt: Date(),
+                deviceId: device?.deviceID,
+                planWatermark: executionView?.watermark
+            )
+            offlineCapture = try offlineStore.record(operation, activeWorkout: updated)
+            pendingSetCorrections.remove(setId)
+            _ = apply(.operationQueued(updated))
+            isOffline = true
+            return true
+        } catch {
+            _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
+            return false
+        }
+    }
+
+    /// Rewrite a set that has not reached the server yet (O2).
+    ///
+    /// A queued set has no server identity, so a correction edits the queued `addSet` in place.
+    /// Enqueuing an update would depend on an id the server has never seen.
+    func correctPendingSet(localSetId: Int, body: UpdateSetRequest) -> Bool {
+        guard let workout = activeWorkout else { return false }
+        guard let queued = pendingOfflineOperations.first(where: {
+            $0.localSetId == localSetId
+                && $0.state == .pending
+                && $0.attemptedAt == nil
+                && $0.kind == .addSet
+        }), case .addSet(var addBody) = queued.body else {
+            mutationError = "This set has already been sent, so it cannot be changed offline."
+            return false
+        }
+        addBody = AddSetRequest(
+            exerciseId: addBody.exerciseId,
+            loadKg: body.loadKg,
+            reps: body.reps ?? addBody.reps,
+            rir: body.rir,
+            velocityMps: body.velocityMps,
+            setIndex: addBody.setIndex,
+            planItemIndex: addBody.planItemIndex,
+            substitutesPlanItemIndex: addBody.substitutesPlanItemIndex,
+            repVelocities: addBody.repVelocities,
+            performedAt: addBody.performedAt,
+            originDeviceId: addBody.originDeviceId
+        )
+        var sets = workout.sets ?? []
+        if let index = sets.firstIndex(where: { $0.setId == localSetId }) {
+            sets[index] = sets[index].corrected(
+                loadKg: body.loadKg,
+                reps: body.reps,
+                rir: body.rir,
+                velocity: body.velocityMps
+            )
+        }
+        let updated = workout.replacing(sets: sets)
+        do {
+            offlineCapture = try offlineStore.remove(queued.operationId)
+            let replacement = OfflineOperation(
+                operationId: queued.operationId,
+                workoutId: queued.workoutId,
+                body: .addSet(addBody),
+                createdAt: queued.createdAt,
+                localSetId: queued.localSetId,
+                deviceId: queued.deviceId,
+                deviceSeq: queued.deviceSeq,
+                createdAtLocal: queued.createdAtLocal,
+                clockOffsetSeconds: queued.clockOffsetSeconds,
+                planWatermark: queued.planWatermark
+            )
+            offlineCapture = try offlineStore.record(replacement, activeWorkout: updated)
+            _ = apply(.operationQueued(updated))
+            return true
+        } catch {
+            _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
+            return false
+        }
+    }
+
+    /// Remove an unattempted correction for a set, so it is replaced rather than duplicated.
+    ///
+    /// An attempted operation is never rewritten: its idempotency receipt already exists on the
+    /// server, and changing its body would be refused as a conflict.
+    private func dropPendingCorrections(for setId: Int) {
+        for operation in pendingOfflineOperations where operation.kind == .updateSet {
+            guard operation.state == .pending, operation.attemptedAt == nil,
+                  case .updateSet(let queued) = operation.body,
+                  queued.setId == setId else { continue }
+            offlineCapture = try? offlineStore.remove(operation.operationId)
+        }
+    }
+
     /// Queue one set locally with a stable id, so the UI can show it before the server has it.
     ///
     /// The local set id is minted by the offline store and carried in the operation, which is
@@ -5065,7 +5231,7 @@ final class AppModel: ObservableObject {
             }
         }
         guard !isSaving, !isSyncingOffline,
-              let session, let cached = activeWorkout,
+              let session, activeWorkout != nil,
               hasPendingOfflineCapture else { return }
         isSyncingOffline = true
         offlineSyncError = nil
@@ -5074,11 +5240,12 @@ final class AppModel: ObservableObject {
             // An offline start must bind the plan's execution id before any set references it.
             try await replayPendingStart(session: session)
             let serverToday = try await client.today(session: session)
-            guard let serverActive = serverToday.activeWorkout,
-                  serverActive.workoutId == cached.workoutId else {
-                offlineSyncError = "The server no longer has this workout active. The local capture was kept; resolve it below."
-                return
-            }
+            // A session completed elsewhere still accepts late work inside its reconciliation
+            // window. The server's answer is the only way to know, so the queued writes are
+            // attempted instead of being refused here; a refusal preserves the payload for audit
+            // and stops the replay (§22.5 P1). With no active workout at all there is nothing to
+            // finish, so a queued finish is settled instead of sent.
+            let sessionCompletedElsewhere = serverToday.activeWorkout == nil
             for operation in pendingOfflineOperations {
                 if operation.state == .expired {
                     if stopReplayForExpired(operation) { break }
@@ -5086,6 +5253,14 @@ final class AppModel: ObservableObject {
                 }
                 if operation.state == .failed { continue }
                 if operation.state == .conflict { break }
+                if sessionCompletedElsewhere, operation.kind == .completeWorkout {
+                    offlineCapture = try? offlineStore.updateState(
+                        operationId: operation.operationId,
+                        state: .conflict,
+                        error: "The workout is no longer active on the server, so this finish was not needed."
+                    )
+                    continue
+                }
                 if !operation.isReplayable(now: Date()) {
                     if expireUnreplayable(operation) { break }
                     continue
@@ -5171,6 +5346,30 @@ final class AppModel: ObservableObject {
                 journaling: false
             )
             activeWorkout = updated
+            offlineCapture = try offlineStore.remove(operation.operationId)
+            offlineCapture = try offlineStore.setActiveWorkout(updated)
+            return false
+        case .updateSet(let body):
+            let updated = try await client.updateSet(
+                workoutId: operation.workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: operation.operationId
+            )
+            activeWorkout = updated
+            pendingSetCorrections.remove(body.setId)
+            offlineCapture = try offlineStore.remove(operation.operationId)
+            offlineCapture = try offlineStore.setActiveWorkout(updated)
+            return false
+        case .removeSet(let body):
+            let updated = try await client.removeSet(
+                workoutId: operation.workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: operation.operationId
+            )
+            activeWorkout = updated
+            pendingSetCorrections.remove(body.setId)
             offlineCapture = try offlineStore.remove(operation.operationId)
             offlineCapture = try offlineStore.setActiveWorkout(updated)
             return false
@@ -5605,6 +5804,7 @@ final class AppModel: ObservableObject {
 
     /// Clear the offline store and reload it so the UI reflects the real disk state.
     private func clearOfflineState() {
+        pendingSetCorrections = []
         var cleared = false
         do {
             try offlineStore.clear()

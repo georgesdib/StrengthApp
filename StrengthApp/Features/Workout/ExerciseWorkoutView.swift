@@ -295,6 +295,11 @@ struct ExerciseWorkoutView: View {
                                     Text("Pending")
                                         .font(.caption)
                                         .foregroundStyle(.orange)
+                                } else if let setId = set.setId,
+                                          model.pendingSetCorrections.contains(setId) {
+                                    Text("Correction waiting")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
                                 }
                             }
                             if let summary = set.repSummary {
@@ -303,11 +308,9 @@ struct ExerciseWorkoutView: View {
                                     .foregroundStyle(.secondary)
                             }
                             HStack(spacing: 12) {
-                                if !set.isPendingLocal {
-                                    Button("Edit") { beginEdit(set) }
-                                        .font(.caption)
-                                        .accessibilityIdentifier("edit-set-\(set.setId ?? 0)")
-                                }
+                                Button("Edit") { beginEdit(set) }
+                                    .font(.caption)
+                                    .accessibilityIdentifier("edit-set-\(set.setId ?? 0)")
                                 Button("Remove set", role: .destructive) {
                                     pendingRemoval = set
                                 }
@@ -520,8 +523,12 @@ struct ExerciseWorkoutView: View {
         editingSet = set
     }
 
+    /// Save one correction.
+    ///
+    /// A set that has not reached the server has no server identity, so the correction rewrites
+    /// the queued add instead of sending an update for an id the server has never seen (O2).
     private func saveEdit(_ set: WorkoutSet) async {
-        guard let workout, let setId = set.setId, setId > 0 else { return }
+        guard let workout, let setId = set.setId else { return }
         guard let reps = Int(editReps.trimmingCharacters(in: .whitespaces)) else {
             editError = "Reps must be a whole number."
             return
@@ -554,13 +561,18 @@ struct ExerciseWorkoutView: View {
             rir: rir,
             velocityMps: velocity
         )
-        let saved = await model.updateSet(
-            workoutId: workout.workoutId,
-            body: corrected,
-            idempotencyKey: OperationID.derived(
-                "update-set:\(setId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
+        let saved: Bool
+        if setId < 0 {
+            saved = model.correctPendingSet(localSetId: setId, body: corrected)
+        } else {
+            saved = await model.updateSet(
+                workoutId: workout.workoutId,
+                body: corrected,
+                idempotencyKey: OperationID.derived(
+                    "update-set:\(setId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
+                )
             )
-        )
+        }
         if saved {
             editingSet = nil
         } else {

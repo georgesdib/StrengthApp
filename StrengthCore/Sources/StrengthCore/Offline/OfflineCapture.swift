@@ -9,6 +9,8 @@ import Foundation
 public enum OfflineOperationKind: String, Codable, CaseIterable {
     case start
     case addSet
+    case updateSet
+    case removeSet
     case executionEvents
     case rateForm
     case completeWorkout
@@ -17,6 +19,8 @@ public enum OfflineOperationKind: String, Codable, CaseIterable {
         switch self {
         case .start: return "Start workout"
         case .addSet: return "Add set"
+        case .updateSet: return "Correct set"
+        case .removeSet: return "Remove set"
         case .executionEvents: return "Execution events"
         case .rateForm: return "Form rating"
         case .completeWorkout: return "Finish workout"
@@ -37,6 +41,8 @@ public enum OfflineOperationState: String, Codable {
 public enum OfflineOperationBody: Codable, Equatable {
     case start(StartWorkoutRequest)
     case addSet(AddSetRequest)
+    case updateSet(UpdateSetRequest)
+    case removeSet(RemoveSetRequest)
     case executionEvents([ExecutionEvent])
     case rateForm(FormRatingRequest)
     case completeWorkout(CompleteWorkoutRequest)
@@ -45,6 +51,8 @@ public enum OfflineOperationBody: Codable, Equatable {
         switch self {
         case .start: return .start
         case .addSet: return .addSet
+        case .updateSet: return .updateSet
+        case .removeSet: return .removeSet
         case .executionEvents: return .executionEvents
         case .rateForm: return .rateForm
         case .completeWorkout: return .completeWorkout

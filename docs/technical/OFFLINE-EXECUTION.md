@@ -238,6 +238,35 @@ the screens work with no connection.
 - **Progress.** Today shows "Preparing exercises… n/total" while a sweep runs; Start is never
   blocked by it.
 
+## Offline corrections and removals (2026-12-13, P1)
+
+A correction or a removal of a set that already reached the server used to be refused offline.
+Both now queue, replay under the same set identity, and never lose the change.
+
+- **Corrections are full snapshots.** A correction carries load, reps, RIR and velocity, so replay
+  cannot half-apply it; the newest correction wins by the plan's ordering rule, and both edits stay
+  in the server's event stream.
+- **Repeated corrections coalesce.** Fixing the same set twice offline sends one request with the
+  last values. Only an operation that has never been attempted is replaced: an attempted one keeps
+  its id and body, because the server may already hold its receipt.
+- **A pending set is corrected in place.** A set that has not synced has no server identity, so the
+  correction rewrites the queued add instead of enqueuing an update for an id the server has never
+  seen. The Edit button now appears for those rows too.
+- **A removal leaves the screen at once.** The row disappears and derived totals follow it; the
+  server's answer replaces the local view on replay. A correction queued for the same set is
+  dropped, since correcting a set the athlete removed has no meaning.
+- **A dying network still keeps the change.** If the request itself fails at the transport layer,
+  the correction or removal is queued under the same operation id the journal used, so a replay the
+  server already saw stays a replay.
+- **Late delivery is attempted, not assumed.** When the session is no longer active on the server
+  the queued writes are still tried once: the server is the only authority on whether its
+  reconciliation window is open, and a refusal preserves the payload for audit while the app shows
+  it as unsent and never retries it. A queued finish is settled instead of sent, because a finished
+  session cannot be finished again.
+- **Ledger compatibility.** `updateSet` and `removeSet` join the stored operation kinds. An older
+  build cannot read a capture that contains them; it refuses the file and keeps it for recovery
+  rather than discarding it. That is accepted because only test builds downgrade.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

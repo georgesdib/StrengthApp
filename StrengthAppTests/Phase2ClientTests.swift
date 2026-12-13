@@ -2073,6 +2073,190 @@ final class Phase2AppModelTests: XCTestCase {
         )
     }
 
+    /// A transport that serves a workout already holding server set 1, plus the set-write
+    /// endpoints, so a correction and a removal have a real server identity to address.
+    private func setEditTransport(
+        offline: @escaping () -> Bool,
+        today: @escaping () -> String
+    ) -> StubTransport {
+        StubTransport { request in
+            if offline() { throw URLError(.notConnectedToInternet) }
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(today().utf8))
+            case "/api/ios/v1/plans/current":
+                return (200, Data(Fixtures.plansReady.utf8))
+            case "/api/ios/v1/workouts/workout-1/sets",
+                 "/api/ios/v1/workouts/workout-1/update-set",
+                 "/api/ios/v1/workouts/workout-1/remove-set":
+                return (200, Data(Fixtures.workoutWithSet.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+    }
+
+    private func todayWithServerSet() -> String {
+        #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutWithSet + "}"
+    }
+
+    func testOfflineCorrectionQueuesAppliesAndReplays() async throws {
+        var offline = false
+        let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        let setId = try XCTUnwrap(model.activeWorkout?.sets?.first?.setId)
+        offline = true
+
+        let saved = await model.updateSet(
+            workoutId: "workout-1",
+            body: UpdateSetRequest(setId: setId, loadKg: 150, reps: 3, rir: 1, velocityMps: 0.7),
+            idempotencyKey: "correct-offline"
+        )
+
+        XCTAssertTrue(saved, "a correction the network refused is queued, not lost")
+        XCTAssertTrue(model.pendingSetCorrections.contains(setId))
+        XCTAssertEqual(model.activeWorkout?.sets?.first?.loadKg, 150)
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.updateSet])
+
+        offline = false
+        await model.syncOfflineCapture()
+
+        XCTAssertFalse(model.pendingSetCorrections.contains(setId))
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertTrue(transport.requests.contains {
+            $0.url?.path == "/api/ios/v1/workouts/workout-1/update-set"
+        })
+    }
+
+    func testOfflineRemovalDropsTheRowAndReplays() async throws {
+        var offline = false
+        let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        let setId = try XCTUnwrap(model.activeWorkout?.sets?.first?.setId)
+        offline = true
+
+        let removed = await model.removeSet(
+            workoutId: "workout-1", setId: setId, idempotencyKey: "remove-offline"
+        )
+
+        XCTAssertTrue(removed)
+        XCTAssertTrue(model.activeWorkout?.sets?.isEmpty == true)
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.removeSet])
+
+        offline = false
+        await model.syncOfflineCapture()
+
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertTrue(transport.requests.contains {
+            $0.url?.path == "/api/ios/v1/workouts/workout-1/remove-set"
+        })
+    }
+
+    func testRepeatedOfflineCorrectionsCoalesceIntoOne() async throws {
+        var offline = false
+        let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        let setId = try XCTUnwrap(model.activeWorkout?.sets?.first?.setId)
+        offline = true
+
+        _ = await model.updateSet(
+            workoutId: "workout-1",
+            body: UpdateSetRequest(setId: setId, loadKg: 145, reps: 3, rir: 2),
+            idempotencyKey: "correct-one"
+        )
+        _ = await model.updateSet(
+            workoutId: "workout-1",
+            body: UpdateSetRequest(setId: setId, loadKg: 150, reps: 3, rir: 1),
+            idempotencyKey: "correct-two"
+        )
+
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind), [.updateSet],
+            "the newer correction replaces the queued one"
+        )
+        guard case .updateSet(let queued)? = model.pendingOfflineOperations.first?.body else {
+            return XCTFail("the queued correction should still be there")
+        }
+        XCTAssertEqual(queued.loadKg, 150)
+        XCTAssertEqual(queued.rir, 1)
+        XCTAssertEqual(model.activeWorkout?.sets?.first?.loadKg, 150)
+    }
+
+    func testCorrectingAPendingSetRewritesTheQueuedAdd() async throws {
+        var offline = false
+        let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        offline = true
+        _ = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat", loadKg: 140, reps: 3, rir: 2,
+                velocityMps: nil, setIndex: 2, planItemIndex: 0
+            ),
+            idempotencyKey: "add-offline"
+        )
+        let localId = try XCTUnwrap(model.activeWorkout?.sets?.last?.setId)
+        XCTAssertLessThan(localId, 0)
+
+        let corrected = model.correctPendingSet(
+            localSetId: localId,
+            body: UpdateSetRequest(setId: localId, loadKg: 155, reps: 4, rir: 1)
+        )
+
+        XCTAssertTrue(corrected)
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind), [.addSet],
+            "a queued set is corrected in place, not through a dependent update"
+        )
+        guard case .addSet(let queued)? = model.pendingOfflineOperations.first?.body else {
+            return XCTFail("the queued add should still be there")
+        }
+        XCTAssertEqual(queued.loadKg, 155)
+        XCTAssertEqual(queued.reps, 4)
+        XCTAssertEqual(queued.rir, 1)
+        XCTAssertEqual(
+            model.activeWorkout?.sets?.first { $0.setId == localId }?.loadKg, 155
+        )
+    }
+
+    func testQueuedSetIsAttemptedAfterTheWorkoutCompletedElsewhere() async throws {
+        var offline = false
+        var today = todayWithServerSet()
+        let transport = setEditTransport(offline: { offline }, today: { today })
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        offline = true
+        _ = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat", loadKg: 140, reps: 3, rir: 2,
+                velocityMps: nil, setIndex: 2, planItemIndex: 0
+            ),
+            idempotencyKey: "late-set"
+        )
+        // The session is completed elsewhere: no active workout, but the window may be open.
+        today = Fixtures.today
+        offline = false
+        let before = transport.requests.filter { $0.url?.path == "/api/ios/v1/workouts/workout-1/sets" }.count
+
+        await model.syncOfflineCapture()
+
+        XCTAssertGreaterThan(
+            transport.requests.filter { $0.url?.path == "/api/ios/v1/workouts/workout-1/sets" }.count,
+            before,
+            "a completed session's queued set is attempted instead of refused locally"
+        )
+    }
+
     private func pairedModel(
         transport: HTTPTransport,
         journal: MutationJournal? = nil,

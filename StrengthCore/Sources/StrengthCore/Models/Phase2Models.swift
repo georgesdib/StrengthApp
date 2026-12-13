@@ -792,6 +792,33 @@ public struct WorkoutSet: Codable, Identifiable, Sendable, Equatable {
         self.originDeviceId = originDeviceId
     }
 
+    /// The same set with a correction applied, keeping its identity and provenance.
+    ///
+    /// A correction is a full snapshot of the four fields the server records, so replaying it
+    /// cannot half-apply a change (plan §22.5 P1).
+    public func corrected(
+        loadKg: Double?,
+        reps: Int?,
+        rir: Int?,
+        velocity: Double?
+    ) -> WorkoutSet {
+        WorkoutSet(
+            setId: setId,
+            exerciseId: exerciseId,
+            setIndex: setIndex,
+            planItemIndex: planItemIndex,
+            loadKg: loadKg,
+            reps: reps,
+            rir: rir,
+            velocity: velocity,
+            source: source,
+            repsDetail: repsDetail,
+            repSummary: repSummary,
+            substitutesPlanItemIndex: substitutesPlanItemIndex,
+            originDeviceId: originDeviceId
+        )
+    }
+
     public var id: String { "\(setId ?? 0)-\(exerciseId)-\(setIndex ?? 0)" }
 
     public var isPendingLocal: Bool { (setId ?? 0) < 0 }

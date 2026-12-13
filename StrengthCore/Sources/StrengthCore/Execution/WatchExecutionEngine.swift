@@ -1975,6 +1975,22 @@ public final class WatchExecutionEngine {
                 journaling: false,
                 preferRelay: phoneReachable?() == true
             )
+        case .updateSet(let body):
+            // A watch-authored correction travels through the same phone relay as a set; the
+            // client decides whether this process is the phone or the wrist.
+            return try await client.updateSet(
+                workoutId: operation.workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: operation.operationId
+            )
+        case .removeSet(let body):
+            return try await client.removeSet(
+                workoutId: operation.workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: operation.operationId
+            )
         case .completeWorkout(let body):
             return try await client.completeWorkout(
                 workoutId: operation.workoutId,

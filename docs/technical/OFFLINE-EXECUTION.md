@@ -194,8 +194,12 @@ exercise history screen.
   app on its local-first path for 60 seconds. A 4xx, a 5xx or a decoding failure is deliberately
   not recorded: the server answered, so the network is working and the next request deserves a
   real attempt.
-- `AppModel.knownOffline` is `offlineCaptureActive` plus that hint. Start, add-set, form rating,
-  finish, exercise history and exercise detail consult it before the request.
+- `AppModel.knownOffline` is queued work, or a read that never reached the server, or that
+  hint. Start, add-set, form rating, finish, exercise history and exercise detail consult it before
+  the request.
+- A reachable server that answers 5xx does **not** put the app on the local-first path. `isOffline`
+  still reports the failed read to the banner, but queueing work a working server could accept
+  would only delay it, so the write is still attempted.
 - A known-offline start queues the plan's `execution_id` and the athlete's `started_at`
   immediately, exactly as a failed start does, so the first sync binds by the athlete's start.
 - History and detail answer from what is already on screen and say the server is needed, instead

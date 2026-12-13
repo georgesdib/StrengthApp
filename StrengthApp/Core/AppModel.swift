@@ -443,6 +443,10 @@ final class AppModel: ObservableObject {
     /// Short-lived evidence that the server could not be reached, so the next action can take its
     /// durable local path instead of paying the request timeout first (plan §22.5 P6).
     private var offlineHint = OfflineHint()
+    /// Whether the last failed read never reached the server, rather than reaching it and being
+    /// refused. `isOffline` covers both, but only the first may make the app act offline: a server
+    /// answering 5xx is reachable, and its next write deserves a real attempt (plan §22.6).
+    private var refreshFailedOnTransport = false
     private let exerciseCatalogueCache: ExerciseCatalogueCache
     private let automation: WorkoutAutomation
     private let phoneHealthKitWriter: any PhoneHealthKitWorkoutWriting
@@ -619,11 +623,16 @@ final class AppModel: ObservableObject {
 
     /// Whether the app already believes the server is unreachable.
     ///
-    /// Wider than `offlineCaptureActive`: it also covers the minute after a failed request, when
-    /// nothing has been queued yet. Reaching the server is the only thing it skips — what is
-    /// recorded, where it is stored and how it is replayed are unchanged, and an explicit user
-    /// refresh bypasses it.
-    var knownOffline: Bool { offlineCaptureActive || offlineHint.isRecent() }
+    /// Wider than `offlineCaptureActive` in one direction and narrower in another: it also covers
+    /// the minute after a failed request, when nothing has been queued yet, but it excludes a
+    /// server that answered with a failure. A 5xx means the network works; queueing work the
+    /// server could accept would delay it, so only an unreachable read, the hint, or queued work
+    /// count. Reaching the server is the only thing it skips — what is recorded, where it is
+    /// stored and how it is replayed are unchanged, and an explicit user refresh bypasses it.
+    var knownOffline: Bool {
+        hasPendingOfflineCapture || offlineHint.isRecent()
+            || (isOffline && refreshFailedOnTransport)
+    }
 
     var canPrescribe: Bool {
         bootstrap?.capabilities.prescription == true
@@ -1859,6 +1868,7 @@ final class AppModel: ObservableObject {
             let reconciled = reconcileActiveWorkout(newToday: newToday)
             _ = apply(.activeWorkoutChanged(reconciled))
             isOffline = false
+            refreshFailedOnTransport = false
             offlineHint.noteSuccess()
             scheduleNudgeRefresh()
             settleHealthKitState()
@@ -1866,6 +1876,7 @@ final class AppModel: ObservableObject {
             return .success
         } catch {
             isOffline = true
+            refreshFailedOnTransport = Self.isUnreachable(error)
             noteOfflineHint(for: error)
             if activeWorkout == nil, let cached = offlineCapture?.activeWorkout {
                 _ = apply(.activeWorkoutChanged(cached))
@@ -4608,8 +4619,16 @@ final class AppModel: ObservableObject {
     /// Only a transport failure counts: a 4xx, a 5xx or a decoding failure means the server
     /// answered, and the next request deserves a real attempt.
     private func noteOfflineHint(for error: Error) {
-        guard let api = error as? APIError, case .transport(_) = api else { return }
+        guard Self.isUnreachable(error) else { return }
         offlineHint.noteTransportFailure()
+    }
+
+    /// Whether an error means the request never reached the server, as opposed to a server that
+    /// answered with a failure. Only the first is an outage.
+    private static func isUnreachable(_ error: Error) -> Bool {
+        guard let api = error as? APIError else { return false }
+        if case .transport(_) = api { return true }
+        return false
     }
 
     private func shouldQueueOffline(_ error: Error) -> Bool {

@@ -1670,13 +1670,24 @@ final class Phase2AppModelTests: XCTestCase {
         })
     }
 
-    /// A transport that serves the standard bundles until `failing` turns true, then fails at the
-    /// network layer the way an unreachable home server does.
+    private enum StubFailure {
+        case none
+        /// The request never reaches the server.
+        case unreachable
+        /// The server answers with a 5xx.
+        case serverError
+    }
+
+    /// A transport that serves the standard bundles until `failure` asks it not to.
     private func offlineSwitchableTransport(
-        failing: @escaping () -> Bool
+        failure: @escaping () -> StubFailure
     ) -> StubTransport {
         StubTransport { request in
-            if failing() { throw URLError(.notConnectedToInternet) }
+            switch failure() {
+            case .unreachable: throw URLError(.notConnectedToInternet)
+            case .serverError: return (500, Data())
+            case .none: break
+            }
             switch request.url?.path {
             case "/api/ios/v1/bootstrap":
                 return (200, Data(Fixtures.bootstrapPhase2.utf8))
@@ -1723,13 +1734,13 @@ final class Phase2AppModelTests: XCTestCase {
     }
 
     func testOfflineStartSkipsARequestThatCannotLand() async throws {
-        var failing = false
-        let transport = offlineSwitchableTransport(failing: { failing })
+        var failure = StubFailure.none
+        let transport = offlineSwitchableTransport(failure: { failure })
         let (model, defaults, suite, _) = pairedModel(transport: transport)
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
         model.applyPlanState(try readyPlanState(executionId: "exec-offline-1"))
-        failing = true
+        failure = .unreachable
         _ = await model.refresh()
         let startsBefore = transport.requests.filter {
             $0.httpMethod == "POST" && $0.url?.path == "/api/ios/v1/workouts"
@@ -1750,13 +1761,13 @@ final class Phase2AppModelTests: XCTestCase {
     }
 
     func testForcedStartStillAsksTheServerWhileKnownOffline() async throws {
-        var failing = false
-        let transport = offlineSwitchableTransport(failing: { failing })
+        var failure = StubFailure.none
+        let transport = offlineSwitchableTransport(failure: { failure })
         let (model, defaults, suite, _) = pairedModel(transport: transport)
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
         model.applyPlanState(try readyPlanState(executionId: "exec-offline-1"))
-        failing = true
+        failure = .unreachable
         _ = await model.refresh()
 
         let started = await model.startWorkout(
@@ -1772,12 +1783,12 @@ final class Phase2AppModelTests: XCTestCase {
     }
 
     func testHistoryAnswersImmediatelyWhileKnownOffline() async throws {
-        var failing = false
-        let transport = offlineSwitchableTransport(failing: { failing })
+        var failure = StubFailure.none
+        let transport = offlineSwitchableTransport(failure: { failure })
         let (model, defaults, suite, _) = pairedModel(transport: transport)
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
-        failing = true
+        failure = .unreachable
         _ = await model.refresh()
         let historyRequestsBefore = transport.requests.filter {
             $0.url?.path == "/api/ios/v1/exercises/competition_squat/history"
@@ -1809,6 +1820,33 @@ final class Phase2AppModelTests: XCTestCase {
             }.count,
             historyRequestsBefore,
             "an explicit refresh asks the server for the history it could not show"
+        )
+    }
+
+    func testServerErrorDoesNotMakeTheAppActOffline() async throws {
+        var failure = StubFailure.none
+        let transport = offlineSwitchableTransport(failure: { failure })
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        model.applyPlanState(try readyPlanState(executionId: "exec-offline-1"))
+        failure = .serverError
+        _ = await model.refresh()
+        XCTAssertTrue(model.isOffline, "the read failed, so the app still reports that")
+
+        let started = await model.startWorkout(idempotencyKey: "start-server-error")
+
+        XCTAssertFalse(started)
+        XCTAssertTrue(
+            transport.requests.contains {
+                $0.httpMethod == "POST" && $0.url?.path == "/api/ios/v1/workouts"
+            },
+            "a server that answered 5xx is reachable, so the start is still asked of it"
+        )
+        XCTAssertNotEqual(
+            model.activeWorkout?.workoutId,
+            "exec-offline-1",
+            "a reachable server that refuses a start must not produce a local session"
         )
     }
 

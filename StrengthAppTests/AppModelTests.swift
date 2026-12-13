@@ -359,8 +359,8 @@ final class AppModelTests: XCTestCase {
         )
 
         XCTAssertTrue(recorded)
-        XCTAssertEqual(model.pendingExecutionChanges.count, 1)
-        XCTAssertEqual(model.pendingExecutionChanges.first?.targetId, "workout-1")
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.executionChange])
+        XCTAssertEqual(model.pendingOfflineOperations.first?.workoutId, "workout-1")
         XCTAssertNil(model.executionChangeRejection)
         XCTAssertEqual(model.effectiveExecutionView.substitutions.count, 1)
         XCTAssertEqual(model.effectiveExecutionView.substitutions.first?.localState, "pending")
@@ -425,11 +425,11 @@ final class AppModelTests: XCTestCase {
             idempotencyKey: "change-discard-pending"
         )
         XCTAssertTrue(recorded)
-        let entry = try XCTUnwrap(model.pendingExecutionChanges.first)
+        let operation = try XCTUnwrap(model.pendingOfflineOperations.first)
 
-        model.discardPendingMutation(entry)
+        _ = await model.discardOfflineOperation(operation.operationId)
 
-        XCTAssertTrue(model.pendingMutations.isEmpty)
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
         XCTAssertTrue(model.effectiveExecutionView.substitutions.isEmpty)
         XCTAssertFalse(model.executionRows.contains { $0.change != nil })
     }
@@ -497,12 +497,12 @@ final class AppModelTests: XCTestCase {
             idempotencyKey: "change-activation"
         )
         XCTAssertTrue(recorded)
-        XCTAssertEqual(model.pendingExecutionChanges.count, 1)
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.executionChange])
 
         offline = false
         await model.appBecameActive()
 
-        XCTAssertTrue(model.pendingMutations.isEmpty)
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
         XCTAssertEqual(
             model.effectiveExecutionView.substitutions.first?.exerciseId,
             "bench_press"

@@ -30,6 +30,8 @@ struct ActiveWorkoutView: View {
     @State private var abandonError: String?
     @State private var substituteTarget: ExecutionTarget?
     @State private var additionTarget: ExecutionTarget?
+    /// The exercise picked for extra work, waiting for the athlete's reps and RIR.
+    @State private var extraWorkTarget: ExtraWorkTarget?
     @State private var executionError: String?
     @StateObject private var drafts = WorkoutDraftStore()
     @State private var otherExerciseId: String?
@@ -562,7 +564,26 @@ struct ActiveWorkoutView: View {
             .sheet(item: $additionTarget) { target in
                 ExercisePickerSheet(model: model, title: "Add extra work after") { id in
                     additionTarget = nil
-                    Task { await addExtraWork(afterItemIndex: target.id, exerciseId: id) }
+                    extraWorkTarget = ExtraWorkTarget(
+                        id: id,
+                        display: model.exerciseCatalogue
+                            .first { $0.id == id }?.display ?? id,
+                        afterItemIndex: target.id
+                    )
+                }
+            }
+            .sheet(item: $extraWorkTarget) { target in
+                ExtraWorkSheet(display: target.display, exerciseId: target.id) { reps, rir in
+                    extraWorkTarget = nil
+                    Task {
+                        await addExtraWork(
+                            afterItemIndex: target.afterItemIndex,
+                            exerciseId: target.id,
+                            repsLow: reps,
+                            repsHigh: reps,
+                            rirTarget: rir
+                        )
+                    }
                 }
             }
             .sheet(isPresented: $showingFinish, onDismiss: presentDeferredReport) {
@@ -711,7 +732,18 @@ struct ActiveWorkoutView: View {
         }
     }
 
-    private func addExtraWork(afterItemIndex: Int, exerciseId: String) async {
+    /// Add extra work with the athlete's own reps and RIR.
+    ///
+    /// The 8–12 at RIR 2 the view used to send unconditionally is now only a starting point: the
+    /// added work is the athlete's, and the server records it as authored rather than derived
+    /// (plan O12).
+    private func addExtraWork(
+        afterItemIndex: Int,
+        exerciseId: String,
+        repsLow: Int,
+        repsHigh: Int,
+        rirTarget: Int
+    ) async {
         guard let workout else { return }
         executionError = nil
         let key = UUID().uuidString.lowercased()
@@ -719,9 +751,9 @@ struct ActiveWorkoutView: View {
             workoutId: workout.workoutId,
             afterItemIndex: afterItemIndex,
             exerciseId: exerciseId,
-            repsLow: 8,
-            repsHigh: 12,
-            rirTarget: 2,
+            repsLow: repsLow,
+            repsHigh: repsHigh,
+            rirTarget: rirTarget,
             idempotencyKey: key
         )) {
             executionError = model.mutationError
@@ -895,6 +927,62 @@ private struct ExercisePickerSheet: View {
             }
             .task { await model.loadExerciseCatalogue() }
             .refreshable { await model.loadExerciseCatalogue(force: true) }
+        }
+    }
+}
+
+/// The exercise chosen for extra work, on its way to the reps and RIR sheet.
+private struct ExtraWorkTarget: Identifiable {
+    let id: String
+    let display: String
+    let afterItemIndex: Int
+}
+
+/// Reps and RIR for one added exercise.
+///
+/// The defaults are a starting point, not a prescription: the athlete decides the work, and the
+/// server records it as authored (plan O12).
+private struct ExtraWorkSheet: View {
+    let display: String
+    let exerciseId: String
+    let onAdd: (Int, Int) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var reps = 8
+    @State private var rir = 2
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Exercise") {
+                    Text(display)
+                }
+                Section("Reps") {
+                    Stepper("\(reps)", value: $reps, in: 1...30)
+                }
+                Section("RIR") {
+                    Stepper(
+                        rir == 0 ? "0 — to failure" : "\(rir) in reserve",
+                        value: $rir,
+                        in: 0...10
+                    )
+                }
+                Section {
+                    Text("The load comes from the catalogued prescription, so this is only the work you chose to add.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Extra work")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") { onAdd(reps, rir) }
+                }
+            }
         }
     }
 }

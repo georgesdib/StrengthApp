@@ -3831,6 +3831,9 @@ final class AppModel: ObservableObject {
         if let local {
             appendLocalExecutionChange(local)
         }
+        if knownOffline, let workout = activeWorkout {
+            return queueExecutionChange(body, workout: workout, idempotencyKey: idempotencyKey)
+        }
         _ = apply(.operationBegan)
         defer { _ = apply(.operationEnded) }
         do {
@@ -3838,7 +3841,10 @@ final class AppModel: ObservableObject {
                 workoutId: workoutId,
                 body: body,
                 session: session,
-                idempotencyKey: idempotencyKey
+                idempotencyKey: idempotencyKey,
+                // The ledger is this write's recovery path now: an ambiguous failure is queued
+                // rather than left in the journal, so one mechanism owns the ordering.
+                journaling: false
             )
             executionView = response.execution
             removeLocalExecutionChange(operationId: idempotencyKey)
@@ -3850,6 +3856,11 @@ final class AppModel: ObservableObject {
             pushExecutionToWatch()
             return true
         } catch {
+            if shouldQueueOffline(error), let workout = activeWorkout {
+                return queueExecutionChange(
+                    body, workout: workout, idempotencyKey: idempotencyKey
+                )
+            }
             return handleExecutionChangeFailure(
                 error,
                 workoutId: workoutId,
@@ -4846,6 +4857,52 @@ final class AppModel: ObservableObject {
         return true
     }
 
+    /// Queue one substitution or addition (plan §22.5 P2).
+    ///
+    /// It keeps the optimistic execution view and the catalogue prefill, and it sends nothing: the
+    /// change replays in the order the athlete authored it, so earlier sets go first and the sets
+    /// that reference the change follow it. A substitution for the same plan slot replaces an
+    /// unattempted earlier one, so fixing the choice twice offline sends one request.
+    private func queueExecutionChange(
+        _ body: ExecutionChangeRequest,
+        workout: WorkoutDetail,
+        idempotencyKey: String
+    ) -> Bool {
+        guard !offlineRecoveryBlocksWrites() else { return false }
+        guard !offlineFinishPending else {
+            mutationError = "This workout is already queued for finish."
+            return false
+        }
+        do {
+            if body.change == "substitution", let slot = body.planItemIndex {
+                for operation in pendingOfflineOperations where operation.kind == .executionChange {
+                    guard operation.state == .pending, operation.attemptedAt == nil,
+                          case .executionChange(let queued) = operation.body,
+                          queued.change == "substitution",
+                          queued.planItemIndex == slot else { continue }
+                    offlineCapture = try? offlineStore.remove(operation.operationId)
+                }
+            }
+            let operation = OfflineOperation(
+                operationId: idempotencyKey,
+                workoutId: workout.workoutId,
+                body: .executionChange(body),
+                createdAt: Date(),
+                deviceId: device?.deviceID,
+                planWatermark: executionView?.watermark
+            )
+            offlineCapture = try offlineStore.record(operation, activeWorkout: workout)
+            _ = apply(.operationQueued(workout))
+            isOffline = true
+            pushExecutionToWatch()
+            return true
+        } catch {
+            markLocalExecutionChange(operationId: idempotencyKey, state: "rejected")
+            _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
+            return false
+        }
+    }
+
     /// Queue one correction of a server-confirmed set (plan §22.5 P1).
     ///
     /// The correction is a full four-field snapshot, so replay is last-write-wins by D5 and never
@@ -5349,6 +5406,20 @@ final class AppModel: ObservableObject {
             offlineCapture = try offlineStore.remove(operation.operationId)
             offlineCapture = try offlineStore.setActiveWorkout(updated)
             return false
+        case .executionChange(let body):
+            let response = try await client.recordExecutionChange(
+                workoutId: operation.workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: operation.operationId,
+                journaling: false
+            )
+            executionView = response.execution
+            removeLocalExecutionChange(operationId: operation.operationId)
+            logPrefillVerification(response.execution)
+            offlineCapture = try offlineStore.remove(operation.operationId)
+            pushExecutionToWatch()
+            return false
         case .updateSet(let body):
             let updated = try await client.updateSet(
                 workoutId: operation.workoutId,
@@ -5531,6 +5602,11 @@ final class AppModel: ObservableObject {
                 updated = updated?.replacing(forms: (updated?.forms ?? []).filter {
                     $0.formId != localFormId
                 })
+            }
+            // A discarded plan change takes its optimistic row with it; otherwise the screen keeps
+            // showing a substitution the athlete just discarded.
+            if case .executionChange = operation.body {
+                removeLocalExecutionChange(operationId: operationId)
             }
             _ = try offlineStore.remove(operationId)
             if let updated {

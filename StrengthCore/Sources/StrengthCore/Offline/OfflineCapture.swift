@@ -11,6 +11,7 @@ public enum OfflineOperationKind: String, Codable, CaseIterable {
     case addSet
     case updateSet
     case removeSet
+    case executionChange
     case executionEvents
     case rateForm
     case completeWorkout
@@ -21,6 +22,7 @@ public enum OfflineOperationKind: String, Codable, CaseIterable {
         case .addSet: return "Add set"
         case .updateSet: return "Correct set"
         case .removeSet: return "Remove set"
+        case .executionChange: return "Plan change"
         case .executionEvents: return "Execution events"
         case .rateForm: return "Form rating"
         case .completeWorkout: return "Finish workout"
@@ -43,6 +45,7 @@ public enum OfflineOperationBody: Codable, Equatable {
     case addSet(AddSetRequest)
     case updateSet(UpdateSetRequest)
     case removeSet(RemoveSetRequest)
+    case executionChange(ExecutionChangeRequest)
     case executionEvents([ExecutionEvent])
     case rateForm(FormRatingRequest)
     case completeWorkout(CompleteWorkoutRequest)
@@ -53,6 +56,7 @@ public enum OfflineOperationBody: Codable, Equatable {
         case .addSet: return .addSet
         case .updateSet: return .updateSet
         case .removeSet: return .removeSet
+        case .executionChange: return .executionChange
         case .executionEvents: return .executionEvents
         case .rateForm: return .rateForm
         case .completeWorkout: return .completeWorkout

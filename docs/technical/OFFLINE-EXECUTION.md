@@ -268,6 +268,31 @@ Both now queue, replay under the same set identity, and never lose the change.
   build cannot read a capture that contains them; it refuses the file and keeps it for recovery
   rather than discarding it. That is accepted because only test builds downgrade.
 
+## Offline plan changes (2026-12-13, P2)
+
+A substitution or an added exercise used to wait for the server and then fall back to a journaled
+change. Both now queue in the offline ledger, so the picker and the change itself cost nothing
+offline and the plan on screen updates immediately.
+
+- **One mechanism.** Execution changes moved off the `MutationJournal`: the request is sent with
+  journaling off, and a transport or 5xx failure queues the change instead of leaving a journal
+  entry. The ledger is what owns their order and their recovery.
+- **Authored order is replay order.** A change is sent after the work already logged and before the
+  sets that reference it, because entries replay in the order they were created. That is the whole
+  ordering guarantee; a change authored *after* a planned set on the same slot therefore arrives
+  after it and may be refused as late, which is the truthful outcome rather than a rewritten order.
+- **Substitutions coalesce per slot.** Choosing a different exercise twice offline sends one
+  request with the newest choice. Additions never coalesce: two extra exercises are two pieces of
+  work.
+- **Extra work is the athlete's.** The add-exercise flow now asks for reps and RIR (defaults 8 and
+  RIR 2) instead of sending a fixed 8–12 at RIR 2 as if the plan had supplied it.
+- **The optimistic row survives.** The change, its catalogue prefill, set groups, top set and VBT
+  target appear at once and are marked pending; discarding the queued operation removes the row
+  with it. The watch is pushed the change when it is reachable, so a split session does not show
+  two different plans.
+- **Refusals stay visible.** A window-closed or removed-set refusal keeps the change shown as
+  unsent and never retries it, exactly as before.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

@@ -1975,6 +1975,8 @@ public final class WatchExecutionEngine {
                 journaling: false,
                 preferRelay: phoneReachable?() == true
             )
+        case .executionChange:
+            throw APIError.transport("The watch cannot author a plan change.")
         case .updateSet, .removeSet:
             // The wrist has no correction or removal affordance, so this cannot be queued here.
             // The cases exist because the ledger body is shared with the phone; refusing them is

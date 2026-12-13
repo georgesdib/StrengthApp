@@ -1086,7 +1086,7 @@ final class Phase2AppModelTests: XCTestCase {
         })
     }
 
-    func testPendingJournalWriteReplaysBeforeTheOfflineOutbox() async throws {
+    func testAnExecutionChangeReplaysBeforeTheSetsItIntroduces() async throws {
         var online = true
         let activeToday = #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutInProgress + "}"
         let transport = StubTransport { request in
@@ -1131,24 +1131,21 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertTrue(started)
 
         online = false
-        let add = AddSetRequest(
-            exerciseId: "competition_squat", loadKg: 140, reps: 3,
-            rir: 2, velocityMps: nil, setIndex: 1, planItemIndex: 0
-        )
-        let queued = await model.addSet(add, idempotencyKey: "order-set")
-        XCTAssertTrue(queued)
-        XCTAssertEqual(model.pendingOfflineCount, 1)
         let changed = await model.recordExecutionChange(
             workoutId: "workout-1",
             planItemIndex: 0,
             exerciseId: "bench_press",
             idempotencyKey: "order-change"
         )
-        XCTAssertTrue(changed)
+        XCTAssertTrue(changed, "a change authored offline is queued")
+        let add = AddSetRequest(
+            exerciseId: "competition_squat", loadKg: 140, reps: 3,
+            rir: 2, velocityMps: nil, setIndex: 1, planItemIndex: 0
+        )
+        let queued = await model.addSet(add, idempotencyKey: "order-set")
+        XCTAssertTrue(queued)
+        XCTAssertEqual(model.pendingOfflineCount, 2)
         XCTAssertEqual(model.activeWorkout?.workoutId, "workout-1")
-        XCTAssertEqual(model.pendingMutations.count, 1)
-        XCTAssertEqual(model.pendingMutations.first?.targetId, "workout-1")
-        XCTAssertEqual(model.pendingExecutionChanges.count, 1)
 
         online = true
         let before = transport.requests.count
@@ -2073,6 +2070,140 @@ final class Phase2AppModelTests: XCTestCase {
         )
     }
 
+    func testOfflineSubstitutionQueuesAndReplays() async throws {
+        var offline = false
+        let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        offline = true
+        _ = await model.refresh()
+        let before = transport.requests.filter {
+            $0.url?.path == "/api/ios/v1/workouts/workout-1/execution"
+        }.count
+
+        let recorded = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            planItemIndex: 0,
+            exerciseId: "front_squat",
+            idempotencyKey: "change-offline"
+        )
+
+        XCTAssertTrue(recorded)
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.executionChange])
+        XCTAssertEqual(
+            transport.requests.filter {
+                $0.url?.path == "/api/ios/v1/workouts/workout-1/execution"
+            }.count,
+            before,
+            "a known-offline change is queued instead of attempted"
+        )
+        XCTAssertTrue(model.executionRows.contains { $0.change?.localState == "pending" })
+
+        offline = false
+        await model.syncOfflineCapture()
+
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertTrue(transport.requests.contains {
+            $0.url?.path == "/api/ios/v1/workouts/workout-1/execution"
+        })
+        XCTAssertFalse(model.executionRows.contains { $0.change?.localState == "pending" })
+    }
+
+    func testRepeatedOfflineSubstitutionsCoalesceForTheSameSlot() async throws {
+        var offline = false
+        let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        offline = true
+        _ = await model.refresh()
+
+        _ = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            planItemIndex: 0,
+            exerciseId: "front_squat",
+            idempotencyKey: "change-one"
+        )
+        _ = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            planItemIndex: 0,
+            exerciseId: "safety_bar_squat",
+            idempotencyKey: "change-two"
+        )
+
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.executionChange])
+        guard case .executionChange(let queued)? = model.pendingOfflineOperations.first?.body else {
+            return XCTFail("the queued change should still be there")
+        }
+        XCTAssertEqual(queued.exerciseId, "safety_bar_squat")
+    }
+
+    func testOfflineAdditionsDoNotCoalesce() async throws {
+        var offline = false
+        let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        offline = true
+        _ = await model.refresh()
+
+        _ = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            afterItemIndex: 0,
+            exerciseId: "dumbbell_row",
+            repsLow: 10,
+            repsHigh: 10,
+            rirTarget: 2,
+            idempotencyKey: "add-one"
+        )
+        _ = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            afterItemIndex: 0,
+            exerciseId: "face_pull",
+            repsLow: 12,
+            repsHigh: 12,
+            rirTarget: 3,
+            idempotencyKey: "add-two"
+        )
+
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind),
+            [.executionChange, .executionChange],
+            "two different added exercises are two pieces of work"
+        )
+    }
+
+    func testChangeReplaysInTheOrderTheAthleteAuthoredIt() async throws {
+        var offline = false
+        let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        offline = true
+        _ = await model.refresh()
+
+        _ = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat", loadKg: 140, reps: 3, rir: 2,
+                velocityMps: nil, setIndex: 2, planItemIndex: 0
+            ),
+            idempotencyKey: "set-first"
+        )
+        _ = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            planItemIndex: 0,
+            exerciseId: "front_squat",
+            idempotencyKey: "change-second"
+        )
+
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind),
+            [.addSet, .executionChange],
+            "creation order is the replay order, so a change never overtakes the sets before it"
+        )
+    }
+
     /// A transport that serves a workout already holding server set 1, plus the set-write
     /// endpoints, so a correction and a removal have a real server identity to address.
     private func setEditTransport(
@@ -2092,6 +2223,8 @@ final class Phase2AppModelTests: XCTestCase {
                  "/api/ios/v1/workouts/workout-1/update-set",
                  "/api/ios/v1/workouts/workout-1/remove-set":
                 return (200, Data(Fixtures.workoutWithSet.utf8))
+            case "/api/ios/v1/workouts/workout-1/execution":
+                return (200, Data(#"{"execution":{"workout_id":"workout-1","watermark":1,"substitutions":[{"event_id":1,"kind":"substitution","plan_item_index":0,"exercise_id":"front_squat"}],"additions":[]}}"#.utf8))
             default:
                 return (404, Data())
             }

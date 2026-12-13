@@ -420,7 +420,7 @@ public struct ExecutionRow: Identifiable, Equatable, Sendable {
 /// The phone's authoring body. There is no legacy prefill flag: a value means the phone applied
 /// the catalogue, a version with no value records a catalogue miss, and neither asks the server
 /// to solve.
-public struct ExecutionChangeRequest: Encodable, Equatable, Sendable {
+public struct ExecutionChangeRequest: Codable, Equatable, Sendable {
     public let eventId: String
     public let change: String
     public let planItemIndex: Int?

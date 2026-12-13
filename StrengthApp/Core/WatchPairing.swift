@@ -1102,6 +1102,9 @@ final class WatchPairingCoordinator: ObservableObject {
     var holdAddSet: ((AddSetRequest, String, String?) async -> WorkoutDetail?)?
     var holdRateForm: ((FormRatingRequest, String, String?) async -> WorkoutDetail?)?
     var holdExecutionEvents: (([ExecutionEvent], String, String) async -> Bool)?
+    /// Takes ownership of a finish the phone cannot commit. The phone cannot hand back a
+    /// completed workout — its totals are the server's — so this answers "held".
+    var holdFinish: ((CompleteWorkoutRequest, String, String) async -> Bool)?
     /// The phone's last-known bootstrap, used to answer a watch that needs the clock while the
     /// server is unreachable.
     var cachedBootstrap: (() -> BootstrapResponse?)?
@@ -1210,9 +1213,19 @@ final class WatchPairingCoordinator: ObservableObject {
         case .bootstrap:
             guard let bootstrap = cachedBootstrap?() else { return nil }
             return relaySuccess(request, payload: coders.encode(bootstrap))
-        case .start, .finish, .abandon:
-            // These change what the session is, and the phone may not be able to represent the
-            // result without the server: it keeps its own view and the watch keeps the operation.
+        case .finish:
+            guard let key = request.idempotencyKey,
+                  let workoutId = request.workoutId,
+                  let body = try? coders.payload(CompleteWorkoutRequest.self, from: request),
+                  await holdFinish?(body, key, workoutId) == true else { return nil }
+            // The phone cannot build the completed workout — its totals are the server's — so the
+            // acknowledgement says "owned" and the watch keeps its local finished state.
+            return WatchRelayResponse(
+                requestId: request.requestId, ok: true, payload: nil, held: true
+            )
+        case .start, .abandon:
+            // A start binds at first sync through the watch's own queue (D13), and an abandon is
+            // the safety valve that only means something once the server hears it.
             return nil
         }
     }

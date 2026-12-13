@@ -1080,6 +1080,18 @@ final class AppModel: ObservableObject {
             self.recordExecutionEvents(events)
             return self.offlineTelemetryError == nil
         }
+        watchPairing.holdFinish = { [weak self] body, key, workoutId in
+            guard let self, let workout = self.activeWorkout,
+                  workout.workoutId == workoutId else { return false }
+            // The wrist finished the session, so it owns the Health record (D11); the phone must
+            // not write a second one for the same completion.
+            return await self.queueFinishAndHandOff(
+                body,
+                idempotencyKey: key,
+                workout: workout,
+                watchOwnsHealth: true
+            )
+        }
         watchPairing.cachedBootstrap = { [weak self] in self?.bootstrap }
     }
 

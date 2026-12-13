@@ -301,14 +301,18 @@ public final class IOSAPIClient {
     /// Relay one operation to the paired phone after the direct path failed at the transport.
     /// The watch token and original idempotency key are preserved so the server sees the watch
     /// as the execution device and a later direct retry cannot duplicate the write.
-    private func relayed<T: Decodable>(
+    /// Send one relayed operation and validate the phone's answer, leaving the body to the caller.
+    ///
+    /// A phone that cannot reach the server answers retryable, which is a transport failure: the
+    /// watch must keep the operation queued. Only a real rejection becomes a conflict.
+    private func relayResponse(
         _ operation: WatchRelayOperation,
         session: IOSSession,
         workoutId: String? = nil,
         issuedPlanId: String? = nil,
         idempotencyKey: String? = nil,
         payload: Data? = nil
-    ) async throws -> T {
+    ) async throws -> WatchRelayResponse {
         guard let relay else {
             throw APIError.transport("The server is unreachable and no phone relay is available.")
         }
@@ -323,11 +327,8 @@ public final class IOSAPIClient {
             payload: payload
         )
         let response = try await relay.send(request)
-        guard response.ok, let data = response.payload else {
+        guard response.ok else {
             let message = response.errorMessage ?? "The phone could not relay the request."
-            // A phone that cannot reach the server is a transport failure, not a server
-            // rejection: the watch must keep the operation queued and retry. Only a real
-            // server rejection becomes a conflict.
             if response.retryable == true {
                 throw APIError.transport(message)
             }
@@ -339,11 +340,71 @@ public final class IOSAPIClient {
                 details: [:]
             )
         }
+        return response
+    }
+
+    private func relayed<T: Decodable>(
+        _ operation: WatchRelayOperation,
+        session: IOSSession,
+        workoutId: String? = nil,
+        issuedPlanId: String? = nil,
+        idempotencyKey: String? = nil,
+        payload: Data? = nil
+    ) async throws -> T {
+        let response = try await relayResponse(
+            operation,
+            session: session,
+            workoutId: workoutId,
+            issuedPlanId: issuedPlanId,
+            idempotencyKey: idempotencyKey,
+            payload: payload
+        )
+        guard let data = response.payload else {
+            throw APIError.server(
+                status: 400,
+                code: "relay_failed",
+                message: response.errorMessage ?? "The phone could not relay the request.",
+                fields: [:],
+                details: [:]
+            )
+        }
         do {
             return try decoder.decode(T.self, from: data)
         } catch {
             throw APIError.decoding
         }
+    }
+
+    /// Finish a workout through the relay, tolerating a held answer.
+    ///
+    /// The phone can take durable ownership of a finish it cannot commit, and it cannot produce
+    /// the completed body — status, ended time and totals are the server's. A held answer
+    /// therefore means "owned, no details yet", and nil is the honest return; the watch keeps its
+    /// own finished state (plan §22.5 P3b-1).
+    public func completeWorkoutHeld(
+        workoutId: String,
+        body: CompleteWorkoutRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> WorkoutDetail? {
+        guard requiresPhoneRelay else {
+            return try await completeWorkout(
+                workoutId: workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: idempotencyKey
+            )
+        }
+        let response = try await relayResponse(
+            .finish,
+            session: session,
+            workoutId: workoutId,
+            idempotencyKey: idempotencyKey,
+            payload: try? encoder.encode(body)
+        )
+        if response.held == true { return nil }
+        guard let data = response.payload else { throw APIError.decoding }
+        return try decoder.decode(WorkoutDetail.self, from: data)
     }
 
     // MARK: Input validation

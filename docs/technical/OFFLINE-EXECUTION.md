@@ -305,9 +305,14 @@ the set waited on the watch — which is exactly the device most likely to be su
   the phone flushes it later, awake watch or not, and a retry still dedupes.
 - **Only undelivered work is held.** A 4xx is the server's answer and still reaches the watch as a
   rejection, so a refused set is never acknowledged as saved (O7).
-- **Start, finish and abandon stay with the watch.** Each of them changes what the session *is*,
-  and the phone cannot represent the result without the server's answer: holding them would mean
-  inventing a session state. The watch keeps those operations and retries, as before.
+- **A finish is held too, without a body.** The phone queues a watch finish through its own finish
+  path and answers "owned, no details yet", because the completed workout — status, ended time,
+  totals — is the server's to produce and the client may not compute it. The watch keeps its local
+  finished state, and the phone treats the wrist as the Health owner so no duplicate record is
+  written (plan §22.5 P3b-1).
+- **Start and abandon stay with the watch.** A start binds at first sync through the watch's own
+  queue (D13), and an abandon is the safety valve that only means something once the server hears
+  it. The watch keeps both and retries.
 - **The clock survives.** A watch bootstrap that cannot reach the server is answered with the
   phone's last-known clock instead of failing, so a watch that starts offline still has a usable
   offset.

@@ -1983,12 +1983,12 @@ public final class WatchExecutionEngine {
             // better than a default that would silently swallow a future kind.
             throw APIError.transport("The watch cannot correct or remove a set.")
         case .completeWorkout(let body):
-            return try await client.completeWorkout(
+            // A held answer means the phone owns the finish; nil keeps the watch's local state.
+            return try await client.completeWorkoutHeld(
                 workoutId: operation.workoutId,
                 body: body,
                 session: session,
-                idempotencyKey: operation.operationId,
-                journaling: false
+                idempotencyKey: operation.operationId
             )
         case .executionEvents(let events):
             _ = try await client.submitExecutionEvents(

@@ -108,6 +108,118 @@ final class WatchRelayGatewayTests: XCTestCase {
         XCTAssertEqual(returned.workoutId, "workout-1")
     }
 
+
+    func testAPhoneThatCannotReachTheServerHoldsTheFinish() async throws {
+        let transport = StubTransport { _ in (500, Data()) }
+        let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
+        let coordinator = WatchPairingCoordinator(
+            client: IOSAPIClient(transport: transport),
+            store: PairedStore(defaults: defaults)
+        )
+        coordinator.updateSession(
+            IOSSession(
+                baseURL: URL(string: "http://home.local:8000")!,
+                token: "phone-token",
+                deviceID: "phone-1"
+            ),
+            homeBaseURL: "http://home.local:8000"
+        )
+        var heldKey: String?
+        coordinator.holdFinish = { _, key, workoutId in
+            heldKey = key
+            XCTAssertEqual(workoutId, "workout-1")
+            return true
+        }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let request = WatchRelayRequest(
+            operation: .finish,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-1",
+            workoutId: "workout-1",
+            idempotencyKey: "watch-finish-1",
+            payload: try encoder.encode(CompleteWorkoutRequest(
+                sessionRpe: 8,
+                notRecorded: false,
+                durationMin: 45,
+                notes: nil
+            ))
+        )
+        let encoded = try XCTUnwrap(WatchRelayCoding.encodeRequest(request))
+        let reply = expectation(description: "relay reply")
+        var response: WatchRelayResponse?
+        coordinator.watchConnectivityDidReceiveMessage(
+            ["kind": "relay", "request": encoded]
+        ) { dictionary in
+            response = (dictionary["response"] as? String)
+                .flatMap(WatchRelayCoding.decodeResponse)
+            reply.fulfill()
+        }
+        await fulfillment(of: [reply], timeout: 5)
+
+        let value = try XCTUnwrap(response)
+        XCTAssertTrue(value.ok, "the phone owns the finish instead of failing the relay")
+        XCTAssertEqual(value.held, true)
+        XCTAssertNil(value.payload, "the completed body is the server's to produce")
+        XCTAssertEqual(heldKey, "watch-finish-1")
+    }
+
+    func testARejectedFinishIsNotHeld() async throws {
+        let transport = StubTransport { _ in
+            (409, Data(#"{"error":"not active","code":"workout_not_active"}"#.utf8))
+        }
+        let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
+        let coordinator = WatchPairingCoordinator(
+            client: IOSAPIClient(transport: transport),
+            store: PairedStore(defaults: defaults)
+        )
+        coordinator.updateSession(
+            IOSSession(
+                baseURL: URL(string: "http://home.local:8000")!,
+                token: "phone-token",
+                deviceID: "phone-1"
+            ),
+            homeBaseURL: "http://home.local:8000"
+        )
+        var held = false
+        coordinator.holdFinish = { _, _, _ in
+            held = true
+            return true
+        }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let request = WatchRelayRequest(
+            operation: .finish,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-1",
+            workoutId: "workout-1",
+            idempotencyKey: "watch-finish-2",
+            payload: try encoder.encode(CompleteWorkoutRequest(
+                sessionRpe: nil,
+                notRecorded: true,
+                durationMin: nil,
+                notes: nil
+            ))
+        )
+        let encoded = try XCTUnwrap(WatchRelayCoding.encodeRequest(request))
+        let reply = expectation(description: "relay reply")
+        var response: WatchRelayResponse?
+        coordinator.watchConnectivityDidReceiveMessage(
+            ["kind": "relay", "request": encoded]
+        ) { dictionary in
+            response = (dictionary["response"] as? String)
+                .flatMap(WatchRelayCoding.decodeResponse)
+            reply.fulfill()
+        }
+        await fulfillment(of: [reply], timeout: 5)
+
+        let value = try XCTUnwrap(response)
+        XCTAssertFalse(value.ok)
+        XCTAssertNotEqual(value.held, true)
+        XCTAssertFalse(held, "a refusal is never held")
+    }
     func testARejectedRelayIsNotHeld() async throws {
         let transport = StubTransport { _ in (409, Data(#"{"error":"closed","code":"reconciliation_window_closed"}"#.utf8)) }
         let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!

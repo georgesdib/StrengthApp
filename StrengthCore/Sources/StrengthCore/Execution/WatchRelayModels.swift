@@ -61,19 +61,25 @@ public struct WatchRelayResponse: Codable, Sendable {
     /// should keep the operation queued and retry instead of treating it as a server conflict.
     /// Optional so a response from an older phone build still decodes.
     public let retryable: Bool?
+    /// True when the phone took durable ownership of the operation but has no result to return
+    /// yet, so the watch keeps its local state instead of decoding a body. Optional so a reply
+    /// from an older phone build still decodes.
+    public let held: Bool?
 
     public init(
         requestId: String,
         ok: Bool,
         payload: Data? = nil,
         errorMessage: String? = nil,
-        retryable: Bool? = nil
+        retryable: Bool? = nil,
+        held: Bool? = nil
     ) {
         self.requestId = requestId
         self.ok = ok
         self.payload = payload
         self.errorMessage = errorMessage
         self.retryable = retryable
+        self.held = held
     }
 }
 

@@ -1311,7 +1311,7 @@ final class Phase2AppModelTests: XCTestCase {
                     rir: 2, velocityMps: nil, setIndex: 1, planItemIndex: 0
                 )
             ),
-            createdAt: Date().addingTimeInterval(-(OfflineCaptureStore.replayWindow + 60)),
+            createdAt: Date().addingTimeInterval(-(365 * 24 * 60 * 60)),
             localSetId: -1
         )
         _ = try captureStore.record(old)
@@ -1341,6 +1341,133 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertTrue(transport.requests.contains {
             $0.url?.path == "/api/ios/v1/workouts/workout-1/sets"
         })
+    }
+
+    /// A ledger at the capacity guard: one queued set per entry, all for the fixture session.
+    private func saturatedStore() throws -> (OfflineCaptureStore, URL) {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let workout = try decoder.decode(
+            WorkoutDetail.self, from: Data(Fixtures.workoutInProgress.utf8)
+        )
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("offline-saturated-\(UUID().uuidString).json")
+        let store = OfflineCaptureStore(fileURL: url)
+        _ = try store.setActiveWorkout(workout)
+        for index in 0..<OfflineCaptureStore.maxOperations {
+            _ = try store.record(OfflineOperation(
+                operationId: "seed-\(index)",
+                workoutId: workout.workoutId,
+                body: .addSet(AddSetRequest(
+                    exerciseId: "competition_squat",
+                    loadKg: 100,
+                    reps: 3,
+                    rir: 2,
+                    velocityMps: nil,
+                    setIndex: index,
+                    planItemIndex: 0
+                )),
+                createdAt: Date(),
+                localSetId: -(index + 1)
+            ))
+        }
+        return (store, url)
+    }
+
+    /// A full ledger is a backstop, not a wall: one flush, then the athlete's set is recorded.
+    func testAFullLedgerFlushesOnceAndThenTakesTheSet() async throws {
+        let (store, url) = try saturatedStore()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let today = todayWithServerSet()
+        var setsReachable = false
+        var served = 0
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(today.utf8))
+            case "/api/ios/v1/plans/current":
+                return (200, Data(Fixtures.plansReady.utf8))
+            case "/api/ios/v1/workouts/workout-1/sets":
+                guard setsReachable else { throw URLError(.notConnectedToInternet) }
+                served += 1
+                guard served <= OfflineCaptureStore.maxOperations else {
+                    throw URLError(.notConnectedToInternet)
+                }
+                return (200, Data(Fixtures.workoutWithSet.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport, offlineStore: store)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        XCTAssertEqual(model.pendingOfflineOperations.count, OfflineCaptureStore.maxOperations)
+        setsReachable = true
+
+        let saved = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat", loadKg: 140, reps: 3,
+                rir: 2, velocityMps: nil, setIndex: 60, planItemIndex: 0
+            ),
+            idempotencyKey: "set-after-flush"
+        )
+
+        XCTAssertTrue(saved, "the set is recorded, not refused, once the flush frees room")
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.addSet])
+        XCTAssertGreaterThanOrEqual(served, OfflineCaptureStore.maxOperations)
+    }
+
+    /// When the flush cannot drain, the refusal is explicit and names the recovery.
+    func testAFullLedgerThatCannotDrainRefusesOnceAndNamesTheSync() async throws {
+        let (store, url) = try saturatedStore()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let today = todayWithServerSet()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(today.utf8))
+            case "/api/ios/v1/plans/current":
+                return (200, Data(Fixtures.plansReady.utf8))
+            case "/api/ios/v1/workouts/workout-1/sets":
+                throw URLError(.notConnectedToInternet)
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport, offlineStore: store)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        XCTAssertEqual(model.pendingOfflineOperations.count, OfflineCaptureStore.maxOperations)
+        let todayReadsBefore = transport.requests.filter {
+            $0.url?.path == "/api/ios/v1/today"
+        }.count
+
+        let saved = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat", loadKg: 140, reps: 3,
+                rir: 2, velocityMps: nil, setIndex: 60, planItemIndex: 0
+            ),
+            idempotencyKey: "set-when-full"
+        )
+
+        XCTAssertFalse(saved)
+        XCTAssertEqual(
+            model.pendingOfflineOperations.count, OfflineCaptureStore.maxOperations,
+            "a refused set is not appended"
+        )
+        XCTAssertEqual(
+            transport.requests.filter { $0.url?.path == "/api/ios/v1/today" }.count,
+            todayReadsBefore + 1,
+            "exactly one flush is attempted"
+        )
+        XCTAssertTrue(
+            model.mutationError?.contains("Sync") == true,
+            "the refusal names the recovery: \(model.mutationError ?? "none")"
+        )
     }
 
     func testTopSetAndProductivityEncodeForTheServer() throws {

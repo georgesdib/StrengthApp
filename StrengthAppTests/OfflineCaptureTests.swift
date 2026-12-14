@@ -211,12 +211,12 @@ final class OfflineCaptureTests: XCTestCase {
         let cleanupStore = OfflineCaptureStore(fileURL: cleanupURL, now: { now })
         _ = try cleanupStore.setActiveWorkout(workout())
         _ = try cleanupStore.record(old)
-        now = clock.addingTimeInterval(OfflineCaptureStore.retention + 1)
+        now = clock.addingTimeInterval(365 * 24 * 60 * 60)
         let retained = try cleanupStore.load().operations
         XCTAssertEqual(retained.count, 1)
         // Ledger semantics: unsent work is never aged out before acknowledgement.
         XCTAssertEqual(retained.first?.state, .pending)
-        XCTAssertEqual(try cleanupStore.replayable(now: now).count, 1)
+        XCTAssertEqual(try cleanupStore.replayable().count, 1)
     }
 
     func testUnsupportedVersionIsRejected() throws {
@@ -229,18 +229,18 @@ final class OfflineCaptureTests: XCTestCase {
         }
     }
 
-    func testReplayWindowAndStates() throws {
+    func testOldEntryStaysReplayableUntilAcknowledged() throws {
         _ = try store.setActiveWorkout(workout())
         var old = addOperation(id: "op-replay")
         old = OfflineOperation(
             operationId: old.operationId,
             workoutId: old.workoutId,
             body: old.body,
-            createdAt: clock.addingTimeInterval(-(OfflineCaptureStore.replayWindow + 1)),
+            createdAt: clock.addingTimeInterval(-(365 * 24 * 60 * 60)),
             localSetId: old.localSetId
         )
         _ = try store.record(old)
-        XCTAssertEqual(try store.replayable(now: clock).count, 1)
+        XCTAssertEqual(try store.replayable().count, 1)
 
         _ = try store.updateState(operationId: "op-replay", state: .conflict, error: "ended elsewhere")
         let operation = try store.load().operations.first

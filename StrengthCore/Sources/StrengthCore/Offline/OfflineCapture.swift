@@ -101,10 +101,8 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
     }
 
     /// A ledger entry is never aged out before acknowledgement. Only the acknowledgement (or a
-    /// deliberate discard) removes it.
-    public func isReplayable(now: Date = Date()) -> Bool {
-        state == .pending
-    }
+    /// deliberate discard) removes it, so age alone never stops a replay.
+    public var isReplayable: Bool { state == .pending }
 
     public init(
         operationId: String,
@@ -219,7 +217,7 @@ public enum OfflineCaptureStoreError: LocalizedError, Equatable {
         case .unsupportedVersion(let version):
             return "The offline capture file uses unsupported version \(version)."
         case .full:
-            return "The offline capture queue is full. Resolve pending work before adding more."
+            return "The offline queue is full. Sync now before adding more work."
         case .invalidOperation(let message):
             return message
         case .operationNotFound(let id):
@@ -238,9 +236,10 @@ public enum OfflineCaptureStoreError: LocalizedError, Equatable {
 /// ledger, plan cache, and optimistic execution changes together so app
 /// termination cannot discard captured work.
 public final class OfflineCaptureStore {
-    public static let maxOperations = 128
-    public static let retention: TimeInterval = 30 * 24 * 60 * 60
-    public static let replayWindow: TimeInterval = 28 * 24 * 60 * 60
+    /// Capacity bound for one active workout's queue. The ledger never holds a second workout's
+    /// entries — a switch is refused while work is queued — so this bounds a session, not history.
+    /// Nothing ages out: an entry stays replayable until it is acknowledged or discarded.
+    public static let maxOperations = 256
 
     private let fileURL: URL
     private let now: () -> Date
@@ -691,9 +690,8 @@ public final class OfflineCaptureStore {
         return try loadUnlocked()
     }
 
-    public func replayable(now: Date? = nil) throws -> [OfflineOperation] {
-        let current = now ?? self.now()
-        return try load().operations.filter { $0.isReplayable(now: current) }
+    public func replayable() throws -> [OfflineOperation] {
+        try load().operations.filter(\.isReplayable)
     }
 
     public func nextLocalSetId() throws -> Int {

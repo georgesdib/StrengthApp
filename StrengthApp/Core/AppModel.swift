@@ -3372,8 +3372,12 @@ final class AppModel: ObservableObject {
     }
 
     func addSet(_ body: AddSetRequest, idempotencyKey: String) async -> Bool {
-        guard !isSaving, let session, let workout = activeWorkout else { return false }
+        guard !isSaving, let session else { return false }
         let body = body.withOriginDeviceId(session.deviceID)
+        if knownOffline {
+            await makeQueueRoom()
+        }
+        guard let workout = activeWorkout else { return false }
         if knownOffline {
             return queueAddSet(body, idempotencyKey: idempotencyKey, workout: workout)
         }
@@ -3419,6 +3423,9 @@ final class AppModel: ObservableObject {
         idempotencyKey: String
     ) async -> Bool {
         guard !isSaving, let session else { return false }
+        if knownOffline {
+            await makeQueueRoom()
+        }
         if knownOffline, let workout = activeWorkout, workout.workoutId == workoutId {
             return queueUpdateSet(body, idempotencyKey: idempotencyKey, workout: workout)
         }
@@ -3473,6 +3480,9 @@ final class AppModel: ObservableObject {
         idempotencyKey: String
     ) async -> Bool {
         guard !isSaving, let session else { return false }
+        if knownOffline {
+            await makeQueueRoom()
+        }
         if knownOffline, let workout = activeWorkout, workout.workoutId == workoutId {
             return queueRemoveSet(
                 setId: setId, idempotencyKey: idempotencyKey, workout: workout
@@ -3521,13 +3531,17 @@ final class AppModel: ObservableObject {
     }
 
     func rateForm(_ body: FormRatingRequest, idempotencyKey: String) async -> Bool {
-        guard !isSaving, let session, let workout = activeWorkout else { return false }
+        guard !isSaving, let session else { return false }
         // The first rating of an exercise wins. A rating the watch already recorded is kept and
         // this one is not sent, so the session has one value instead of two competing rows.
         if let existing = formRatings.rating(exerciseId: body.exerciseId),
            existing.source != .phone {
             return true
         }
+        if knownOffline {
+            await makeQueueRoom()
+        }
+        guard let workout = activeWorkout else { return false }
         if knownOffline {
             let queued = queueForm(body, idempotencyKey: idempotencyKey, workout: workout)
             if queued { recordFormRating(body) }
@@ -3912,6 +3926,9 @@ final class AppModel: ObservableObject {
         )
         if let local {
             appendLocalExecutionChange(local)
+        }
+        if knownOffline {
+            await makeQueueRoom()
         }
         if knownOffline, let workout = activeWorkout {
             return queueExecutionChange(body, workout: workout, idempotencyKey: idempotencyKey)
@@ -5430,6 +5447,17 @@ final class AppModel: ObservableObject {
         return candidate
     }
 
+    /// Free ledger capacity before an offline write is queued (plan §22.6).
+    ///
+    /// `maxOperations` is a runaway guard, not a session policy, so a full queue is the one
+    /// moment the network is attempted while the app believes it is offline: a flush is what
+    /// frees room. One attempt only — if the queue is still full the write proceeds and its
+    /// refusal names the manual refresh, so nothing is dropped silently.
+    private func makeQueueRoom() async {
+        guard pendingOfflineOperations.count >= OfflineCaptureStore.maxOperations else { return }
+        await syncOfflineCapture()
+    }
+
     /// Replay the mutation journal, then flush the offline outbox to the server.
     ///
     /// Journaled writes go first because a substitution precedes the sets logged against it.
@@ -5465,11 +5493,10 @@ final class AppModel: ObservableObject {
             // finish, so a queued finish is settled instead of sent.
             let sessionCompletedElsewhere = serverToday.activeWorkout == nil
             for operation in pendingOfflineOperations {
-                if operation.state == .expired {
-                    if stopReplayForExpired(operation) { break }
-                    continue
-                }
-                if operation.state == .failed { continue }
+                // Only pending entries replay. A failed or conflicting entry is surfaced for the
+                // athlete to retry or discard; a legacy non-pending state is skipped, never allowed
+                // to stall the entries behind it.
+                if operation.state == .failed || operation.state == .expired { continue }
                 if operation.state == .conflict { break }
                 if sessionCompletedElsewhere, operation.kind == .completeWorkout {
                     offlineCapture = try? offlineStore.updateState(
@@ -5477,10 +5504,6 @@ final class AppModel: ObservableObject {
                         state: .conflict,
                         error: "The workout is no longer active on the server, so this finish was not needed."
                     )
-                    continue
-                }
-                if !operation.isReplayable(now: Date()) {
-                    if expireUnreplayable(operation) { break }
                     continue
                 }
                 _ = try offlineStore.markAttempted(operation.operationId)
@@ -5504,7 +5527,7 @@ final class AppModel: ObservableObject {
     /// Bind an offline start before replaying anything that references its execution id.
     private func replayPendingStart(session: IOSSession) async throws {
         guard let start = pendingOfflineOperations.first(where: {
-            $0.kind == .start && $0.isReplayable(now: Date())
+            $0.kind == .start && $0.isReplayable
         }), case .start(let body) = start.body else { return }
         let detail = try await client.startWorkout(
             issuedPlanId: body.issuedPlanId,
@@ -5523,25 +5546,6 @@ final class AppModel: ObservableObject {
         offlineCapture = try offlineStore.setCachedPlan(nil)
         planExecutionID = nil
         planIsFromCache = false
-    }
-
-    /// Return true when this expired operation is the reason replay stops.
-    private func stopReplayForExpired(_ operation: OfflineOperation) -> Bool {
-        if operation.kind == .rateForm { return false }
-        offlineSyncError = "An offline operation is older than the 28-day replay window. Reconcile or discard it before continuing."
-        return true
-    }
-
-    /// Mark an unreplayable operation expired and return true when replay must stop.
-    private func expireUnreplayable(_ operation: OfflineOperation) -> Bool {
-        offlineCapture = try? offlineStore.updateState(
-            operationId: operation.operationId,
-            state: .expired,
-            error: "Older than the 28-day replay window; reconcile or discard it."
-        )
-        if operation.kind == .rateForm { return false }
-        offlineSyncError = "An offline operation is older than the 28-day replay window. Reconcile or discard it before continuing."
-        return true
     }
 
     /// Apply one outbox operation. Returns true when it completed the workout, so the caller

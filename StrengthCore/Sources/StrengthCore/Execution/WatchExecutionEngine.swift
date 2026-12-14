@@ -1706,7 +1706,7 @@ public final class WatchExecutionEngine {
 
     private func hasReplayableWork() -> Bool {
         guard let capture = try? store.load() else { return false }
-        return capture.operations.contains { $0.isReplayable(now: now()) }
+        return capture.operations.contains { $0.isReplayable }
     }
 
     /// Retry bookkeeping that survives between operations inside one flush pass.
@@ -1794,7 +1794,7 @@ public final class WatchExecutionEngine {
     /// The next operation eligible to send now. The ledger owns attempts, retry windows and
     /// conflicts; the flush only asks for the first replayable row.
     private func nextReplayableOperation(in capture: OfflineCapture) -> OfflineOperation? {
-        capture.operations.first(where: { $0.isReplayable(now: now()) })
+        capture.operations.first(where: { $0.isReplayable })
     }
 
     /// Sends one queued operation and, only once the server accepted it, prunes the ledger and

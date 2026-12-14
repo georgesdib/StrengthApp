@@ -114,7 +114,7 @@ final class OfflineLedgerMergeTests: XCTestCase {
         XCTAssertEqual(retained.count, 1)
         XCTAssertEqual(retained.first?.state, .pending)
         XCTAssertEqual(retained.first?.ackState, .pending)
-        XCTAssertEqual(try store.replayable(now: clock).count, 1)
+        XCTAssertEqual(try store.replayable().count, 1)
     }
 
     func testLedgerProvenanceComesFromTheActiveSession() throws {

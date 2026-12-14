@@ -3268,6 +3268,9 @@ final class AppModel: ObservableObject {
         _ = apply(.operationBegan)
         defer { _ = apply(.operationEnded) }
         let recordedStart = Date()
+        // A cached plan is the athlete's recorded start; a fresh one binds at the server's now.
+        // The value is frozen here so the retry below sends the same body as this attempt.
+        let requestStart = planIsFromCache ? ServerClock.encodedISO(recordedStart) : nil
         // A start that would queue anyway can skip the request that cannot land. Queueing can be
         // refused (local recovery is blocked), in which case the request below decides as before.
         if !forceNetwork, knownOffline,
@@ -3277,6 +3280,7 @@ final class AppModel: ObservableObject {
                issued: issued,
                executionID: executionID,
                startedAt: recordedStart,
+               requestStartedAt: ServerClock.encodedISO(recordedStart),
                idempotencyKey: idempotencyKey
            ) {
             RestNotificationManager.shared.requestAuthorizationIfNeeded()
@@ -3288,7 +3292,7 @@ final class AppModel: ObservableObject {
                 executionId: issued.executionID ?? planExecutionID,
                 // A cached plan is the athlete's recorded start: the server binds by that
                 // instant, not by when the sync happened to arrive.
-                startedAt: planIsFromCache ? ServerClock.encodedISO(recordedStart) : nil,
+                startedAt: requestStart,
                 session: session,
                 idempotencyKey: idempotencyKey
             )
@@ -3300,6 +3304,7 @@ final class AppModel: ObservableObject {
                 error,
                 issued: issued,
                 recordedStart: recordedStart,
+                requestStart: requestStart,
                 idempotencyKey: idempotencyKey
             )
         }
@@ -3346,6 +3351,7 @@ final class AppModel: ObservableObject {
         _ error: Error,
         issued: IssuedPlanResponse,
         recordedStart: Date,
+        requestStart: String?,
         idempotencyKey: String
     ) async -> Bool {
         noteOfflineHint(for: error)
@@ -3361,6 +3367,7 @@ final class AppModel: ObservableObject {
                     issued: issued,
                     executionID: executionID,
                     startedAt: recordedStart,
+                    requestStartedAt: requestStart,
                     idempotencyKey: idempotencyKey
                ) {
                 RestNotificationManager.shared.requestAuthorizationIfNeeded()
@@ -3668,22 +3675,30 @@ final class AppModel: ObservableObject {
     /// as it was.
     func downloadReferenceBundle(force: Bool = false) async {
         guard let session, let serverId = referenceServerId else { return }
-        if !force, let cached = exerciseReferenceCache.load(serverId: serverId) {
-            referenceBundle = cached.bundle
-            referenceCapture = .finished(at: cached.fetchedAt, failed: 0)
-            if Date().timeIntervalSince(cached.fetchedAt) < ExerciseReferenceCache.ttl {
-                return
-            }
-        }
+        let cached = exerciseReferenceCache.load(serverId: serverId)
+        if let cached { referenceBundle = cached.bundle }
+        // The conditional read is cheap, so a plan download can always ask; a 304 means the
+        // bundle held is still current.
+        let conditional = force ? nil : cached?.bundle.asOf
         referenceCapture = .running(done: 0, total: 1)
         for attempt in 1...20 {
             do {
-                let bundle = try await client.referenceBundle(session: session)
-                try exerciseReferenceCache.save(bundle)
-                referenceBundle = bundle
-                referenceCapture = .finished(at: Date(), failed: 0)
-                referenceDiagnostic = nil
-                return
+                let fetch = try await client.referenceBundle(
+                    session: session, ifNoneMatch: conditional
+                )
+                switch fetch {
+                case .unchanged:
+                    referenceCapture = .finished(at: Date(), failed: 0)
+                    referenceDiagnostic = nil
+                    return
+                case .bundle(let incoming):
+                    let merged = Self.mergedReferenceBundle(incoming, into: cached?.bundle)
+                    try exerciseReferenceCache.save(merged)
+                    referenceBundle = merged
+                    referenceCapture = .finished(at: Date(), failed: 0)
+                    referenceDiagnostic = nil
+                    return
+                }
             } catch let api as APIError where Self.isBundleWait(api) {
                 if attempt == 20 { break }
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -3695,6 +3710,32 @@ final class AppModel: ObservableObject {
         }
         referenceCapture = .finished(at: Date(), failed: 1)
         referenceDiagnostic = "The server is still assembling its reference data."
+    }
+
+    /// Apply a delta to the bundle already held, or take a full replacement.
+    ///
+    /// A delta names only the entries that changed and the ids that disappeared; anything it does
+    /// not mention is already current on this phone.
+    private static func mergedReferenceBundle(
+        _ incoming: ReferenceBundle,
+        into cached: ReferenceBundle?
+    ) -> ReferenceBundle {
+        guard incoming.delta == true, let cached,
+              cached.serverId == incoming.serverId else { return incoming }
+        var entries = cached.entries
+        for (exerciseId, entry) in incoming.entries {
+            entries[exerciseId] = entry
+        }
+        for exerciseId in incoming.removed ?? [] {
+            entries.removeValue(forKey: exerciseId)
+        }
+        return ReferenceBundle(
+            bundleVersion: incoming.bundleVersion,
+            serverId: incoming.serverId,
+            asOf: incoming.asOf,
+            entries: entries,
+            stale: incoming.stale
+        )
     }
 
     /// Whether the server is still building its bundle, which is a wait rather than a failure.
@@ -5133,13 +5174,20 @@ final class AppModel: ObservableObject {
     /// Enqueuing an update would depend on an id the server has never seen.
     func correctPendingSet(localSetId: Int, body: UpdateSetRequest) -> Bool {
         guard let workout = activeWorkout else { return false }
+        // A queued add that has been attempted is still correctable while nothing is in flight:
+        // the attempt either failed (the set is still queued) or has not been acknowledged. A
+        // rewrite during a replay is refused, because the request already carries the old body
+        // and its acknowledgement would then remove the rewrite.
+        guard !isSyncingOffline else {
+            mutationError = "The queue is syncing. Correct the set again in a moment."
+            return false
+        }
         guard let queued = pendingOfflineOperations.first(where: {
             $0.localSetId == localSetId
                 && $0.state == .pending
-                && $0.attemptedAt == nil
                 && $0.kind == .addSet
         }), case .addSet(var addBody) = queued.body else {
-            mutationError = "This set has already been sent, so it cannot be changed offline."
+            mutationError = "This set has already synced, so it cannot be changed offline."
             return false
         }
         addBody = AddSetRequest(
@@ -5278,6 +5326,7 @@ final class AppModel: ObservableObject {
         issued: IssuedPlanResponse,
         executionID: String,
         startedAt: Date,
+        requestStartedAt: String?,
         idempotencyKey: String
     ) async -> Bool {
         guard !offlineRecoveryBlocksWrites() else { return false }
@@ -5303,7 +5352,9 @@ final class AppModel: ObservableObject {
             body: .start(StartWorkoutRequest(
                 issuedPlanId: issued.issuedPlanId,
                 executionId: executionID,
-                startedAt: startedISO
+                // Must match what the first attempt sent: a retry of an ambiguous failure that
+                // changes the body under the same idempotency key is refused as a conflict.
+                startedAt: requestStartedAt
             )),
             createdAt: startedAt,
             deviceId: device?.deviceID,
@@ -5465,8 +5516,11 @@ final class AppModel: ObservableObject {
                 // Only pending entries replay. A failed or conflicting entry is surfaced for the
                 // athlete to retry or discard; a legacy non-pending state is skipped, never allowed
                 // to stall the entries behind it.
+                // A refused entry is preserved for the athlete to retry or discard, but it must
+                // not stop the entries behind it: one bad write used to freeze the whole outbox
+                // (§22.1.1).
                 if operation.state == .failed || operation.state == .expired { continue }
-                if operation.state == .conflict { break }
+                if operation.state == .conflict { continue }
                 if sessionCompletedElsewhere, operation.kind == .completeWorkout {
                     offlineCapture = try? offlineStore.updateState(
                         operationId: operation.operationId,
@@ -5649,7 +5703,9 @@ final class AppModel: ObservableObject {
                 error: message(for: error)
             )
             offlineSyncError = message(for: error)
-            return true
+            // Keep going: a definitive refusal for one entry says nothing about the next one, and
+            // an idempotency conflict in particular is local to its own key.
+            return false
         }
         _ = try? offlineStore.updateState(
             operationId: operation.operationId,

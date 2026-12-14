@@ -13,19 +13,28 @@ public struct ReferenceBundle: Codable {
     /// Set by the server when it is serving a bundle it is already rebuilding. The data is still
     /// usable; it is simply one session behind.
     public let stale: Bool?
+    /// True when the response carries only the entries that changed since the caller as_of,
+    /// so the client merges instead of replacing.
+    public let delta: Bool?
+    /// Exercise ids the server no longer has, dropped when a delta is merged.
+    public let removed: [String]?
 
     public init(
         bundleVersion: String,
         serverId: String,
         asOf: String,
         entries: [String: ReferenceBundleEntry],
-        stale: Bool? = nil
+        stale: Bool? = nil,
+        delta: Bool? = nil,
+        removed: [String]? = nil
     ) {
         self.bundleVersion = bundleVersion
         self.serverId = serverId
         self.asOf = asOf
         self.entries = entries
         self.stale = stale
+        self.delta = delta
+        self.removed = removed
     }
 }
 

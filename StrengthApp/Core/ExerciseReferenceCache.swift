@@ -14,11 +14,6 @@ struct CachedReferenceBundle: Codable {
 /// one download, not two. It is display data, never training authority, and it is excluded from
 /// backups because the next download rebuilds it.
 struct ExerciseReferenceCache {
-    /// How long a bundle is used before a new download replaces it, when nothing else forces a
-    /// refresh. The server also marks a bundle stale while it rebuilds; this is the client's own
-    /// bound on silence between plan issues.
-    static let ttl: TimeInterval = 6 * 60 * 60
-
     let fileURL: URL
 
     init(fileURL: URL = ExerciseReferenceCache.defaultFileURL()) {

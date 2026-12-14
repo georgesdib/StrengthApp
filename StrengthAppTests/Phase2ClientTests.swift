@@ -1889,6 +1889,137 @@ final class Phase2AppModelTests: XCTestCase {
         )
     }
 
+    /// A retry of an ambiguous start must repeat the first attempt's body, or the server
+    /// refuses the same idempotency key for a different request.
+    func testAnAmbiguousStartRetrySendsTheSameBody() async throws {
+        var posted = false
+        let planState = Fixtures.plansReady
+        let today = todayWithServerSet()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(today.utf8))
+            case "/api/ios/v1/plans/current":
+                return (200, Data(planState.utf8))
+            case "/api/ios/v1/workouts":
+                posted = true
+                throw URLError(.networkConnectionLost)
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        model.applyPlanState(try readyPlanState(executionId: "exec-retry"))
+
+        let started = await model.startWorkout(idempotencyKey: "start-retry")
+
+        XCTAssertTrue(started, "a transport failure queues the start")
+        XCTAssertTrue(posted, "the first attempt must have reached the transport")
+        guard case .start(let queued)? = model.pendingOfflineOperations.first?.body else {
+            return XCTFail("the start should be queued")
+        }
+        XCTAssertNil(
+            queued.startedAt,
+            "the retry must not add a started_at the first attempt omitted"
+        )
+    }
+
+    /// One refused entry must not freeze the writes behind it.
+    func testAConflictedEntryDoesNotStopTheOutbox() async throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let workout = try decoder.decode(
+            WorkoutDetail.self, from: Data(Fixtures.workoutWithSet.utf8)
+        )
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("outbox-conflict-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = OfflineCaptureStore(fileURL: url)
+        _ = try store.setActiveWorkout(workout)
+        func add(_ id: String, localSetId: Int) -> OfflineOperation {
+            OfflineOperation(
+                operationId: id,
+                workoutId: workout.workoutId,
+                body: .addSet(AddSetRequest(
+                    exerciseId: "competition_squat", loadKg: 100, reps: 3, rir: 2,
+                    velocityMps: nil, setIndex: localSetId * -1, planItemIndex: 0
+                )),
+                createdAt: Date(),
+                localSetId: localSetId
+            )
+        }
+        _ = try store.record(add("refused", localSetId: -1))
+        _ = try store.updateState(operationId: "refused", state: .conflict, error: "refused")
+        _ = try store.record(add("behind", localSetId: -2))
+
+        let transport = setEditTransport(offline: { false }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(transport: transport, offlineStore: store)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        await model.syncOfflineCapture()
+
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.operationId), ["refused"],
+            "the write behind the refusal is replayed and the refusal is preserved"
+        )
+    }
+
+    /// A pending set whose add was attempted but never landed is still correctable offline.
+    func testAPendingSetIsCorrectableAfterAFailedAttempt() async throws {
+        // Reads succeed and the set write fails, so the replay reaches the add and stamps an
+        // attempt without landing it (the /today read dies first on an all-offline transport).
+        let today = todayWithServerSet()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(today.utf8))
+            case "/api/ios/v1/plans/current":
+                return (200, Data(Fixtures.plansReady.utf8))
+            case "/api/ios/v1/workouts/workout-1/sets":
+                throw URLError(.notConnectedToInternet)
+            default:
+                return (404, Data())
+            }
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pending-correct-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = OfflineCaptureStore(fileURL: url)
+        let (model, defaults, suite, _) = pairedModel(transport: transport, offlineStore: store)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        _ = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat", loadKg: 140, reps: 3,
+                rir: 2, velocityMps: nil, setIndex: 2, planItemIndex: 0
+            ),
+            idempotencyKey: "add-pending"
+        )
+        let localId = try XCTUnwrap(model.activeWorkout?.sets?.last?.setId)
+        XCTAssertLessThan(localId, 0)
+        // The first replay attempt fails in transport, which stamps the entry without landing it.
+        await model.syncOfflineCapture()
+        XCTAssertNotNil(model.pendingOfflineOperations.first?.attemptedAt)
+
+        let corrected = model.correctPendingSet(
+            localSetId: localId,
+            body: UpdateSetRequest(setId: localId, loadKg: 155, reps: 4, rir: 1)
+        )
+
+        XCTAssertTrue(corrected, "an attempted-but-unsent add must be correctable")
+        guard case .addSet(let queued)? = model.pendingOfflineOperations.first?.body else {
+            return XCTFail("the corrected add should still be queued")
+        }
+        XCTAssertEqual(queued.loadKg, 155)
+        XCTAssertEqual(queued.reps, 4)
+    }
+
     func testOfflineStartSkipsARequestThatCannotLand() async throws {
         var failure = StubFailure.none
         let transport = offlineSwitchableTransport(failure: { failure })
@@ -2011,7 +2142,9 @@ final class Phase2AppModelTests: XCTestCase {
         exerciseIds: [String] = ["competition_squat"],
         serverId: String = "server-test",
         unreachable: @escaping () -> Bool = { false },
-        statuses: @escaping () -> Int = { 200 }
+        statuses: @escaping () -> Int = { 200 },
+        body: (() -> String?)? = nil,
+        readyPlan: Bool = false
     ) -> StubTransport {
         StubTransport { request in
             if unreachable() { throw URLError(.notConnectedToInternet) }
@@ -2021,6 +2154,10 @@ final class Phase2AppModelTests: XCTestCase {
             case "/api/ios/v1/today":
                 return (200, Data(Fixtures.today.utf8))
             case "/api/ios/v1/plans/current":
+                // A ready plan would kick its own bundle download; these tests drive it.
+                if !readyPlan {
+                    return (200, Data(#"{"status":"none"}"#.utf8))
+                }
                 return (200, Data(Fixtures.plansReady.utf8))
             case "/api/ios/v1/reference-bundle":
                 let status = statuses()
@@ -2030,6 +2167,9 @@ final class Phase2AppModelTests: XCTestCase {
                     }
                     return (status, Data(#"{"error":"failed","code":"internal"}"#.utf8))
                 }
+                if let body, let custom = body() {
+                    return (200, Data(custom.utf8))
+                }
                 return (200, Data(self.bundleJSON(serverId: serverId, exerciseIds: exerciseIds).utf8))
             default:
                 return (404, Data())
@@ -2038,6 +2178,34 @@ final class Phase2AppModelTests: XCTestCase {
     }
 
     /// The bundle body the server serves, built from the same fixtures the endpoints use.
+    /// A delta body: only the changed entries, plus the ids the server dropped.
+    private func deltaJSON(
+        serverId: String = "server-test",
+        changed: [String] = ["competition_squat"],
+        removed: [String] = []
+    ) -> String {
+        var entries: [String: Any] = [:]
+        for id in changed {
+            entries[id] = [
+                "detail": try! JSONSerialization.jsonObject(
+                    with: Data(ReferenceFixture.detailJSON(id: id).utf8)
+                ),
+                "history": try! JSONSerialization.jsonObject(
+                    with: Data(ReferenceFixture.historyJSON(id: id).utf8)
+                ),
+            ]
+        }
+        let object: [String: Any] = [
+            "bundle_version": "reference-bundle/v1",
+            "server_id": serverId,
+            "as_of": "2026-12-15T09:00:00.000+00:00",
+            "delta": true,
+            "entries": entries,
+            "removed": removed,
+        ]
+        let data = try! JSONSerialization.data(withJSONObject: object)
+        return String(decoding: data, as: UTF8.self)
+    }
     private func bundleJSON(
         serverId: String = "server-test",
         exerciseIds: [String] = ["competition_squat"]
@@ -2101,8 +2269,12 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(model.exerciseDetail?.exercise.id, "competition_squat")
     }
 
-    func testTheReferenceBundleIsNotRedownloadedInsideItsWindow() async throws {
-        let transport = bundleTransport()
+    func testAnUnchangedBundleIsNotRewritten() async throws {
+        var calls = 0
+        let transport = bundleTransport(statuses: {
+            calls += 1
+            return calls == 1 ? 200 : 304
+        })
         let (cache, cacheURL) = temporaryReferenceCache()
         defer { try? FileManager.default.removeItem(at: cacheURL) }
         let (model, defaults, suite, _) = pairedModel(
@@ -2112,14 +2284,42 @@ final class Phase2AppModelTests: XCTestCase {
         await model.onLaunch()
 
         await model.downloadReferenceBundle()
+        let held = cache.load(serverId: "server-test")?.bundle.asOf
         await model.downloadReferenceBundle()
 
+        XCTAssertEqual(bundleRequestCount(transport), 2)
         XCTAssertEqual(
-            bundleRequestCount(transport), 1,
-            "a fresh bundle is reused instead of downloading again"
+            cache.load(serverId: "server-test")?.bundle.asOf, held,
+            "a 304 leaves the held bundle exactly as it was"
         )
     }
 
+    func testADeltaMergesIntoTheHeldBundle() async throws {
+        var override: String?
+        let transport = bundleTransport(
+            exerciseIds: ["competition_squat", "ssb_squat"],
+            body: { override }
+        )
+        let (cache, cacheURL) = temporaryReferenceCache()
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, exerciseReferenceCache: cache
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        await model.downloadReferenceBundle()
+        XCTAssertEqual(
+            Set((cache.load(serverId: "server-test")?.bundle.entries ?? [:]).keys),
+            ["competition_squat", "ssb_squat"]
+        )
+
+        override = deltaJSON(changed: ["competition_squat"], removed: ["ssb_squat"])
+        await model.downloadReferenceBundle(force: true)
+
+        let merged = try XCTUnwrap(cache.load(serverId: "server-test")?.bundle)
+        XCTAssertEqual(Set(merged.entries.keys), ["competition_squat"])
+        XCTAssertEqual(merged.asOf, "2026-12-15T09:00:00.000+00:00")
+    }
     func testAFailedDownloadLeavesThePreviousBundle() async throws {
         var status = 200
         let transport = bundleTransport(statuses: { status })

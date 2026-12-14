@@ -1040,12 +1040,38 @@ public final class IOSAPIClient {
     }
 
 
-    /// The whole exercise-reference bundle in one request (plan §22.5 P0c).
+    /// The whole exercise-reference bundle, or a 304 meaning the caller already holds it.
     ///
-    /// While the server assembles it, the route answers 503 `bundle_building`; the caller decides
-    /// how long to keep asking. A 503 is not a failure of the download.
-    public func referenceBundle(session: IOSSession) async throws -> ReferenceBundle {
-        try await get(path: "api/ios/v1/reference-bundle", query: [], session: session)
+    /// While the server assembles its first bundle it answers 503 `bundle_building`; the caller
+    /// decides how long to keep asking. `ifNoneMatch` carries the caller's `as_of`, which is the
+    /// bundle's identity for a conditional read (plan §22.5 P0c, delta phase).
+    public enum ReferenceBundleFetch {
+        case unchanged
+        case bundle(ReferenceBundle)
+    }
+
+    public func referenceBundle(
+        session: IOSSession,
+        ifNoneMatch: String? = nil
+    ) async throws -> ReferenceBundleFetch {
+        var request = URLRequest(
+            url: try url(
+                path: "api/ios/v1/reference-bundle", query: [], baseURL: session.baseURL
+            )
+        )
+        request.httpMethod = "GET"
+        // One download, and the server's first build can take tens of seconds.
+        request.timeoutInterval = 60
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer " + session.token, forHTTPHeaderField: "Authorization")
+        if let ifNoneMatch {
+            request.setValue("\"" + ifNoneMatch + "\"", forHTTPHeaderField: "If-None-Match")
+        }
+        let (data, response) = try await performNoRetry(request)
+        if response.statusCode == 304 { return .unchanged }
+        try validate(response, data: data)
+        return .bundle(try decode(ReferenceBundle.self, from: data))
     }
 
     public func exerciseDetail(

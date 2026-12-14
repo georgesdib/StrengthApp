@@ -615,7 +615,7 @@ struct ActiveWorkoutView: View {
             }) { target in
                 WorkoutReportView(model: model, workoutId: target.id)
             }
-            .sceneConfirmationAlert()
+
     }
 
     /// The finish questions. They are asked on every finish, so a session is never sent with a

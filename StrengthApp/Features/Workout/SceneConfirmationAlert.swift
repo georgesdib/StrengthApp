@@ -1,8 +1,11 @@
 import SwiftUI
 
-/// Presents a chosen Home scene's Run/Skip question wherever the workout surface currently is.
-/// The same pending queue is observed by the root and by the workout/report sheets, so the
-/// question is not hidden behind a sheet; only the topmost presentation actually shows it.
+/// Presents a chosen Home scene's Run/Skip question.
+///
+/// The root owns the question for every pushed workout screen: attaching it to the workout view
+/// too meant the alert was dismissed with that view when the start transition replaced Today,
+/// leaving the request to re-appear after the first exercise. The report is a sheet, which a root
+/// alert cannot cover, so that surface keeps its own presentation.
 struct SceneConfirmationAlert: ViewModifier {
     @ObservedObject private var automation = WorkoutAutomation.shared
 

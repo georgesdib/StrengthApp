@@ -1099,8 +1099,15 @@ final class WatchPairingCoordinator: ObservableObject {
     /// Taking ownership means writing the operation into the phone's durable ledger, so it
     /// survives a suspended watch, and answering with the phone's optimistic workout. Returning
     /// nil declines: the phone could not take the work, and the watch keeps it.
-    var holdAddSet: ((AddSetRequest, String, String?) async -> WorkoutDetail?)?
-    var holdRateForm: ((FormRatingRequest, String, String?) async -> WorkoutDetail?)?
+    /// What the phone did with a relayed write: keep the watch's operation, or take it and answer
+    /// with whatever state it can honestly produce (nothing, for a session already finished).
+    enum HeldReply {
+        case declined
+        case held(WorkoutDetail?)
+    }
+
+    var holdAddSet: ((AddSetRequest, String, String?, String) async -> HeldReply)?
+    var holdRateForm: ((FormRatingRequest, String, String?, String) async -> HeldReply)?
     var holdExecutionEvents: (([ExecutionEvent], String, String) async -> Bool)?
     /// Takes ownership of a finish the phone cannot commit. The phone cannot hand back a
     /// completed workout — its totals are the server's — so this answers "held".
@@ -1185,14 +1192,20 @@ final class WatchPairingCoordinator: ObservableObject {
         switch request.operation {
         case .addSet:
             guard let key = request.idempotencyKey,
+                  let workoutId = request.workoutId,
                   let body = try? coders.payload(AddSetRequest.self, from: request),
-                  let held = await holdAddSet?(body, key, request.deviceID) else { return nil }
-            return relaySuccess(request, payload: coders.encode(held))
+                  case .held(let held)? = await holdAddSet?(
+                      body, key, request.deviceID, workoutId
+                  ) else { return nil }
+            return relayHeld(request, payload: held.flatMap { coders.encode($0) })
         case .rateForm:
             guard let key = request.idempotencyKey,
+                  let workoutId = request.workoutId,
                   let body = try? coders.payload(FormRatingRequest.self, from: request),
-                  let held = await holdRateForm?(body, key, request.deviceID) else { return nil }
-            return relaySuccess(request, payload: coders.encode(held))
+                  case .held(let held)? = await holdRateForm?(
+                      body, key, request.deviceID, workoutId
+                  ) else { return nil }
+            return relayHeld(request, payload: held.flatMap { coders.encode($0) })
         case .executionEvents:
             guard let key = request.idempotencyKey,
                   let workoutId = request.workoutId,
@@ -1220,14 +1233,20 @@ final class WatchPairingCoordinator: ObservableObject {
                   await holdFinish?(body, key, workoutId) == true else { return nil }
             // The phone cannot build the completed workout — its totals are the server's — so the
             // acknowledgement says "owned" and the watch keeps its local finished state.
-            return WatchRelayResponse(
-                requestId: request.requestId, ok: true, payload: nil, held: true
-            )
+            return relayHeld(request, payload: nil)
         case .start, .abandon:
             // A start binds at first sync through the watch's own queue (D13), and an abandon is
             // the safety valve that only means something once the server hears it.
             return nil
         }
+    }
+
+    /// Acknowledge a held write: the phone owns it, and the body (if any) is the state it can
+    /// honestly produce. A session the phone already finished has no body to give.
+    private func relayHeld(_ request: WatchRelayRequest, payload: Data?) -> WatchRelayResponse {
+        WatchRelayResponse(
+            requestId: request.requestId, ok: true, payload: payload, held: true
+        )
     }
 
     /// Whether a relay failure leaves the operation valid but undelivered.

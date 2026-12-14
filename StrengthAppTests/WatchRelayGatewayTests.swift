@@ -60,10 +60,10 @@ final class WatchRelayGatewayTests: XCTestCase {
         )
         var heldKey: String?
         var heldDevice: String?
-        coordinator.holdAddSet = { _, key, deviceId in
+        coordinator.holdAddSet = { _, key, deviceId, _ in
             heldKey = key
             heldDevice = deviceId
-            return workout
+            return .held(workout)
         }
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
@@ -236,9 +236,9 @@ final class WatchRelayGatewayTests: XCTestCase {
             homeBaseURL: "http://home.local:8000"
         )
         var held = false
-        coordinator.holdAddSet = { _, _, _ in
+        coordinator.holdAddSet = { _, _, _, _ in
             held = true
-            return nil
+            return .declined
         }
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase

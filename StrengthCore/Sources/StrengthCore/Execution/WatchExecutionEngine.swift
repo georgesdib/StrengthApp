@@ -1967,13 +1967,11 @@ public final class WatchExecutionEngine {
                 idempotencyKey: operation.operationId
             )
         case .addSet(let body):
-            return try await client.addSet(
+            return try await client.addSetHeld(
                 workoutId: operation.workoutId,
                 body: body,
                 session: session,
-                idempotencyKey: operation.operationId,
-                journaling: false,
-                preferRelay: phoneReachable?() == true
+                idempotencyKey: operation.operationId
             )
         case .executionChange:
             throw APIError.transport("The watch cannot author a plan change.")
@@ -1999,12 +1997,11 @@ public final class WatchExecutionEngine {
             )
             return nil
         case .rateForm(let body):
-            _ = try await client.rateForm(
+            _ = try await client.rateFormHeld(
                 workoutId: operation.workoutId,
                 body: body,
                 session: session,
-                idempotencyKey: operation.operationId,
-                journaling: false
+                idempotencyKey: operation.operationId
             )
             return nil
         }

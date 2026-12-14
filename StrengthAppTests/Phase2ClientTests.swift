@@ -2443,9 +2443,13 @@ final class Phase2AppModelTests: XCTestCase {
             planItemIndex: 0
         )
 
-        let held = await model.watchPairing.holdAddSet?(body, "watch-held-1", "watch-1")
+        let held = await model.watchPairing.holdAddSet?(
+            body, "watch-held-1", "watch-1", "workout-1"
+        )
 
-        XCTAssertNotNil(held, "the phone takes ownership of the watch's set")
+        guard case .held? = held else {
+            return XCTFail("the phone takes ownership of the watch's set")
+        }
         XCTAssertEqual(
             model.pendingOfflineOperations.map(\.operationId), ["watch-held-1"],
             "the set is stored under the watch's own operation id"
@@ -2511,6 +2515,132 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertTrue(
             model.pendingOfflineOperations.isEmpty,
             "the accepted addition leaves the ledger"
+        )
+    }
+
+    func testAHeldWatchSetAfterTheFinishIsCommittedOnce() async throws {
+        var offline = false
+        var finished = false
+        let transport = StubTransport { request in
+            if offline { throw URLError(.notConnectedToInternet) }
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data((finished ? Fixtures.today : self.todayWithServerSet()).utf8))
+            case "/api/ios/v1/plans/current":
+                return (200, Data(Fixtures.plansReady.utf8))
+            case "/api/ios/v1/workouts/workout-1/complete":
+                finished = true
+                return (200, Data(Fixtures.workoutCompleted.utf8))
+            case "/api/ios/v1/workouts/workout-1/sets":
+                return (200, Data(Fixtures.workoutCompleted.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        let outcome = await model.completeWorkoutWithOutcome(
+            CompleteWorkoutRequest(
+                sessionRpe: 7, notRecorded: false, durationMin: 45, notes: nil
+            ),
+            idempotencyKey: "finish-online"
+        )
+        XCTAssertNotNil(outcome)
+        XCTAssertNil(model.activeWorkout)
+
+        offline = true
+        _ = await model.refresh()
+        let held = await model.watchPairing.holdAddSet?(
+            AddSetRequest(
+                exerciseId: "competition_squat", loadKg: 150, reps: 3, rir: 1,
+                velocityMps: nil, setIndex: 2, planItemIndex: 0
+            ),
+            "watch-late-1",
+            "watch-1",
+            "workout-1"
+        )
+        guard case .held(let body)? = held else {
+            return XCTFail("the phone must hold work for the session it just finished")
+        }
+        XCTAssertNil(body, "a finished session has no snapshot to hand back")
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.addSet])
+        XCTAssertEqual(model.pendingOfflineOperations.first?.workoutId, "workout-1")
+
+        offline = false
+        let before = transport.requests.filter {
+            $0.url?.path == "/api/ios/v1/workouts/workout-1/sets"
+        }.count
+        await model.syncOfflineCapture()
+
+        XCTAssertEqual(
+            transport.requests.filter {
+                $0.url?.path == "/api/ios/v1/workouts/workout-1/sets"
+            }.count,
+            before + 1,
+            "the late set is committed once"
+        )
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertNil(
+            model.activeWorkout,
+            "the completed session is not reopened on screen"
+        )
+    }
+
+    func testAHeldFormAndTelemetryAfterTheFinishAreHeld() async throws {
+        var offline = false
+        var finished = false
+        let transport = StubTransport { request in
+            if offline { throw URLError(.notConnectedToInternet) }
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data((finished ? Fixtures.today : self.todayWithServerSet()).utf8))
+            case "/api/ios/v1/plans/current":
+                return (200, Data(Fixtures.plansReady.utf8))
+            case "/api/ios/v1/workouts/workout-1/complete":
+                finished = true
+                return (200, Data(Fixtures.workoutCompleted.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        _ = await model.completeWorkoutWithOutcome(
+            CompleteWorkoutRequest(
+                sessionRpe: 7, notRecorded: false, durationMin: 45, notes: nil
+            ),
+            idempotencyKey: "finish-form"
+        )
+        offline = true
+        _ = await model.refresh()
+
+        let form = await model.watchPairing.holdRateForm?(
+            FormRatingRequest(exerciseId: "competition_squat", rating: 4, note: nil),
+            "watch-form-1",
+            "watch-1",
+            "workout-1"
+        )
+        guard case .held(let formBody)? = form else {
+            return XCTFail("a form rating for the finished session is held")
+        }
+        XCTAssertNil(formBody)
+
+        let events = await model.watchPairing.holdExecutionEvents?(
+            [ExecutionEvent(eventType: .exerciseStarted)],
+            "watch-events-1",
+            "workout-1"
+        )
+        XCTAssertEqual(events, true)
+
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind),
+            [.rateForm, .executionEvents]
         )
     }
 

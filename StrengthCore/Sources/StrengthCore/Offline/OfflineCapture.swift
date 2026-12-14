@@ -174,6 +174,12 @@ public struct OfflineCapture: Codable {
     /// before the server answers; a rejected change stays here marked unresolved rather than
     /// silently reverting.
     public var localExecutionChanges: [ExecutionChange]?
+    /// The session this phone finished most recently.
+    ///
+    /// The watch can still hold work for it and relay it after the finish; without this the phone
+    /// had no identity to queue that work against once `activeWorkout` was cleared, and the
+    /// relay had to be declined (review Finding 1). Cleared by a new start.
+    public var lastCompletedWorkoutId: String?
 
     public init(
         version: Int = OfflineCapture.currentVersion,
@@ -432,16 +438,78 @@ public final class OfflineCaptureStore {
         lock.lock()
         defer { lock.unlock() }
         var capture = try loadUnlocked()
-        if let activeWorkout {
-            if let current = capture.activeWorkout?.workoutId,
-               current != activeWorkout.workoutId,
-               !capture.operations.isEmpty {
-                throw OfflineCaptureStoreError.invalidOperation(
-                    "Resolve queued work before switching to a different active workout."
-                )
-            }
-            capture.activeWorkout = activeWorkout
+        try applyActiveWorkout(activeWorkout, to: &capture)
+        try Self.append(operation, to: &capture)
+        try saveUnlocked(capture)
+        return try loadUnlocked()
+    }
+
+    /// Replace unattempted work with a newer operation in one write.
+    ///
+    /// Removing the earlier operation and appending its replacement as two writes leaves a window
+    /// where the old one is gone and the new one is not stored yet. One save removes the window,
+    /// and a validation failure leaves the capture exactly as it was.
+    public func replace(
+        _ operation: OfflineOperation,
+        removing shouldRemove: (OfflineOperation) -> Bool,
+        activeWorkout: WorkoutDetail?
+    ) throws -> OfflineCapture {
+        lock.lock()
+        defer { lock.unlock() }
+        var capture = try loadUnlocked()
+        try applyActiveWorkout(activeWorkout, to: &capture)
+        capture.operations.removeAll(where: shouldRemove)
+        try Self.append(operation, to: &capture)
+        try saveUnlocked(capture)
+        return try loadUnlocked()
+    }
+
+    /// Drop an acknowledged operation and publish the server's snapshot in one write.
+    public func acknowledge(
+        _ operationId: String,
+        activeWorkout: WorkoutDetail?
+    ) throws -> OfflineCapture {
+        lock.lock()
+        defer { lock.unlock() }
+        var capture = try loadUnlocked()
+        capture.operations.removeAll { $0.operationId == operationId }
+        try applyActiveWorkout(activeWorkout, to: &capture)
+        try saveUnlocked(capture)
+        return try loadUnlocked()
+    }
+
+    /// Drop an acknowledged finish and clear the active workout in one write.
+    public func acknowledgeCompletion(_ operationId: String) throws -> OfflineCapture {
+        lock.lock()
+        defer { lock.unlock() }
+        var capture = try loadUnlocked()
+        capture.operations.removeAll { $0.operationId == operationId }
+        capture.activeWorkout = nil
+        try saveUnlocked(capture)
+        return try loadUnlocked()
+    }
+
+    /// Apply the active-workout half of a write, refusing a switch while work is queued.
+    private func applyActiveWorkout(
+        _ workout: WorkoutDetail?,
+        to capture: inout OfflineCapture
+    ) throws {
+        guard let workout else { return }
+        if let current = capture.activeWorkout?.workoutId,
+           current != workout.workoutId,
+           !capture.operations.isEmpty {
+            throw OfflineCaptureStoreError.invalidOperation(
+                "Resolve queued work before switching to a different active workout."
+            )
         }
+        capture.activeWorkout = workout
+    }
+
+    /// Validate and append one entry, filling the ledger provenance it inherits from the capture.
+    private static func append(
+        _ operation: OfflineOperation,
+        to capture: inout OfflineCapture
+    ) throws {
         guard !capture.operations.contains(where: {
             $0.operationId == operation.operationId
         }) else {
@@ -449,8 +517,8 @@ public final class OfflineCaptureStore {
                 "Operation \(operation.operationId) is already queued."
             )
         }
-        try Self.validateOperation(operation, against: capture)
-        guard capture.operations.count < Self.maxOperations else {
+        try validateOperation(operation, against: capture)
+        guard capture.operations.count < maxOperations else {
             throw OfflineCaptureStoreError.full
         }
         var entry = operation
@@ -470,9 +538,13 @@ public final class OfflineCaptureStore {
         if entry.planWatermark == nil {
             entry.planWatermark = capture.session?.execution?.watermark
         }
+        // A finish leaves an identity the watch can still hand work to; a new start clears it.
+        if entry.kind == .completeWorkout {
+            capture.lastCompletedWorkoutId = entry.workoutId
+        } else if entry.kind == .start {
+            capture.lastCompletedWorkoutId = nil
+        }
         capture.operations.append(entry)
-        try saveUnlocked(capture)
-        return try loadUnlocked()
     }
 
     /// Appends execution events to the newest unsent batch for this workout, or creates a

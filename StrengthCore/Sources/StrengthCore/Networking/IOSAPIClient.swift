@@ -973,6 +973,64 @@ public final class IOSAPIClient {
         return value
     }
 
+
+    /// Add a set through the relay, tolerating a held answer.
+    ///
+    /// A session the phone already finished has no snapshot to return, so a held answer may carry
+    /// no body; nil means "the phone owns it" and the watch keeps its local view.
+    public func addSetHeld(
+        workoutId: String,
+        body: AddSetRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> WorkoutDetail? {
+        guard requiresPhoneRelay else {
+            return try await addSet(
+                workoutId: workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: idempotencyKey
+            )
+        }
+        let response = try await relayResponse(
+            .addSet,
+            session: session,
+            workoutId: workoutId,
+            idempotencyKey: idempotencyKey,
+            payload: try? encoder.encode(body)
+        )
+        if response.held == true, response.payload == nil { return nil }
+        guard let data = response.payload else { throw APIError.decoding }
+        return try decoder.decode(WorkoutDetail.self, from: data)
+    }
+
+    /// Rate form through the relay, tolerating a held answer.
+    public func rateFormHeld(
+        workoutId: String,
+        body: FormRatingRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> WorkoutDetail? {
+        guard requiresPhoneRelay else {
+            return try await rateForm(
+                workoutId: workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: idempotencyKey
+            )
+        }
+        let response = try await relayResponse(
+            .rateForm,
+            session: session,
+            workoutId: workoutId,
+            idempotencyKey: idempotencyKey,
+            payload: try? encoder.encode(body)
+        )
+        if response.held == true, response.payload == nil { return nil }
+        guard let data = response.payload else { throw APIError.decoding }
+        return try decoder.decode(WorkoutDetail.self, from: data)
+    }
+
     public func discardPendingOperation(_ operationId: String) {
         try? journal?.remove(operationId: operationId)
     }

@@ -313,4 +313,56 @@ final class OfflineCaptureTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fileURL), original)
         XCTAssertEqual(try store.load().activeWorkout?.workoutId, "workout-1")
     }
+    func testAFailedReplacementKeepsTheOriginalOperation() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("atomic-replace-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = OfflineCaptureStore(fileURL: url)
+        let body = AddSetRequest(
+            exerciseId: "competition_squat",
+            loadKg: 140,
+            reps: 3,
+            rir: 2,
+            velocityMps: nil,
+            setIndex: 1,
+            planItemIndex: 0
+        )
+        _ = try store.record(OfflineOperation(
+            operationId: "keep-me",
+            workoutId: "workout-1",
+            body: .addSet(body),
+            createdAt: Date(),
+            localSetId: -1
+        ))
+        _ = try store.record(OfflineOperation(
+            operationId: "to-replace",
+            workoutId: "workout-1",
+            body: .addSet(body),
+            createdAt: Date(),
+            localSetId: -2
+        ))
+        // The replacement reuses a local set id another queued operation still holds, so
+        // validation refuses it. The whole write must fail without removing "to-replace".
+        let invalid = OfflineOperation(
+            operationId: "replacement",
+            workoutId: "workout-1",
+            body: .addSet(body),
+            createdAt: Date(),
+            localSetId: -1
+        )
+
+        XCTAssertThrowsError(
+            try store.replace(
+                invalid,
+                removing: { $0.operationId == "to-replace" },
+                activeWorkout: nil
+            )
+        )
+
+        XCTAssertEqual(
+            try store.load().operations.map(\.operationId),
+            ["keep-me", "to-replace"],
+            "a failed replacement leaves the original operation exactly where it was"
+        )
+    }
 }

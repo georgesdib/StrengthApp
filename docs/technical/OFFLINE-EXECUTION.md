@@ -326,6 +326,17 @@ the set waited on the watch — which is exactly the device most likely to be su
   "Ended on your iPhone" and keeps the sets locally. The rest timer and set logging never wait on
   a read at all.
 
+## Late work after the finish, and atomic ledger writes (2026-12-14)
+
+- **The phone remembers the session it finished.** A watch set, form rating or event batch relayed
+  for it is held against that workout id and replayed inside the reconciliation window even though
+  nothing is active; the wrist's ack may carry no body, which means "the phone owns it". A
+  completed answer never reopens the session on screen.
+- **One write per logical transition.** Replacing a queued correction, removal, substitution or
+  pending-set rewrite removes the earlier operation and stores the new one in a single save, and an
+  acknowledged operation is dropped together with the snapshot it published. A failed write leaves
+  the original exactly where it was.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

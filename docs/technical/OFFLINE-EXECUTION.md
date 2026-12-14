@@ -350,9 +350,15 @@ trips, and the same work again when the same server was reached through another 
   with the old bundle still in place.
 - **Identity, not address.** The bundle and the exercise catalogue are keyed by the server's
   `server_id` (from `/pair` and `/bootstrap`), so Home and Away share one cache.
-- **Freshness.** A bundle inside its six-hour window is reused on the next plan download; the
-  manual refresh always re-downloads. A server-served bundle marks itself `stale` while it is
-  being rebuilt, and the phone still shows it.
+- **Freshness.** Every plan download and every launch sends a conditional request carrying the
+  held `as_of`; a `304` changes nothing, and a delta is merged into the held bundle. The manual
+  refresh always re-downloads. A server-served bundle marks itself `stale` while it is being
+  rebuilt, and the phone still shows it.
+- **It prepares before the plan needs it.** The first launch that can reach the server downloads
+  the bundle even if no plan is issued yet, so a fresh install does not wait for a workout.
+- **The status is visible.** Today shows one line: "Preparing exercises…" while it downloads,
+  "Offline data ready · Updated just now" afterwards, and, when a download fails, what failed
+  with a **Try again** button. A failure used to be invisible.
 
 ## Status and accepted limitations
 

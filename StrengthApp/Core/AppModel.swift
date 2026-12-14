@@ -292,6 +292,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var exerciseHistoryError: String?
     /// Progress of the offline reference capture shown while it runs (plan §22.5 P0).
     @Published private(set) var referenceCapture: ReferenceCaptureState = .idle
+    /// When the bundle held was last fetched, so the screen can say the library is ready.
+    @Published private(set) var referencePreparedAt: Date?
+    /// Why the last reference download failed, shown instead of a vanished progress row.
+    @Published private(set) var referenceDiagnostic: String?
     /// Server set ids with a queued correction, so the row can say it is waiting to sync.
     @Published private(set) var pendingSetCorrections: Set<Int> = []
     /// Why the last finished session was not written to Apple Health, keyed by that workout. The
@@ -459,7 +463,7 @@ final class AppModel: ObservableObject {
     /// The bundle currently held, so a read does not decode the file each time.
     private var referenceBundle: ReferenceBundle?
     /// The last download failure, kept for diagnostics rather than shown as an action error.
-    private var referenceDiagnostic: String?
+    private var referenceDownloadInFlight: Task<Void, Never>?
     private var exerciseDetailCache: [String: ExerciseDetailResponse] = [:]
     private var exerciseHistoryExerciseId: String?
     private var refreshInFlight = false
@@ -1180,6 +1184,11 @@ final class AppModel: ObservableObject {
         await syncOfflineCapture()
         if refreshed.succeeded {
             await syncHealthKit()
+            // Prepare the library on the first launch that can reach the server, even before a
+            // plan is issued, so the data is there when it is needed.
+            if referencePreparedAt == nil {
+                await downloadReferenceBundle()
+            }
         }
     }
 
@@ -3674,9 +3683,24 @@ final class AppModel: ObservableObject {
     /// retries for about a minute before giving up. A failure leaves the previous bundle exactly
     /// as it was.
     func downloadReferenceBundle(force: Bool = false) async {
+        // A launch, a plan download and a tap can arrive together; one download serves them.
+        if let inFlight = referenceDownloadInFlight {
+            await inFlight.value
+            guard force else { return }
+        }
+        let task = Task { await self.runReferenceDownload(force: force) }
+        referenceDownloadInFlight = task
+        await task.value
+        referenceDownloadInFlight = nil
+    }
+
+    private func runReferenceDownload(force: Bool) async {
         guard let session, let serverId = referenceServerId else { return }
         let cached = exerciseReferenceCache.load(serverId: serverId)
-        if let cached { referenceBundle = cached.bundle }
+        if let cached {
+            referenceBundle = cached.bundle
+            referencePreparedAt = cached.fetchedAt
+        }
         // The conditional read is cheap, so a plan download can always ask; a 304 means the
         // bundle held is still current.
         let conditional = force ? nil : cached?.bundle.asOf
@@ -3695,6 +3719,7 @@ final class AppModel: ObservableObject {
                     let merged = Self.mergedReferenceBundle(incoming, into: cached?.bundle)
                     try exerciseReferenceCache.save(merged)
                     referenceBundle = merged
+                    referencePreparedAt = Date()
                     referenceCapture = .finished(at: Date(), failed: 0)
                     referenceDiagnostic = nil
                     return
@@ -3704,12 +3729,27 @@ final class AppModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             } catch {
                 referenceCapture = .finished(at: Date(), failed: 1)
-                referenceDiagnostic = message(for: error)
+                referenceDiagnostic = Self.referenceFailureMessage(error, message: message(for: error))
                 return
             }
         }
         referenceCapture = .finished(at: Date(), failed: 1)
         referenceDiagnostic = "The server is still assembling its reference data."
+    }
+
+    /// Turn a failed download into the sentence the screen shows.
+    ///
+    /// A 404 is not a network problem: it means the paired server predates the bundle route.
+    private static func referenceFailureMessage(_ error: Error, message: String) -> String {
+        if let api = error as? APIError {
+            switch api {
+            case .http(404, _, _), .server(404, _, _, _, _):
+                return "This server does not offer the offline exercise library yet. Update it, then try again."
+            default:
+                break
+            }
+        }
+        return message
     }
 
     /// Apply a delta to the bundle already held, or take a full replacement.

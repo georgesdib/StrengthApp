@@ -280,19 +280,7 @@ struct TodayView: View {
                     }
                 }
 
-                if case .running(let done, let total) = model.referenceCapture {
-                    Section("Offline data") {
-                        ProgressView(
-                            value: Double(done),
-                            total: Double(max(total, 1))
-                        ) {
-                            Text("Preparing exercises… \(done)/\(total)")
-                        }
-                        Text("Detail and history for the exercise library, captured while the server is reachable.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                referenceSection(model)
 
                 if model.hasPendingOfflineCapture {
                     Section("Offline capture") {
@@ -608,6 +596,46 @@ struct TodayView: View {
 
     /// The issued-plan card: the readiness confirmation, server warnings, any omission note and
     /// the review/replace actions.
+    /// What the offline library is doing, in one place: downloading, ready, or needing attention.
+    ///
+    /// It reads the prepared date and the last failure from the model, so the status survives a
+    /// relaunch and a failure is shown instead of a row that simply vanishes.
+    @ViewBuilder
+    private func referenceSection(_ model: AppModel) -> some View {
+        if case .running(let done, let total) = model.referenceCapture {
+            Section("Offline data") {
+                ProgressView(
+                    value: Double(done),
+                    total: Double(max(total, 1))
+                ) {
+                    Text("Preparing exercises… \(done)/\(total)")
+                }
+                Text("Detail and history for the exercise library, downloaded while the server is reachable.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } else if let failure = model.referenceDiagnostic {
+            Section("Offline data") {
+                Label("Offline data could not update", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                Text(failure)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Try again") {
+                    Task { await model.downloadReferenceBundle(force: true) }
+                }
+            }
+        } else if let preparedAt = model.referencePreparedAt {
+            Section("Offline data") {
+                Label("Offline data ready", systemImage: "checkmark.circle")
+                    .foregroundStyle(.secondary)
+                Text("Updated " + preparedAt.formatted(.relative(presentation: .numeric)))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     @ViewBuilder
     private func readyCard(_ issued: IssuedPlanResponse) -> some View {
         VStack(alignment: .leading, spacing: 8) {

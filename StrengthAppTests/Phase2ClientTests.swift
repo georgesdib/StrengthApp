@@ -2254,9 +2254,10 @@ final class Phase2AppModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
 
-        await model.downloadReferenceBundle()
-
-        XCTAssertEqual(bundleRequestCount(transport), 1, "one download, not one per exercise")
+        XCTAssertEqual(
+            bundleRequestCount(transport), 1,
+            "one download at launch, not one per exercise"
+        )
         XCTAssertEqual(cache.load(serverId: "server-test")?.bundle.entries.count, 1)
 
         offline = true
@@ -2283,11 +2284,11 @@ final class Phase2AppModelTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
 
-        await model.downloadReferenceBundle()
         let held = cache.load(serverId: "server-test")?.bundle.asOf
         await model.downloadReferenceBundle()
+        await model.downloadReferenceBundle()
 
-        XCTAssertEqual(bundleRequestCount(transport), 2)
+        XCTAssertEqual(bundleRequestCount(transport), 3)
         XCTAssertEqual(
             cache.load(serverId: "server-test")?.bundle.asOf, held,
             "a 304 leaves the held bundle exactly as it was"
@@ -2330,8 +2331,8 @@ final class Phase2AppModelTests: XCTestCase {
         )
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
-        await model.downloadReferenceBundle()
         XCTAssertEqual(cache.load(serverId: "server-test")?.bundle.entries.count, 1)
+        XCTAssertNotNil(model.referencePreparedAt, "the status line can say the library is ready")
 
         status = 500
         await model.downloadReferenceBundle(force: true)
@@ -2340,6 +2341,10 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(
             cache.load(serverId: "server-test")?.bundle.entries.count, 1,
             "a failed download changes nothing"
+        )
+        XCTAssertNotNil(
+            model.referenceDiagnostic,
+            "a failure is shown instead of a row that silently disappears"
         )
     }
 
@@ -2355,8 +2360,6 @@ final class Phase2AppModelTests: XCTestCase {
         )
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
-
-        await model.downloadReferenceBundle()
 
         XCTAssertEqual(
             bundleRequestCount(transport), 2,

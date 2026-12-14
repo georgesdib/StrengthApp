@@ -1857,6 +1857,38 @@ final class Phase2AppModelTests: XCTestCase {
         )
     }
 
+    /// A closed start window retires the card and its cached copy instead of offering Start.
+    func testExpiringThePlanRetiresTheCardAndTheCache() async throws {
+        let transport = setEditTransport(offline: { false }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        model.applyPlanState(try readyPlanState(executionId: "exec-expiry"))
+        guard case .issued = model.prescriptionState else {
+            return XCTFail("the ready plan should be shown")
+        }
+        XCTAssertNotNil(model.offlineCapture?.cachedPlan)
+
+        model.expireIssuedPlan()
+
+        guard case .idle = model.prescriptionState else {
+            return XCTFail("an expired plan is retired")
+        }
+        XCTAssertNil(model.offlineCapture?.cachedPlan)
+        XCTAssertNil(model.planExecutionID)
+        XCTAssertEqual(
+            model.mutationError,
+            "The start window for this plan closed. Request a new workout."
+        )
+
+        model.expireIssuedPlan()
+        XCTAssertEqual(
+            model.mutationError,
+            "The start window for this plan closed. Request a new workout.",
+            "a second call is a no-op"
+        )
+    }
+
     func testOfflineStartSkipsARequestThatCannotLand() async throws {
         var failure = StubFailure.none
         let transport = offlineSwitchableTransport(failure: { failure })

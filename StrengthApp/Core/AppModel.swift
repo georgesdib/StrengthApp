@@ -3207,6 +3207,20 @@ final class AppModel: ObservableObject {
         planIsFromCache = false
     }
 
+    /// Retire an issued plan once its start window has closed.
+    ///
+    /// The server refuses a start recorded outside the window (`410 plan_expired`), so the card
+    /// and the cached copy go with the window instead of lingering until the next launch. Clearing
+    /// the cache matches what a relaunch would do anyway (`CachedIssuedPlan.isExpired`), and the
+    /// message says how to get a new plan. A call when nothing is issued is a no-op.
+    func expireIssuedPlan() {
+        guard case .issued = prescriptionState else { return }
+        stopPlanPolling()
+        prescriptionState = .idle
+        clearCachedPlan()
+        mutationError = "The start window for this plan closed. Request a new workout."
+    }
+
     private var planElapsedSettingsID: String {
         if case .generating(let progress) = prescriptionState {
             return progress.issuedPlanId
@@ -3902,8 +3916,12 @@ final class AppModel: ObservableObject {
         idempotencyKey: String
     ) async -> Bool {
         guard !isSaving, let session, activeWorkout != nil else { return false }
-        guard permitsMutation(kind: .executionChange, operationId: idempotencyKey) else {
-            return false
+        // Offline, the ledger owns ordering: the journal guard below would block a substitution
+        // behind an unrelated unresolved write that cannot clear without the server (P6 test).
+        if !knownOffline {
+            guard permitsMutation(kind: .executionChange, operationId: idempotencyKey) else {
+                return false
+            }
         }
         let body = executionChangeRequest(
             planItemIndex: planItemIndex,
@@ -4891,6 +4909,12 @@ final class AppModel: ObservableObject {
         mutationFailureAmbiguous = next.mutationFailureAmbiguous
         for effect in effects {
             execute(effect)
+        }
+        // A queued write is authoritative locally, so the wrist must see it before its next
+        // refresh. Without this an offline set, rating, correction or finish never reaches the
+        // watch until the phone reconnects (plan §22.5 P6).
+        if case .operationQueued = event {
+            pushExecutionToWatch()
         }
         return effects
     }

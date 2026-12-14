@@ -622,6 +622,16 @@ struct TodayView: View {
             }
             readyActions()
         }
+        // Retire the card when the start window closes, even while the review sheet it presents
+        // covers Today: the server would refuse the start either way (R7 plan lifetime).
+        .task(id: issued.expiresAt) {
+            guard let remaining = PlanExpiry.remaining(until: issued.expiresAt) else { return }
+            if remaining > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+            }
+            guard !Task.isCancelled else { return }
+            model.expireIssuedPlan()
+        }
     }
 
     /// The "Workout ready" title, the session identity and the exercise count.
@@ -637,6 +647,29 @@ struct TodayView: View {
         Text("\(issued.plan.items.count) exercise\(issued.plan.items.count == 1 ? "" : "s")")
             .font(.caption)
             .foregroundStyle(.secondary)
+        expiryCountdown(issued.expiresAt)
+    }
+
+    /// Time left before the plan's start window closes, ticking once a second.
+    ///
+    /// Display only: `readyCard`'s task retires the plan at zero, so this label never drives
+    /// state. The last fifteen minutes warn in orange.
+    @ViewBuilder
+    private func expiryCountdown(_ expiresAt: String) -> some View {
+        if let expiry = PlanExpiry.date(from: expiresAt) {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let remaining = expiry.timeIntervalSince(context.date)
+                Label(
+                    "Start window closes in \(PlanExpiry.text(for: remaining))",
+                    systemImage: "timer"
+                )
+                .font(.caption)
+                .foregroundStyle(
+                    remaining <= PlanExpiry.warningThreshold ? Color.orange : Color.secondary
+                )
+                .accessibilityIdentifier("plan-expiry-countdown")
+            }
+        }
     }
 
     /// The server's omission note. `injury` selects the injury wording, icon and identifier;

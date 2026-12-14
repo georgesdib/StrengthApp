@@ -2390,6 +2390,130 @@ final class Phase2AppModelTests: XCTestCase {
         )
     }
 
+    func testOfflineDetailComesFromTheCapturedBundle() async throws {
+        var offline = false
+        let transport = referenceTransport(
+            catalogue: ["competition_squat"],
+            unreachable: { offline }
+        )
+        let referenceURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("reference-\(UUID().uuidString).json")
+        let catalogueURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("catalogue-\(UUID().uuidString).json")
+        defer {
+            try? FileManager.default.removeItem(at: referenceURL)
+            try? FileManager.default.removeItem(at: catalogueURL)
+        }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport,
+            exerciseCatalogueCache: ExerciseCatalogueCache(fileURL: catalogueURL),
+            exerciseReferenceCache: ExerciseReferenceCache(fileURL: referenceURL)
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        await model.captureReferenceData()
+        let afterCapture = referenceRequestCount(transport)
+
+        offline = true
+        _ = await model.refresh()
+        await model.loadExerciseDetail(exerciseId: "competition_squat")
+
+        XCTAssertEqual(
+            referenceRequestCount(transport),
+            afterCapture,
+            "the captured bundle answers the detail screen without a request"
+        )
+        XCTAssertEqual(model.exerciseDetail?.exercise.id, "competition_squat")
+        XCTAssertNil(model.exerciseDetailError)
+    }
+
+    func testAHeldWatchSetIsFlushedOnceOnReconnect() async throws {
+        var offline = false
+        let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        let body = AddSetRequest(
+            exerciseId: "competition_squat",
+            loadKg: 150,
+            reps: 3,
+            rir: 1,
+            velocityMps: nil,
+            setIndex: 2,
+            planItemIndex: 0
+        )
+
+        let held = await model.watchPairing.holdAddSet?(body, "watch-held-1", "watch-1")
+
+        XCTAssertNotNil(held, "the phone takes ownership of the watch's set")
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.operationId), ["watch-held-1"],
+            "the set is stored under the watch's own operation id"
+        )
+        XCTAssertEqual(
+            model.activeWorkout?.sets?.last?.originDeviceId, "watch-1",
+            "provenance stays with the device that captured it"
+        )
+
+        offline = false
+        let before = transport.requests.filter {
+            $0.url?.path == "/api/ios/v1/workouts/workout-1/sets"
+        }.count
+        await model.syncOfflineCapture()
+
+        XCTAssertEqual(
+            transport.requests.filter {
+                $0.url?.path == "/api/ios/v1/workouts/workout-1/sets"
+            }.count,
+            before + 1,
+            "the held set reaches the server exactly once"
+        )
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+    }
+
+    func testAQueuedAdditionIsAttemptedAfterTheCompletion() async throws {
+        var offline = false
+        var today = todayWithServerSet()
+        let transport = setEditTransport(offline: { offline }, today: { today })
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        offline = true
+        _ = await model.refresh()
+
+        _ = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            afterItemIndex: 0,
+            exerciseId: "dumbbell_row",
+            repsLow: 10,
+            repsHigh: 10,
+            rirTarget: 2,
+            idempotencyKey: "late-addition"
+        )
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.executionChange])
+
+        // The phone finished while this device was offline.
+        today = Fixtures.today
+        offline = false
+        let before = transport.requests.filter {
+            $0.url?.path == "/api/ios/v1/workouts/workout-1/execution"
+        }.count
+
+        await model.syncOfflineCapture()
+
+        XCTAssertGreaterThan(
+            transport.requests.filter {
+                $0.url?.path == "/api/ios/v1/workouts/workout-1/execution"
+            }.count,
+            before,
+            "a queued addition is attempted after completion, not refused locally"
+        )
+        XCTAssertTrue(
+            model.pendingOfflineOperations.isEmpty,
+            "the accepted addition leaves the ledger"
+        )
+    }
+
     private func pairedModel(
         transport: HTTPTransport,
         journal: MutationJournal? = nil,

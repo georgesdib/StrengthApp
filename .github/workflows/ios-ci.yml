@@ -24,11 +24,38 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 30
     env:
-      # The Siri integration requires the iOS 27.3 SDK; the project uses the Xcode 27 project format.
-      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      # The app, watch and StrengthCore all require the iOS 27.3 SDK. The image names the same
+      # Xcode as Xcode_27.3.app, Xcode_27.3.0.app or Xcode.app depending on the release, so the
+      # toolchain is selected by version below rather than by a hard-coded app path.
+      REQUIRED_XCODE: "27.3"
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+
+      - name: Select the required Xcode
+        run: |
+          set -euo pipefail
+          best_app=""
+          best_version=""
+          for app in /Applications/Xcode*.app; do
+            [ -d "$app" ] || continue
+            version=$(DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version 2>/dev/null \
+              | awk 'NR == 1 { print $2 }') || continue
+            echo "$app -> $version"
+            if [ -z "$best_version" ] \
+               || [ "$version" = "$(printf '%s\n%s\n' "$best_version" "$version" | sort -V | tail -1)" ]; then
+              best_app="$app"
+              best_version="$version"
+            fi
+          done
+          if [ -z "$best_version" ] \
+             || [ "$best_version" != "$(printf '%s\n%s\n' "$REQUIRED_XCODE" "$best_version" | sort -V | tail -1)" ]; then
+            echo "::error::The project targets iOS 27.3, so Xcode $REQUIRED_XCODE or newer is required; the newest installed is ${best_version:-none}."
+            echo "GitHub's xcode-27 image lags Apple's Xcode releases: this job passes once the image ships $REQUIRED_XCODE."
+            exit 1
+          fi
+          echo "Using $best_app ($best_version)"
+          echo "DEVELOPER_DIR=$best_app/Contents/Developer" >> "$GITHUB_ENV"
 
       - name: Show toolchain
         run: |

@@ -4,7 +4,8 @@ import StrengthCore
 /// The exercise catalogue as persisted on disk, tagged with the server it came from so a
 /// reconfigured client never shows another server's exercises.
 struct CachedExerciseCatalogue: Codable, Equatable {
-    let serverURL: String
+    /// The server identity, or the address when a server predates it.
+    let scope: String
     let fetchedAt: Date
     let exercises: [ExerciseOption]
 }
@@ -28,19 +29,19 @@ struct ExerciseCatalogueCache {
             .appendingPathComponent("exercise-catalogue.json")
     }
 
-    func load(serverURL: String) -> CachedExerciseCatalogue? {
+    func load(scope: String) -> CachedExerciseCatalogue? {
         guard let data = try? Data(contentsOf: fileURL) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let cached = try? decoder.decode(CachedExerciseCatalogue.self, from: data),
-              cached.serverURL == serverURL else {
+              cached.scope == scope else {
             return nil
         }
         return cached
     }
 
     func save(
-        serverURL: String,
+        scope: String,
         exercises: [ExerciseOption],
         fetchedAt: Date = Date()
     ) throws {
@@ -52,7 +53,7 @@ struct ExerciseCatalogueCache {
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(
             CachedExerciseCatalogue(
-                serverURL: serverURL,
+                scope: scope,
                 fetchedAt: fetchedAt,
                 exercises: exercises
             )

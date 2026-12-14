@@ -52,7 +52,7 @@ final class LiveIntentDataProvider: IntentDataProviding {
         } catch {
             // The catalogue is only a naming/selection aid, not training authority.
             guard let cached = ExerciseCatalogueCache().load(
-                serverURL: activeSession.baseURL.absoluteString
+                scope: activeSession.baseURL.absoluteString
             ) else {
                 throw error
             }

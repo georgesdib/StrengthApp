@@ -13,6 +13,9 @@ public struct PairResponse: Decodable {
     public let apiVersion: String
     public let device: DeviceSummary
     public let token: String
+    /// The server's own identity: the client keys its caches on this, not on the address it used.
+    /// Optional so a server built before it existed still pairs.
+    public let serverId: String?
     public let serverDate: String
     public let serverTime: String
     public let utcOffsetMinutes: Int
@@ -24,6 +27,8 @@ public struct PairResponse: Decodable {
 /// Initial identity, server time, and capability data loaded after pairing.
 public struct BootstrapResponse: Codable, Equatable {
     public let apiVersion: String
+    /// The server's own identity, absent on a server built before it existed.
+    public let serverId: String?
     public let serverDate: String
     public let serverTime: String
     public let utcOffsetMinutes: Int

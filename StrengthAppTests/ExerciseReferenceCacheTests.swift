@@ -3,8 +3,8 @@ import XCTest
 import StrengthCore
 
 /// The reference bundle is what makes exercise detail and history readable offline. Its rules are
-/// small but load-bearing: one server's data must never appear under another, and an entry older
-/// than the TTL must not pretend to be current.
+/// small but load-bearing: one server's bundle must never appear under another, and a stored
+/// bundle must survive a round trip intact.
 final class ExerciseReferenceCacheTests: XCTestCase {
     private var fileURL: URL!
     private var cache: ExerciseReferenceCache!
@@ -22,63 +22,33 @@ final class ExerciseReferenceCacheTests: XCTestCase {
     }
 
     func testBundleRoundTripsForItsOwnServer() throws {
-        let entry = try ReferenceFixture.entry(exerciseId: "competition_squat")
-        var bundle = CachedExerciseReferences.empty(serverURL: "http://127.0.0.1:8000")
-        bundle.entries["competition_squat"] = entry
-        try cache.save(bundle)
+        try cache.save(try ReferenceFixture.bundle(serverId: "server-a"))
 
-        let loaded = cache.load(serverURL: "http://127.0.0.1:8000")
+        let loaded = try XCTUnwrap(cache.load(serverId: "server-a"))
 
-        XCTAssertEqual(loaded.serverURL, "http://127.0.0.1:8000")
-        XCTAssertEqual(loaded.version, ExerciseReferenceCache.currentVersion)
-        let restored = try XCTUnwrap(loaded.entries["competition_squat"])
-        XCTAssertEqual(restored.exerciseId, "competition_squat")
-        XCTAssertEqual(restored.history.sessions.count, 1)
-        XCTAssertEqual(restored.detail.exercise.id, "competition_squat")
+        XCTAssertEqual(loaded.serverId, "server-a")
+        XCTAssertEqual(loaded.bundle.entries.count, 1)
+        let entry = try XCTUnwrap(loaded.bundle.entries["competition_squat"])
+        XCTAssertEqual(entry.detail.exercise.id, "competition_squat")
+        XCTAssertEqual(entry.history.sessions.count, 1)
     }
 
-    func testAnotherServersBundleIsDiscardedInsteadOfShown() throws {
-        var bundle = CachedExerciseReferences.empty(serverURL: "http://home:8000")
-        bundle.entries["competition_squat"] = try ReferenceFixture.entry(
-            exerciseId: "competition_squat"
-        )
-        try cache.save(bundle)
+    func testAnotherServersBundleIsNotReused() throws {
+        try cache.save(try ReferenceFixture.bundle(serverId: "server-a"))
 
-        let loaded = cache.load(serverURL: "http://away:8000")
-
-        XCTAssertTrue(loaded.entries.isEmpty)
-        XCTAssertEqual(loaded.serverURL, "http://away:8000")
-    }
-
-    func testAnEntryInsideTheWindowIsFreshAndAnOlderOneIsNot() throws {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let fresh = try ReferenceFixture.entry(
-            exerciseId: "competition_squat",
-            fetchedAt: now.addingTimeInterval(-60)
-        )
-        let stale = try ReferenceFixture.entry(
-            exerciseId: "competition_squat",
-            fetchedAt: now.addingTimeInterval(-(ExerciseReferenceCache.ttl + 60))
-        )
-
-        XCTAssertTrue(ExerciseReferenceCache.isFresh(fresh, now: now))
-        XCTAssertFalse(ExerciseReferenceCache.isFresh(stale, now: now))
+        XCTAssertNil(cache.load(serverId: "server-b"))
     }
 
     func testClearRemovesTheBundle() throws {
-        var bundle = CachedExerciseReferences.empty(serverURL: "http://127.0.0.1:8000")
-        bundle.entries["competition_squat"] = try ReferenceFixture.entry(
-            exerciseId: "competition_squat"
-        )
-        try cache.save(bundle)
+        try cache.save(try ReferenceFixture.bundle(serverId: "server-a"))
 
         cache.clear()
 
-        XCTAssertTrue(cache.load(serverURL: "http://127.0.0.1:8000").entries.isEmpty)
+        XCTAssertNil(cache.load(serverId: "server-a"))
     }
 }
 
-/// The JSON the app decodes for these two endpoints, built once here so the cache tests and the
+/// The JSON the app decodes for these endpoints, built once here so the cache tests and the
 /// model tests read the same shape.
 enum ReferenceFixture {
     static func decoder() -> JSONDecoder {
@@ -98,21 +68,20 @@ enum ReferenceFixture {
         return #"{"exercise_id":"\#(id)","included_exercises":[],"limit":20,"offset":0,"total":\#(sessions),"has_more":false,"start":null,"end":null,"sessions":\#(body)}"#
     }
 
-    static func entry(
-        exerciseId: String,
-        fetchedAt: Date = Date()
-    ) throws -> CachedExerciseReference {
+    static func bundle(serverId: String = "server-a") throws -> ReferenceBundle {
         let detail = try decoder().decode(
-            ExerciseDetailResponse.self, from: Data(detailJSON(id: exerciseId).utf8)
+            ExerciseDetailResponse.self, from: Data(detailJSON(id: "competition_squat").utf8)
         )
         let history = try decoder().decode(
-            ExerciseHistoryResponse.self, from: Data(historyJSON(id: exerciseId).utf8)
+            ExerciseHistoryResponse.self, from: Data(historyJSON(id: "competition_squat").utf8)
         )
-        return CachedExerciseReference(
-            exerciseId: exerciseId,
-            fetchedAt: fetchedAt,
-            detail: detail,
-            history: history
+        return ReferenceBundle(
+            bundleVersion: "reference-bundle/v1",
+            serverId: serverId,
+            asOf: "2026-12-14T08:00:00+00:00",
+            entries: [
+                "competition_squat": ReferenceBundleEntry(detail: detail, history: history)
+            ]
         )
     }
 }

@@ -2006,216 +2006,171 @@ final class Phase2AppModelTests: XCTestCase {
         )
     }
 
-    /// A transport that serves the catalogue and the per-exercise reference endpoints.
-    private func referenceTransport(
-        catalogue: [String],
+    /// A transport that serves the reference bundle plus the usual pairing reads.
+    private func bundleTransport(
+        exerciseIds: [String] = ["competition_squat"],
+        serverId: String = "server-test",
         unreachable: @escaping () -> Bool = { false },
-        failingIds: @escaping (String) -> Int? = { _ in nil }
+        statuses: @escaping () -> Int = { 200 }
     ) -> StubTransport {
         StubTransport { request in
             if unreachable() { throw URLError(.notConnectedToInternet) }
-            let path = request.url?.path ?? ""
-            switch path {
+            switch request.url?.path {
             case "/api/ios/v1/bootstrap":
                 return (200, Data(Fixtures.bootstrapPhase2.utf8))
             case "/api/ios/v1/today":
                 return (200, Data(Fixtures.today.utf8))
             case "/api/ios/v1/plans/current":
                 return (200, Data(Fixtures.plansReady.utf8))
-            case "/api/ios/v1/exercises":
-                let list = catalogue
-                    .map { #"{"id":"\#($0)","display":"\#($0)"}"# }
-                    .joined(separator: ",")
-                return (200, Data(#"{"exercises":[\#(list)]}"#.utf8))
+            case "/api/ios/v1/reference-bundle":
+                let status = statuses()
+                guard status == 200 else {
+                    if status == 503 {
+                        return (503, Data(#"{"error":"building","code":"bundle_building"}"#.utf8))
+                    }
+                    return (status, Data(#"{"error":"failed","code":"internal"}"#.utf8))
+                }
+                return (200, Data(self.bundleJSON(serverId: serverId, exerciseIds: exerciseIds).utf8))
             default:
-                break
+                return (404, Data())
             }
-            guard path.hasPrefix("/api/ios/v1/exercises/") else { return (404, Data()) }
-            let parts = path.split(separator: "/")
-            guard parts.count >= 5 else { return (404, Data()) }
-            let id = String(parts[4])
-            if let status = failingIds(id) { return (status, Data()) }
-            if path.hasSuffix("/history") {
-                return (200, Data(ReferenceFixture.historyJSON(id: id).utf8))
-            }
-            return (200, Data(ReferenceFixture.detailJSON(id: id).utf8))
         }
     }
 
-    private func referenceRequestCount(_ transport: StubTransport) -> Int {
+    /// The bundle body the server serves, built from the same fixtures the endpoints use.
+    private func bundleJSON(
+        serverId: String = "server-test",
+        exerciseIds: [String] = ["competition_squat"]
+    ) -> String {
+        var entries: [String: Any] = [:]
+        for id in exerciseIds {
+            entries[id] = [
+                "detail": try! JSONSerialization.jsonObject(
+                    with: Data(ReferenceFixture.detailJSON(id: id).utf8)
+                ),
+                "history": try! JSONSerialization.jsonObject(
+                    with: Data(ReferenceFixture.historyJSON(id: id).utf8)
+                ),
+            ]
+        }
+        let object: [String: Any] = [
+            "bundle_version": "reference-bundle/v1",
+            "server_id": serverId,
+            "as_of": "2026-12-14T08:00:00+00:00",
+            "entries": entries,
+        ]
+        let data = try! JSONSerialization.data(withJSONObject: object)
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func bundleRequestCount(_ transport: StubTransport) -> Int {
         transport.requests.filter {
-            $0.url?.path.hasPrefix("/api/ios/v1/exercises/") == true
+            $0.url?.path == "/api/ios/v1/reference-bundle"
         }.count
     }
 
-    func testReferenceCaptureFetchesEveryCatalogueExerciseOnce() async throws {
-        let transport = referenceTransport(
-            catalogue: ["competition_squat", "competition_bench_press"]
-        )
-        let referenceURL = FileManager.default.temporaryDirectory
+    private func temporaryReferenceCache() -> (ExerciseReferenceCache, URL) {
+        let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("reference-\(UUID().uuidString).json")
-        let catalogueURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("catalogue-\(UUID().uuidString).json")
-        defer {
-            try? FileManager.default.removeItem(at: referenceURL)
-            try? FileManager.default.removeItem(at: catalogueURL)
-        }
-        let referenceCache = ExerciseReferenceCache(fileURL: referenceURL)
-        let (model, defaults, suite, _) = pairedModel(
-            transport: transport,
-            exerciseCatalogueCache: ExerciseCatalogueCache(fileURL: catalogueURL),
-            exerciseReferenceCache: referenceCache
-        )
-        defer { defaults.removePersistentDomain(forName: suite) }
-        await model.onLaunch()
-
-        await model.captureReferenceData()
-
-        XCTAssertEqual(referenceRequestCount(transport), 4)
-        let bundle = referenceCache.load(serverURL: "http://127.0.0.1:8000")
-        XCTAssertEqual(
-            Set(bundle.entries.keys),
-            ["competition_squat", "competition_bench_press"]
-        )
-        guard case .finished(_, let failed) = model.referenceCapture else {
-            return XCTFail("the capture should finish")
-        }
-        XCTAssertEqual(failed, 0)
-
-        await model.captureReferenceData()
-
-        XCTAssertEqual(
-            referenceRequestCount(transport),
-            4,
-            "a second capture inside the TTL must not re-download the library"
-        )
+        return (ExerciseReferenceCache(fileURL: url), url)
     }
 
-    func testReferenceCaptureOnlyFetchesWhatIsMissingOrStale() async throws {
-        let transport = referenceTransport(
-            catalogue: ["competition_squat", "competition_bench_press"]
-        )
-        let referenceURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("reference-\(UUID().uuidString).json")
-        let catalogueURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("catalogue-\(UUID().uuidString).json")
-        defer {
-            try? FileManager.default.removeItem(at: referenceURL)
-            try? FileManager.default.removeItem(at: catalogueURL)
-        }
-        let referenceCache = ExerciseReferenceCache(fileURL: referenceURL)
-        var seeded = CachedExerciseReferences.empty(serverURL: "http://127.0.0.1:8000")
-        seeded.entries["competition_squat"] = try ReferenceFixture.entry(
-            exerciseId: "competition_squat"
-        )
-        try referenceCache.save(seeded)
-        let (model, defaults, suite, _) = pairedModel(
-            transport: transport,
-            exerciseCatalogueCache: ExerciseCatalogueCache(fileURL: catalogueURL),
-            exerciseReferenceCache: referenceCache
-        )
-        defer { defaults.removePersistentDomain(forName: suite) }
-        await model.onLaunch()
-
-        await model.captureReferenceData()
-
-        XCTAssertEqual(
-            referenceRequestCount(transport),
-            2,
-            "only the exercise that is not already cached is fetched"
-        )
-        let bundle = referenceCache.load(serverURL: "http://127.0.0.1:8000")
-        XCTAssertEqual(
-            Set(bundle.entries.keys),
-            ["competition_squat", "competition_bench_press"]
-        )
-    }
-
-    func testReferenceCaptureKeepsWhatItGotWhenOneExerciseFails() async throws {
-        let transport = referenceTransport(
-            catalogue: ["competition_squat", "competition_bench_press"],
-            failingIds: { $0 == "competition_bench_press" ? 500 : nil }
-        )
-        let referenceURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("reference-\(UUID().uuidString).json")
-        let catalogueURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("catalogue-\(UUID().uuidString).json")
-        defer {
-            try? FileManager.default.removeItem(at: referenceURL)
-            try? FileManager.default.removeItem(at: catalogueURL)
-        }
-        let referenceCache = ExerciseReferenceCache(fileURL: referenceURL)
-        let (model, defaults, suite, _) = pairedModel(
-            transport: transport,
-            exerciseCatalogueCache: ExerciseCatalogueCache(fileURL: catalogueURL),
-            exerciseReferenceCache: referenceCache
-        )
-        defer { defaults.removePersistentDomain(forName: suite) }
-        await model.onLaunch()
-
-        await model.captureReferenceData()
-
-        let bundle = referenceCache.load(serverURL: "http://127.0.0.1:8000")
-        XCTAssertEqual(Set(bundle.entries.keys), ["competition_squat"])
-        guard case .finished(_, let failed) = model.referenceCapture else {
-            return XCTFail("the capture should finish even with a failure")
-        }
-        XCTAssertEqual(failed, 1)
-    }
-
-    func testOfflineHistoryComesFromTheCapturedBundle() async throws {
+    func testTheReferenceBundleDownloadsOnceAndServesOffline() async throws {
         var offline = false
-        let transport = referenceTransport(
-            catalogue: ["competition_squat"],
-            unreachable: { offline }
-        )
-        let referenceURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("reference-\(UUID().uuidString).json")
-        let catalogueURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("catalogue-\(UUID().uuidString).json")
-        defer {
-            try? FileManager.default.removeItem(at: referenceURL)
-            try? FileManager.default.removeItem(at: catalogueURL)
-        }
+        let transport = bundleTransport(unreachable: { offline })
+        let (cache, cacheURL) = temporaryReferenceCache()
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
         let (model, defaults, suite, _) = pairedModel(
-            transport: transport,
-            exerciseCatalogueCache: ExerciseCatalogueCache(fileURL: catalogueURL),
-            exerciseReferenceCache: ExerciseReferenceCache(fileURL: referenceURL)
+            transport: transport, exerciseReferenceCache: cache
         )
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
-        await model.captureReferenceData()
-        let requestsAfterCapture = referenceRequestCount(transport)
+
+        await model.downloadReferenceBundle()
+
+        XCTAssertEqual(bundleRequestCount(transport), 1, "one download, not one per exercise")
+        XCTAssertEqual(cache.load(serverId: "server-test")?.bundle.entries.count, 1)
 
         offline = true
         _ = await model.refresh()
         await model.loadExerciseHistory(exerciseId: "competition_squat", reset: true)
+        await model.loadExerciseDetail(exerciseId: "competition_squat")
 
-        XCTAssertEqual(
-            referenceRequestCount(transport),
-            requestsAfterCapture,
-            "the captured bundle answers without a request"
-        )
-        XCTAssertEqual(model.exerciseHistorySessions.count, 1)
+        XCTAssertEqual(bundleRequestCount(transport), 1)
         XCTAssertEqual(model.exerciseHistorySessions.first?.sessionId, "session-1")
-        XCTAssertNil(model.exerciseHistoryError)
+        XCTAssertEqual(model.exerciseDetail?.exercise.id, "competition_squat")
     }
 
-    func testManualRefreshCapturesTheReferenceBundle() async throws {
-        let transport = referenceTransport(catalogue: ["competition_squat"])
-        let referenceURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("reference-\(UUID().uuidString).json")
-        let catalogueURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("catalogue-\(UUID().uuidString).json")
-        defer {
-            try? FileManager.default.removeItem(at: referenceURL)
-            try? FileManager.default.removeItem(at: catalogueURL)
-        }
-        let referenceCache = ExerciseReferenceCache(fileURL: referenceURL)
+    func testTheReferenceBundleIsNotRedownloadedInsideItsWindow() async throws {
+        let transport = bundleTransport()
+        let (cache, cacheURL) = temporaryReferenceCache()
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
         let (model, defaults, suite, _) = pairedModel(
-            transport: transport,
-            exerciseCatalogueCache: ExerciseCatalogueCache(fileURL: catalogueURL),
-            exerciseReferenceCache: referenceCache
+            transport: transport, exerciseReferenceCache: cache
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        await model.downloadReferenceBundle()
+        await model.downloadReferenceBundle()
+
+        XCTAssertEqual(
+            bundleRequestCount(transport), 1,
+            "a fresh bundle is reused instead of downloading again"
+        )
+    }
+
+    func testAFailedDownloadLeavesThePreviousBundle() async throws {
+        var status = 200
+        let transport = bundleTransport(statuses: { status })
+        let (cache, cacheURL) = temporaryReferenceCache()
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, exerciseReferenceCache: cache
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        await model.downloadReferenceBundle()
+        XCTAssertEqual(cache.load(serverId: "server-test")?.bundle.entries.count, 1)
+
+        status = 500
+        await model.downloadReferenceBundle(force: true)
+
+        XCTAssertEqual(bundleRequestCount(transport), 2)
+        XCTAssertEqual(
+            cache.load(serverId: "server-test")?.bundle.entries.count, 1,
+            "a failed download changes nothing"
+        )
+    }
+
+    func testTheBundleWaitStateIsRetried() async throws {
+        var responses = [503, 200]
+        let transport = bundleTransport(statuses: {
+            responses.isEmpty ? 200 : responses.removeFirst()
+        })
+        let (cache, cacheURL) = temporaryReferenceCache()
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, exerciseReferenceCache: cache
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        await model.downloadReferenceBundle()
+
+        XCTAssertEqual(
+            bundleRequestCount(transport), 2,
+            "503 bundle_building is a wait, so the download is retried"
+        )
+        XCTAssertEqual(cache.load(serverId: "server-test")?.bundle.entries.count, 1)
+    }
+
+    func testManualRefreshDownloadsTheReferenceBundle() async throws {
+        let transport = bundleTransport()
+        let (cache, cacheURL) = temporaryReferenceCache()
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, exerciseReferenceCache: cache
         )
         defer { defaults.removePersistentDomain(forName: suite) }
         await model.onLaunch()
@@ -2223,10 +2178,31 @@ final class Phase2AppModelTests: XCTestCase {
         await model.manualRefresh()
 
         XCTAssertEqual(
-            Set(referenceCache.load(serverURL: "http://127.0.0.1:8000").entries.keys),
-            ["competition_squat"],
+            cache.load(serverId: "server-test")?.bundle.entries.count, 1,
             "the athlete's refresh repairs the offline reference data"
         )
+    }
+
+    func testOfflineDetailComesFromTheBundle() async throws {
+        var offline = false
+        let transport = bundleTransport(unreachable: { offline })
+        let (cache, cacheURL) = temporaryReferenceCache()
+        defer { try? FileManager.default.removeItem(at: cacheURL) }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, exerciseReferenceCache: cache
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        await model.downloadReferenceBundle()
+        let afterDownload = bundleRequestCount(transport)
+
+        offline = true
+        _ = await model.refresh()
+        await model.loadExerciseDetail(exerciseId: "competition_squat")
+
+        XCTAssertEqual(bundleRequestCount(transport), afterDownload)
+        XCTAssertEqual(model.exerciseDetail?.exercise.id, "competition_squat")
+        XCTAssertNil(model.exerciseDetailError)
     }
 
     func testOfflineSubstitutionQueuesAndReplays() async throws {
@@ -2549,43 +2525,6 @@ final class Phase2AppModelTests: XCTestCase {
         )
     }
 
-    func testOfflineDetailComesFromTheCapturedBundle() async throws {
-        var offline = false
-        let transport = referenceTransport(
-            catalogue: ["competition_squat"],
-            unreachable: { offline }
-        )
-        let referenceURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("reference-\(UUID().uuidString).json")
-        let catalogueURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("catalogue-\(UUID().uuidString).json")
-        defer {
-            try? FileManager.default.removeItem(at: referenceURL)
-            try? FileManager.default.removeItem(at: catalogueURL)
-        }
-        let (model, defaults, suite, _) = pairedModel(
-            transport: transport,
-            exerciseCatalogueCache: ExerciseCatalogueCache(fileURL: catalogueURL),
-            exerciseReferenceCache: ExerciseReferenceCache(fileURL: referenceURL)
-        )
-        defer { defaults.removePersistentDomain(forName: suite) }
-        await model.onLaunch()
-        await model.captureReferenceData()
-        let afterCapture = referenceRequestCount(transport)
-
-        offline = true
-        _ = await model.refresh()
-        await model.loadExerciseDetail(exerciseId: "competition_squat")
-
-        XCTAssertEqual(
-            referenceRequestCount(transport),
-            afterCapture,
-            "the captured bundle answers the detail screen without a request"
-        )
-        XCTAssertEqual(model.exerciseDetail?.exercise.id, "competition_squat")
-        XCTAssertNil(model.exerciseDetailError)
-    }
-
     func testAHeldWatchSetIsFlushedOnceOnReconnect() async throws {
         var offline = false
         let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)
@@ -2811,13 +2750,17 @@ final class Phase2AppModelTests: XCTestCase {
         offlineStore: OfflineCaptureStore? = nil,
         phoneHealthKitWriter: (any PhoneHealthKitWorkoutWriting)? = nil,
         exerciseCatalogueCache: ExerciseCatalogueCache? = nil,
-        exerciseReferenceCache: ExerciseReferenceCache? = nil
+        exerciseReferenceCache: ExerciseReferenceCache? = nil,
+        serverId: String? = "server-test"
     ) -> (AppModel, UserDefaults, String, InMemoryTokenStore) {
         let (defaults, suite) = makeDefaults()
         if healthKitEnabled {
             defaults.set(true, forKey: "healthKitReadinessEnabled")
         }
         let store = PairedStore(defaults: defaults)
+        if let serverId {
+            store.serverId = serverId
+        }
         store.serverURL = "http://127.0.0.1:8000"
         store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
         let tokens = InMemoryTokenStore(token: "token-abc")

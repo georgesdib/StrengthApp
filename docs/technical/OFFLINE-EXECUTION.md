@@ -337,6 +337,23 @@ the set waited on the watch — which is exactly the device most likely to be su
   acknowledged operation is dropped together with the snapshot it published. A failed write leaves
   the original exactly where it was.
 
+## One reference download, keyed by the server (2026-12-14, P0c)
+
+The exercise library used to be captured by sweeping the per-exercise routes — a few hundred round
+trips, and the same work again when the same server was reached through another address.
+
+- **One request.** The server assembles a `reference-bundle/v1` download in the background; the
+  phone fetches it once, stages it and swaps it in atomically. A failed download leaves the
+  previous bundle exactly as it was.
+- **The 503 is a wait, not a failure.** While the server builds its first bundle it answers
+  `503 bundle_building` with `Retry-After`; the phone retries for about a minute, then gives up
+  with the old bundle still in place.
+- **Identity, not address.** The bundle and the exercise catalogue are keyed by the server's
+  `server_id` (from `/pair` and `/bootstrap`), so Home and Away share one cache.
+- **Freshness.** A bundle inside its six-hour window is reused on the next plan download; the
+  manual refresh always re-downloads. A server-served bundle marks itself `stale` while it is
+  being rebuilt, and the phone still shows it.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

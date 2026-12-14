@@ -1,53 +1,23 @@
 import Foundation
 import StrengthCore
 
-/// One exercise's reference data as persisted on disk.
-///
-/// The two responses are stored decoded rather than as raw bytes so a corrupt or reshaped file
-/// fails at load time, where the cache can discard it, instead of surfacing as a decode error on
-/// the screen that asked for it.
-struct CachedExerciseReference: Codable {
-    let exerciseId: String
+/// The reference bundle as persisted on disk, tagged with the server identity it belongs to.
+struct CachedReferenceBundle: Codable {
+    let serverId: String
     let fetchedAt: Date
-    let detail: ExerciseDetailResponse
-    let history: ExerciseHistoryResponse
+    let bundle: ReferenceBundle
 }
 
-/// The whole reference bundle for one server.
+/// Disk cache for the exercise-reference bundle (plan §22.5 P0c).
 ///
-/// Keyed by `serverURL` so a reconfigured client never shows another server's data, and versioned
-/// so a future shape change can be discarded instead of puzzling over a decode failure.
-struct CachedExerciseReferences: Codable {
-    let serverURL: String
-    let version: Int
-    var updatedAt: Date
-    var entries: [String: CachedExerciseReference]
-
-    static func empty(serverURL: String, at date: Date = Date()) -> CachedExerciseReferences {
-        CachedExerciseReferences(
-            serverURL: serverURL,
-            version: ExerciseReferenceCache.currentVersion,
-            updatedAt: date,
-            entries: [:]
-        )
-    }
-}
-
-/// Disk cache of exercise detail and history, captured while the plan was downloaded so the
-/// workout screens work with no connection (plan §22.5 P0).
-///
-/// It is a display cache, never training authority: a missing or stale entry shows the empty
-/// state, and the server remains the only source of truth. Entries are fetched incrementally —
-/// one that is still inside `ttl` is not downloaded again — because a full library is a few
-/// hundred requests and bandwidth is not the cost, round trips are.
+/// One bundle per server identity: the same server reached through Home or the remote address is
+/// one download, not two. It is display data, never training authority, and it is excluded from
+/// backups because the next download rebuilds it.
 struct ExerciseReferenceCache {
-    /// Bump when the stored shape changes; an older bundle is discarded on load.
-    static let currentVersion = 1
-
-    /// How long one exercise's detail and history stay usable before the next capture re-reads
-    /// them. A week keeps a plan issued on Monday useful on Friday without re-downloading the
-    /// library every session.
-    static let ttl: TimeInterval = 7 * 24 * 60 * 60
+    /// How long a bundle is used before a new download replaces it, when nothing else forces a
+    /// refresh. The server also marks a bundle stale while it rebuilds; this is the client's own
+    /// bound on silence between plan issues.
+    static let ttl: TimeInterval = 6 * 60 * 60
 
     let fileURL: URL
 
@@ -64,34 +34,34 @@ struct ExerciseReferenceCache {
             .appendingPathComponent("exercise-references.json")
     }
 
-    /// Load the bundle for one server, or an empty bundle when there is none, it belongs to
-    /// another server, or it cannot be read.
-    func load(serverURL: String, now: Date = Date()) -> CachedExerciseReferences {
-        guard let data = try? Data(contentsOf: fileURL) else {
-            return .empty(serverURL: serverURL, at: now)
-        }
+    /// Load the bundle for one server, or nil when there is none, it belongs to another server,
+    /// or an older file shape cannot be read.
+    func load(serverId: String) -> CachedReferenceBundle? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let bundle = try? decoder.decode(CachedExerciseReferences.self, from: data),
-              bundle.serverURL == serverURL,
-              bundle.version == Self.currentVersion else {
-            return .empty(serverURL: serverURL, at: now)
+        guard let cached = try? decoder.decode(CachedReferenceBundle.self, from: data),
+              cached.serverId == serverId else {
+            return nil
         }
-        return bundle
+        return cached
     }
 
-    /// Write the bundle atomically and keep it out of iCloud/iTunes backups.
-    ///
-    /// The file is derived data that the next plan download can rebuild, and it holds exercise
-    /// history; neither belongs in a backup the athlete may restore onto another phone.
-    func save(_ bundle: CachedExerciseReferences) throws {
+    /// Write the bundle atomically, excluding it from backups.
+    func save(_ bundle: ReferenceBundle, fetchedAt: Date = Date()) throws {
         let directory = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(bundle)
+        let data = try encoder.encode(
+            CachedReferenceBundle(
+                serverId: bundle.serverId,
+                fetchedAt: fetchedAt,
+                bundle: bundle
+            )
+        )
         try data.write(to: fileURL, options: .atomic)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -102,13 +72,9 @@ struct ExerciseReferenceCache {
     func clear() {
         try? FileManager.default.removeItem(at: fileURL)
     }
-
-    /// Whether one entry still satisfies the capture without another round trip.
-    static func isFresh(_ entry: CachedExerciseReference, now: Date = Date()) -> Bool {
-        now.timeIntervalSince(entry.fetchedAt) < ttl
-    }
 }
-/// Where the plan-download reference capture is, for the one screen that shows it.
+
+/// Where the reference download is, for the one screen that shows it.
 enum ReferenceCaptureState: Equatable {
     case idle
     case running(done: Int, total: Int)

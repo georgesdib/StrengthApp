@@ -9,7 +9,7 @@ public struct ReferenceBundle: Codable {
     public let bundleVersion: String
     public let serverId: String
     public let asOf: String
-    public let entries: [String: ReferenceBundleEntry]
+    public var entries: [String: ReferenceBundleEntry]
     /// Set by the server when it is serving a bundle it is already rebuilding. The data is still
     /// usable; it is simply one session behind.
     public let stale: Bool?

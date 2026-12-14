@@ -456,11 +456,10 @@ final class AppModel: ObservableObject {
     private let automation: WorkoutAutomation
     private let phoneHealthKitWriter: any PhoneHealthKitWorkoutWriting
     private var exerciseCatalogueLoadedServerURL: String?
-    /// How many reference requests the capture keeps in flight: enough to hide round-trip
-    /// latency, few enough that a home server is not asked for two hundred at once.
-    private static let referenceCaptureConcurrency = 5
-    /// The sweep in progress, if any; callers wait on it instead of starting a second one.
-    private var referenceCaptureInFlight: Task<Void, Never>?
+    /// The bundle currently held, so a read does not decode the file each time.
+    private var referenceBundle: ReferenceBundle?
+    /// The last download failure, kept for diagnostics rather than shown as an action error.
+    private var referenceDiagnostic: String?
     private var exerciseDetailCache: [String: ExerciseDetailResponse] = [:]
     private var exerciseHistoryExerciseId: String?
     private var refreshInFlight = false
@@ -1277,6 +1276,8 @@ final class AppModel: ObservableObject {
         defer { isPairing = false }
         do {
             let response = try await client.pair(baseURL: baseURL, code: code, label: label)
+            // Cache identity follows the pairing, not the address it was reached through.
+            store.serverId = response.serverId
             try tokens.save(response.token)
             let paired = PairingDevice(
                 deviceID: response.device.deviceId,
@@ -1950,6 +1951,9 @@ final class AppModel: ObservableObject {
             async let todayTask = client.today(session: session)
             let (newBootstrap, newToday) = try await (bootstrapTask, todayTask)
             bootstrap = newBootstrap
+            if let serverId = newBootstrap.serverId {
+                store.serverId = serverId
+            }
             today = newToday
             lastRefreshAt = Date()
             // The nudge is a separate, non-blocking read: a slow observation pass must not
@@ -1996,7 +2000,7 @@ final class AppModel: ObservableObject {
             // The plan download is the one guaranteed-online moment: capture the reference data
             // the workout screens need offline, in the background so Start is not delayed.
             if planStateResponse.status == "ready" {
-                Task { await captureReferenceData() }
+                Task { await downloadReferenceBundle() }
             }
         } else {
             stopPlanPolling()
@@ -2790,7 +2794,7 @@ final class AppModel: ObservableObject {
         if hasPendingOfflineCapture || !pendingMutations.isEmpty {
             await syncOfflineCapture()
         }
-        await captureReferenceData()
+        await downloadReferenceBundle(force: true)
     }
 
     /// Import the newest eligible bodyweight sample.
@@ -3616,7 +3620,8 @@ final class AppModel: ObservableObject {
 
     func loadExerciseCatalogue(force: Bool = false) async {
         guard let session else { return }
-        let server = session.baseURL.absoluteString
+        // The cache follows the pairing's server identity, so Home and Away share one catalogue.
+        let server = referenceServerId ?? session.baseURL.absoluteString
         if !force && !exerciseCatalogue.isEmpty { return }
         if force {
             // Configuration is cached in memory for the session; an explicit catalogue
@@ -3624,7 +3629,7 @@ final class AppModel: ObservableObject {
             exerciseDetailCache.removeAll()
         }
         if exerciseCatalogue.isEmpty, exerciseCatalogueLoadedServerURL != server {
-            if let cached = exerciseCatalogueCache.load(serverURL: server) {
+            if let cached = exerciseCatalogueCache.load(scope: server) {
                 exerciseCatalogue = cached.exercises
                 exerciseCatalogueCachedAt = cached.fetchedAt
                 await ExerciseSpotlightIndexer.index(cached.exercises)
@@ -3640,7 +3645,7 @@ final class AppModel: ObservableObject {
             exerciseCatalogue = exercises
             exerciseCatalogueCachedAt = nil
             exerciseCatalogueLoadedServerURL = server
-            try? exerciseCatalogueCache.save(serverURL: server, exercises: exercises)
+            try? exerciseCatalogueCache.save(scope: server, exercises: exercises)
             await ExerciseSpotlightIndexer.index(exercises)
         } catch {
             noteOfflineHint(for: error)
@@ -3652,139 +3657,79 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    /// The server identity the reference caches belong to.
+    var referenceServerId: String? { store.serverId ?? bootstrap?.serverId }
 
-    /// Capture exercise detail and history for every catalogue exercise, incrementally.
+    /// Download the whole reference bundle, or reuse the one held.
     ///
-    /// Entries still inside `ExerciseReferenceCache.ttl` are skipped, so a re-issued plan costs no
-    /// requests and a new exercise costs two. The capture is background work: a plan is ready to
-    /// start before it finishes, each finished entry is written through, and a failure only costs
-    /// that exercise until the next trigger.
-    ///
-    /// One capture runs at a time: a caller that arrives while another sweep is running waits for
-    /// it rather than starting a second pass over the library, which is what makes the plan
-    /// download trigger, the manual refresh and a test all agree on the number of requests.
-    func captureReferenceData(force: Bool = false) async {
-        guard session != nil else { return }
-        if let inFlight = referenceCaptureInFlight {
-            await inFlight.value
-            guard force else { return }
-        }
-        let task = Task { await runReferenceCapture(force: force) }
-        referenceCaptureInFlight = task
-        await task.value
-        referenceCaptureInFlight = nil
-    }
-
-    /// The sweep itself, called by `captureReferenceData` so callers can coalesce on it.
-    private func runReferenceCapture(force: Bool) async {
-        guard let session else { return }
-        await loadExerciseCatalogue()
-        let ids = exerciseCatalogue.map(\.id)
-        guard !ids.isEmpty else { return }
-        let serverURL = session.baseURL.absoluteString
-        var bundle = exerciseReferenceCache.load(serverURL: serverURL)
-        let now = Date()
-        let targets = ids.filter { id in
-            guard !force, let entry = bundle.entries[id] else { return true }
-            return !ExerciseReferenceCache.isFresh(entry, now: now)
-        }
-        guard !targets.isEmpty else {
-            referenceCapture = .finished(at: bundle.updatedAt, failed: 0)
-            return
-        }
-        referenceCapture = .running(done: 0, total: targets.count)
-        var done = 0
-        var failed = 0
-        await withTaskGroup(of: (String, CachedExerciseReference?).self) { group in
-            let limit = min(Self.referenceCaptureConcurrency, targets.count)
-            for id in targets.prefix(limit) {
-                group.addTask { [client] in
-                    await Self.referenceEntry(id, client: client, session: session)
-                }
-            }
-            var next = limit
-            for await (id, entry) in group {
-                done += 1
-                if let entry {
-                    bundle.entries[id] = entry
-                } else {
-                    failed += 1
-                }
-                if done % 10 == 0 {
-                    bundle.updatedAt = Date()
-                    try? exerciseReferenceCache.save(bundle)
-                }
-                if next < targets.count {
-                    let id = targets[next]
-                    next += 1
-                    group.addTask { [client] in
-                        await Self.referenceEntry(id, client: client, session: session)
-                    }
-                }
-                referenceCapture = .running(done: done, total: targets.count)
+    /// One request replaces the per-exercise sweep (plan §22.5 P0c). While the server assembles
+    /// its first bundle it answers 503 `bundle_building`; that is a wait, not a failure, so this
+    /// retries for about a minute before giving up. A failure leaves the previous bundle exactly
+    /// as it was.
+    func downloadReferenceBundle(force: Bool = false) async {
+        guard let session, let serverId = referenceServerId else { return }
+        if !force, let cached = exerciseReferenceCache.load(serverId: serverId) {
+            referenceBundle = cached.bundle
+            referenceCapture = .finished(at: cached.fetchedAt, failed: 0)
+            if Date().timeIntervalSince(cached.fetchedAt) < ExerciseReferenceCache.ttl {
+                return
             }
         }
-        bundle.updatedAt = Date()
-        try? exerciseReferenceCache.save(bundle)
-        referenceCapture = .finished(at: bundle.updatedAt, failed: failed)
-    }
-
-    /// Fetch one exercise's two reference responses, or nil when either cannot be read.
-    ///
-    /// Both halves make one entry, so a half-read is not stored: the next capture would otherwise
-    /// believe it already has data it never had.
-    private static func referenceEntry(
-        _ exerciseId: String,
-        client: IOSAPIClient,
-        session: IOSSession
-    ) async -> (String, CachedExerciseReference?) {
-        do {
-            async let detail = client.exerciseDetail(exerciseId: exerciseId, session: session)
-            // One bounded page, as O6 decided: five sessions is enough to show a trend offline,
-            // and a longer page would multiply the size of a library-wide capture by four.
-            async let history = client.exerciseHistory(
-                exerciseId: exerciseId, limit: 5, offset: 0, session: session
-            )
-            let (loadedDetail, loadedHistory) = try await (detail, history)
-            return (exerciseId, CachedExerciseReference(
-                exerciseId: exerciseId,
-                fetchedAt: Date(),
-                detail: loadedDetail,
-                history: loadedHistory
-            ))
-        } catch {
-            return (exerciseId, nil)
+        referenceCapture = .running(done: 0, total: 1)
+        for attempt in 1...20 {
+            do {
+                let bundle = try await client.referenceBundle(session: session)
+                try exerciseReferenceCache.save(bundle)
+                referenceBundle = bundle
+                referenceCapture = .finished(at: Date(), failed: 0)
+                referenceDiagnostic = nil
+                return
+            } catch let api as APIError where Self.isBundleWait(api) {
+                if attempt == 20 { break }
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            } catch {
+                referenceCapture = .finished(at: Date(), failed: 1)
+                referenceDiagnostic = message(for: error)
+                return
+            }
         }
+        referenceCapture = .finished(at: Date(), failed: 1)
+        referenceDiagnostic = "The server is still assembling its reference data."
     }
 
-    /// The cached reference entry for one exercise on the active server, if any.
-    private func cachedReference(_ exerciseId: String) -> CachedExerciseReference? {
-        guard let session else { return nil }
-        return exerciseReferenceCache
-            .load(serverURL: session.baseURL.absoluteString)
-            .entries[exerciseId]
+    /// Whether the server is still building its bundle, which is a wait rather than a failure.
+    private static func isBundleWait(_ api: APIError) -> Bool {
+        guard case .server(_, let code, _, _, _) = api else { return false }
+        return ["bundle_building", "bundle_unavailable", "bundle_build_failed"]
+            .contains(code)
+    }
+
+    /// The cached entry for one exercise, from memory or the stored bundle.
+    private func cachedReference(_ exerciseId: String) -> ReferenceBundleEntry? {
+        if referenceBundle == nil, let serverId = referenceServerId {
+            referenceBundle = exerciseReferenceCache.load(serverId: serverId)?.bundle
+        }
+        return referenceBundle?.entries[exerciseId]
     }
 
     /// Refresh one cached entry after a live read.
     ///
-    /// Only an existing entry is updated: one read cannot create an entry, because the capture
-    /// writes both halves and a half-filled entry would look complete to the next capture.
+    /// Only an existing entry is updated: the bundle is the unit the server builds, so a single
+    /// read cannot create a half-filled entry that would look complete.
     private func cacheReference(
         exerciseId: String,
         detail: ExerciseDetailResponse? = nil,
         history: ExerciseHistoryResponse? = nil
     ) {
-        guard let session else { return }
-        let serverURL = session.baseURL.absoluteString
-        var bundle = exerciseReferenceCache.load(serverURL: serverURL)
-        guard let existing = bundle.entries[exerciseId] else { return }
-        bundle.entries[exerciseId] = CachedExerciseReference(
-            exerciseId: exerciseId,
-            fetchedAt: Date(),
+        guard let serverId = referenceServerId else { return }
+        guard var bundle = referenceBundle
+            ?? exerciseReferenceCache.load(serverId: serverId)?.bundle,
+            let existing = bundle.entries[exerciseId] else { return }
+        bundle.entries[exerciseId] = ReferenceBundleEntry(
             detail: detail ?? existing.detail,
             history: history ?? existing.history
         )
-        bundle.updatedAt = Date()
+        referenceBundle = bundle
         try? exerciseReferenceCache.save(bundle)
     }
 

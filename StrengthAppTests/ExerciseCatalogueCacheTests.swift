@@ -13,18 +13,18 @@ final class ExerciseCatalogueCacheTests: XCTestCase {
         ]
         let fetchedAt = Date(timeIntervalSince1970: 1_700_000_000)
         try cache.save(
-            serverURL: "http://home.local:8000",
+            scope: "http://home.local:8000",
             exercises: exercises,
             fetchedAt: fetchedAt
         )
 
-        let loaded = try XCTUnwrap(cache.load(serverURL: "http://home.local:8000"))
+        let loaded = try XCTUnwrap(cache.load(scope: "http://home.local:8000"))
         XCTAssertEqual(loaded.exercises, exercises)
         XCTAssertEqual(loaded.fetchedAt.timeIntervalSince1970, fetchedAt.timeIntervalSince1970)
-        XCTAssertNil(cache.load(serverURL: "http://away.local:8000"))
+        XCTAssertNil(cache.load(scope: "http://away.local:8000"))
 
         cache.clear()
-        XCTAssertNil(cache.load(serverURL: "http://home.local:8000"))
+        XCTAssertNil(cache.load(scope: "http://home.local:8000"))
     }
 
     func testCorruptCacheIsIgnored() throws {
@@ -32,6 +32,6 @@ final class ExerciseCatalogueCacheTests: XCTestCase {
             .appendingPathComponent("catalogue-\(UUID().uuidString).json")
         try Data("not json".utf8).write(to: url)
         let cache = ExerciseCatalogueCache(fileURL: url)
-        XCTAssertNil(cache.load(serverURL: "http://home.local:8000"))
+        XCTAssertNil(cache.load(scope: "http://home.local:8000"))
     }
 }

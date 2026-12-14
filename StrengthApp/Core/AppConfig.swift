@@ -42,6 +42,7 @@ struct PairedWatch: Codable, Equatable {
 final class PairedStore {
     private let defaults: UserDefaults
     private let serverURLKey = "ios.serverURL"
+    private let serverIdKey = "ios.server.id"
     private let homeServerURLKey = "ios.server.homeURL"
     private let awayServerURLKey = "ios.server.awayURL"
     private let preferHomeKey = "ios.server.preferHome"
@@ -58,6 +59,13 @@ final class PairedStore {
     var serverURL: String? {
         get { defaults.string(forKey: serverURLKey) }
         set { defaults.setValue(newValue, forKey: serverURLKey) }
+    }
+
+    /// The server's own identity, stored at pairing so caches follow the pairing rather than the
+    /// address used to reach it (plan §22.5 P0c).
+    var serverId: String? {
+        get { defaults.string(forKey: serverIdKey) }
+        set { defaults.setValue(newValue, forKey: serverIdKey) }
     }
 
     var homeServerURL: String? {

@@ -1039,6 +1039,15 @@ public final class IOSAPIClient {
         try await get(path: "api/ios/v1/exercises", query: [], session: session)
     }
 
+
+    /// The whole exercise-reference bundle in one request (plan §22.5 P0c).
+    ///
+    /// While the server assembles it, the route answers 503 `bundle_building`; the caller decides
+    /// how long to keep asking. A 503 is not a failure of the download.
+    public func referenceBundle(session: IOSSession) async throws -> ReferenceBundle {
+        try await get(path: "api/ios/v1/reference-bundle", query: [], session: session)
+    }
+
     public func exerciseDetail(
         exerciseId: String,
         session: IOSSession

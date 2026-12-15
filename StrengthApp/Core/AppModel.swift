@@ -5833,6 +5833,14 @@ final class AppModel: ObservableObject {
         guard let operation = pendingOfflineOperations.first(where: {
             $0.operationId == operationId
         }) else { return false }
+        // A live workout's operations are not independent of it. Discarding one leaves the
+        // workout on this phone without the work it needs to reach the server, which is how a
+        // workout the server has never heard of survives and then 404s forever. Finish or
+        // discard the workout as a whole instead.
+        if let live = activeWorkout?.workoutId, operation.workoutId == live {
+            offlineSyncError = "This set belongs to the workout on this phone. Finish the workout, or discard the workout as a whole."
+            return false
+        }
         do {
             var updated = activeWorkout
             if let localSetId = operation.localSetId {

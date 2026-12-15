@@ -3645,10 +3645,20 @@ final class AppModel: ObservableObject {
             exerciseDetailCache.removeAll()
         }
         if exerciseCatalogue.isEmpty, exerciseCatalogueLoadedServerURL != server {
-            if let cached = exerciseCatalogueCache.load(scope: server) {
+            // A catalogue cached before the scope became the server identity is still valid for
+            // this server; without this fallback the offline picker is empty until the next
+            // online fetch, which is exactly when it cannot be done.
+            let legacy = session.baseURL.absoluteString
+            if let cached = exerciseCatalogueCache.load(scope: server)
+                ?? (legacy == server ? nil : exerciseCatalogueCache.load(scope: legacy)) {
                 exerciseCatalogue = cached.exercises
                 exerciseCatalogueCachedAt = cached.fetchedAt
                 await ExerciseSpotlightIndexer.index(cached.exercises)
+                if legacy != server {
+                    try? exerciseCatalogueCache.save(
+                        scope: server, exercises: cached.exercises, fetchedAt: cached.fetchedAt
+                    )
+                }
             }
             exerciseCatalogueLoadedServerURL = server
         }

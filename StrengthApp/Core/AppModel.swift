@@ -4554,6 +4554,35 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Discard a workout the server has never heard of.
+    ///
+    /// The execution fetch answers 404 for a session created on this phone that never reached
+    /// the server. No server call can close it, so everything that belongs to it is cleared in
+    /// one step — its queued operations, the local capture, the live activity and the watch —
+    /// leaving nothing that can 404 again.
+    @discardableResult
+    func discardLocalWorkout() async -> Bool {
+        guard let workout = activeWorkout else { return false }
+        let workoutID = workout.workoutId
+        for operation in pendingOfflineOperations where operation.workoutId == workoutID {
+            _ = try? offlineStore.remove(operation.operationId)
+        }
+        watchPairing.pushEndedWorkout(WatchSessionEnd(
+            workoutID: workoutID,
+            status: "abandoned"
+        ))
+        await automation.handle(.ended, sessionID: workoutID)
+        clearOfflineCaptureAfterServerCompletion()
+        recoveryIssue = nil
+        workoutRefreshGrace = false
+        restTimer.dismiss()
+        WorkoutLiveActivityController.shared.endWorkout(workoutID)
+        activeExercises = []
+        persistActiveExercises()
+        await refresh()
+        return true
+    }
+
     func loadProgress(weeks: Int = 8) async {
         guard let session, !isLoadingProgress else { return }
         isLoadingProgress = true
@@ -4902,8 +4931,16 @@ final class AppModel: ObservableObject {
         recoveryIssue = nil
     }
 
-    func clearWorkoutRecovery() {
-        // Clear stale local state; the server remains the authority on the next refresh.
+    func clearWorkoutRecovery() async {
+        // With a workout still held, clearing only the in-memory copy leaves its queued
+        // operations behind: the next refresh asks the server about a workout it does not know,
+        // 404s, and the state comes straight back. Discard the whole local workout instead.
+        if activeWorkout != nil {
+            _ = await discardLocalWorkout()
+            mutationError = nil
+            persistActiveWorkout()
+            return
+        }
         WorkoutLiveActivityController.shared.endAll()
         activeWorkout = nil
         activeExercises = []

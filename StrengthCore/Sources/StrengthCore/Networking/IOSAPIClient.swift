@@ -72,6 +72,15 @@ public enum APIError: LocalizedError, Equatable {
         return message
     }
 
+    /// A 404: what was asked for does not exist. For an active workout it means the server never
+    /// received its creation, so retrying the read can never succeed.
+    public var isNotFound: Bool {
+        switch self {
+        case .http(404, _, _), .server(404, _, _, _, _): return true
+        default: return false
+        }
+    }
+
     public var isAuthenticationFailure: Bool {
         switch self {
         case .unauthorized, .forbidden: return true

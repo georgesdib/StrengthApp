@@ -4252,7 +4252,14 @@ final class AppModel: ObservableObject {
             )
             executionView = envelope.execution ?? executionView
         } catch {
-            // A read failure is not a session failure; the next foreground refresh retries.
+            // A read failure is not a session failure; the next foreground refresh retries. But a
+            // workout the server has never heard of never becomes readable, so retrying is a loop
+            // that never ends. Surface the recovery banner, whose clear action discards the whole
+            // local workout.
+            if let api = error as? APIError, api.isNotFound {
+                recoveryIssue = .workoutEndedElsewhere(workoutId: workoutId)
+                return
+            }
         }
     }
 

@@ -4948,16 +4948,11 @@ final class AppModel: ObservableObject {
         recoveryIssue = nil
     }
 
-    func clearWorkoutRecovery() async {
-        // With a workout still held, clearing only the in-memory copy leaves its queued
-        // operations behind: the next refresh asks the server about a workout it does not know,
-        // 404s, and the state comes straight back. Discard the whole local workout instead.
-        if activeWorkout != nil {
-            _ = await discardLocalWorkout()
-            mutationError = nil
-            persistActiveWorkout()
-            return
-        }
+    func clearWorkoutRecovery() {
+        // Clear stale local state; the server remains the authority on the next refresh. A
+        // workout that still exists locally is discarded through discardLocalWorkout, which also
+        // removes its queued operations — clearing only the in-memory copy brought the state
+        // straight back on the next refresh.
         WorkoutLiveActivityController.shared.endAll()
         activeWorkout = nil
         activeExercises = []

@@ -1969,6 +1969,33 @@ final class Phase2AppModelTests: XCTestCase {
     }
 
     /// A pending set whose add was attempted but never landed is still correctable offline.
+    func testDiscardingALiveWorkoutOperationIsRefused() async throws {
+        var offline = false
+        let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("discard-live-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, offlineStore: OfflineCaptureStore(fileURL: url)
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        offline = true
+        _ = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat", loadKg: 140, reps: 3,
+                rir: 2, velocityMps: nil, setIndex: 2, planItemIndex: 0
+            ),
+            idempotencyKey: "add-live"
+        )
+        let operation = try XCTUnwrap(model.pendingOfflineOperations.first)
+
+        let discarded = await model.discardOfflineOperation(operation.operationId)
+
+        XCTAssertFalse(discarded, "a live workout's operation is not discarded on its own")
+        XCTAssertEqual(model.pendingOfflineOperations.count, 1)
+    }
+
     func testAPendingSetIsCorrectableAfterAFailedAttempt() async throws {
         // Reads succeed and the set write fails, so the replay reaches the add and stamps an
         // attempt without landing it (the /today read dies first on an all-offline transport).

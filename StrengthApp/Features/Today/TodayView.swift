@@ -212,7 +212,7 @@ struct TodayView: View {
                                 Task { await model.refresh() }
                             }
                             Button("Clear local state") {
-                                Task { await model.clearWorkoutRecovery() }
+                                Task { await model.discardLocalWorkout() }
                             }
 
                         case .prescriptionUnavailable(let reason):

@@ -392,6 +392,13 @@ struct TodayView: View {
                         LabeledContent("Status", value: workout.status)
                         if let started = workout.startedAt {
                             LabeledContent("Started", value: started)
+                            // The start card is gone once the workout begins, so this section is
+                            // the way back into it after leaving the screen — online or offline.
+                            NavigationLink {
+                                ActiveWorkoutView(model: model)
+                            } label: {
+                                Label("Open workout", systemImage: "figure.strengthtraining.traditional")
+                            }
                         }
                     } else {
                         Text("No active workout")

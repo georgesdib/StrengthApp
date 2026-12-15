@@ -5180,12 +5180,65 @@ final class AppModel: ObservableObject {
     /// The correction is a full four-field snapshot, so replay is last-write-wins by D5 and never
     /// half-applies. A correction that has never been attempted is replaced by the newer one, so
     /// fixing the same set twice offline sends one request and the last value wins.
+    /// Rewrite the queued add of a set the server has never seen.
+    ///
+    /// Editing a local set is not a correction: there is no server set to correct. Queueing an
+    /// update for a negative id would be rejected on replay, so the queued add is rewritten in
+    /// place, keeping its operation id so a replay stays the same operation.
+    private func rewriteQueuedAdd(
+        _ body: UpdateSetRequest,
+        workout: WorkoutDetail
+    ) -> Bool {
+        guard body.setId < 0 else { return false }
+        guard let index = pendingOfflineOperations.firstIndex(where: {
+            guard $0.localSetId == body.setId else { return false }
+            if case .addSet = $0.body { return true }
+            return false
+        }) else { return false }
+        let operation = pendingOfflineOperations[index]
+        guard case .addSet(let add) = operation.body else { return false }
+        var sets = workout.sets ?? []
+            if let position = sets.firstIndex(where: { $0.setId == body.setId }) {
+                sets[position] = sets[position].corrected(
+                    loadKg: body.loadKg,
+                    reps: body.reps,
+                    rir: body.rir,
+                    velocity: body.velocityMps
+                )
+            }
+            let updated = workout.replacing(sets: sets)
+            var replacement = operation
+            replacement.body = .addSet(AddSetRequest(
+                exerciseId: add.exerciseId,
+                loadKg: body.loadKg ?? add.loadKg,
+                reps: body.reps ?? add.reps,
+                rir: body.rir ?? add.rir,
+                velocityMps: body.velocityMps ?? add.velocityMps,
+                setIndex: add.setIndex,
+                planItemIndex: add.planItemIndex,
+                substitutesPlanItemIndex: add.substitutesPlanItemIndex,
+                repVelocities: add.repVelocities,
+                performedAt: add.performedAt,
+                originDeviceId: add.originDeviceId
+            ))
+        guard let capture = try? offlineStore.replace(
+            replacement,
+            removing: { $0.operationId == operation.operationId },
+            activeWorkout: updated
+        ) else { return false }
+        offlineCapture = capture
+        _ = apply(.operationQueued(updated))
+        isOffline = true
+        return true
+    }
+
     private func queueUpdateSet(
         _ body: UpdateSetRequest,
         idempotencyKey: String,
         workout: WorkoutDetail
     ) -> Bool {
         guard !offlineRecoveryBlocksWrites() else { return false }
+        if rewriteQueuedAdd(body, workout: workout) { return true }
         guard !offlineFinishPending else {
             mutationError = "This workout is already queued for finish."
             return false

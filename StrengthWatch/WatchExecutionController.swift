@@ -1006,7 +1006,12 @@ final class WatchExecutionController: ObservableObject {
     /// the Health workout (heart rate and energy are on the wrist) and the phone does not. The
     /// record then ends; queued sets keep trying to flush into the server's late window.
     func applyRemoteSessionEnd(_ end: WatchSessionEnd) async {
-        guard engine.workout?.workoutId == end.workoutID, engine.phase == .active else {
+        guard engine.workout?.workoutId == end.workoutID else { return }
+        if engine.phase != .active {
+            // The watch may already be showing its own ended state or have relaunched.
+            // Persist the phone's end anyway, so a relaunch says "Ended on your iPhone"
+            // instead of resuming a workout that is already over.
+            _ = engine.endRemotely(workoutID: end.workoutID, status: end.status)
             return
         }
         if end.saveHealth, let endedAt = end.endedAt {

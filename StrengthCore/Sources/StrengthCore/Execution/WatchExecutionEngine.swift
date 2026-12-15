@@ -983,7 +983,8 @@ public final class WatchExecutionEngine {
     /// marker is persisted so a relaunch does not resume a workout the phone already ended.
     @discardableResult
     public func endRemotely(workoutID: String, status: String) -> Bool {
-        guard workout?.workoutId == workoutID, phase == .active else { return false }
+        guard workout?.workoutId == workoutID,
+              phase != .finished, phase != .finishing else { return false }
         do {
             try mutate { capture in
                 guard var record = capture.session else { return }

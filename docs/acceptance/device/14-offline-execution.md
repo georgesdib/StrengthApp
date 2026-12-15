@@ -31,31 +31,43 @@ Owner sign-off: 2026-11-25.
 **Status: open.** Everything below is committed and automated-tested; the physical pass has not
 been run, and §22 stays open until it is (§22.7 of the plan).
 
-**Automated evidence.** Client `scripts/ci.sh`: 765 passed, 4 skipped, 0 failures, zero compiler
-warnings. Server `check.sh full`: 2815 passed; ruff clean. Portfolio docs tests: 26 passed,
-1 skipped.
+**Automated evidence.** Client `scripts/ci.sh`: 777 passed, 4 skipped, 0 failures, zero compiler
+warnings. Server `check.sh full`: 2816 passed; ruff clean. Portfolio documentation tests pass.
 
 ### Before starting
 
-- [ ] Install iPhone **and** Watch from the same client build, `development` @ `0b872a1` or later.
-      The build currently on the phone predates this follow-up.
-- [ ] Server on `development` @ `48c410fb` or later (the `WindowClosed` 409 fix). The deployed
-      server is `6ff3213`, which lacks it.
+- [ ] Install iPhone **and** Watch from the same client build, `development` @ `6674ab7` or later
+      (the reference bundle, its status line, and prepare-at-launch).
+- [ ] Server on `development` @ `24852122` or later. Anything older has no
+      `/api/ios/v1/reference-bundle` and the phone will show "could not update" with a 404 reason.
+      The deployed server is `24852122`; confirm with `git log --oneline -1` on the host.
 - [ ] `LiveConfig.swift` left at its committed defaults; no pairing code anywhere in the log.
+- [ ] Know that the **first** download builds the bundle on the server (~12 s on the ODROID) and
+      later launches cost one conditional request.
 
 ### P6 — a start no longer waits for the network
 
 - [ ] Airplane mode: Start is immediate.
 - [ ] Airplane mode: log a set, rate form, finish — each accepted without a spinner.
-- [ ] Airplane mode: exercise history and detail open immediately (empty until the P0 capture runs).
+- [ ] Airplane mode: exercise history and detail open immediately — instantly once the library has
+      been prepared, empty with a note before that.
 - [ ] Pull to refresh while offline answers within a second with a state, not a timeout.
 
-### P0 — the offline reference bundle and the manual refresh
+### P0 / P0c — one reference download, and the visible status
 
-- [ ] Online: let "Preparing exercises… n/total" finish once on Today.
+- [ ] Online, first launch after install: Today shows "Preparing exercises…" and then
+      "Offline data ready · Updated just now" — never "could not update".
+- [ ] Relaunch the app: the line still reads ready, and the server log shows one
+      `GET /api/ios/v1/reference-bundle` answered **304** rather than another download.
+- [ ] Log or sync a session, then relaunch (or pull to refresh): the line's time updates, and the
+      server answers with a delta — only the trained exercises are rebuilt.
 - [ ] Airplane mode: a plan exercise's history shows the captured sessions.
-- [ ] Airplane mode: detail for an exercise that was **not** in the plan shows captured data.
-- [ ] Manual refresh (top-right arrow, or pull) flushes the queue and reports a state.
+- [ ] Airplane mode: detail for an exercise that was **not** in the plan shows captured data,
+      including the e1RM section.
+- [ ] Manual refresh (top-right arrow, or pull) forces a fresh download and reports a state.
+- [ ] Failure is visible: stop the server (or point the app at a dead address), launch, and the
+      line says "Offline data could not update" with a reason and a **Try again** button. Start the
+      server, tap **Try again**, and it becomes ready.
 
 ### P1 — corrections and removals
 
@@ -83,7 +95,7 @@ warnings. Server `check.sh full`: 2815 passed; ruff clean. Portfolio docs tests:
 ### P4 — a late addition
 
 - [ ] Queue an addition offline, finish on the phone, then sync inside the window: the addition
-      lands, is marked late, and appears in the session (needs server `48c410fb` or later).
+      lands, is marked late, and appears in the session (needs server `24852122` or later).
 - [ ] Past the window the addition is preserved as unsent with a 409 rather than lost — server
       tests cover this; record it here only if you force it.
 

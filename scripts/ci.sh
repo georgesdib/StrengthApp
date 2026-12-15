@@ -97,4 +97,44 @@ if [[ -n "${RESULT_BUNDLE:-}" ]]; then
   args+=(-resultBundlePath "$RESULT_BUNDLE")
 fi
 args+=("${WARNING_FLAGS[@]}")
-xcodebuild "${args[@]}"
+
+# Simulator start-up occasionally fails before a single test runs ("The test runner hung before
+# establishing connection" or "failed to launch"). That is infrastructure, not a test result:
+# reboot the simulator and retry, at most three times, and only for those signatures. A real
+# failure — a compile error or a failing test — is returned immediately.
+#
+# A result bundle cannot be reused across attempts, so that path is not retried.
+if [[ -n "${RESULT_BUNDLE:-}" ]]; then
+  xcodebuild "${args[@]}"
+  exit $?
+fi
+
+run_tests() {
+  local attempt log status udid
+  for attempt in 1 2 3; do
+    log=$(mktemp)
+    set +e
+    xcodebuild "${args[@]}" 2>&1 | tee "$log"
+    status=${PIPESTATUS[0]}
+    set -e
+    if [[ $status -eq 0 ]]; then
+      rm -f "$log"
+      return 0
+    fi
+    if ! grep -qE "test runner hung before establishing connection|Simulator device failed to launch|did not return a process handle" "$log"; then
+      rm -f "$log"
+      return $status
+    fi
+    echo "warning: the simulator failed to start (attempt $attempt of 3); rebooting it and retrying" >&2
+    rm -f "$log"
+    udid=$(printf '%s' "$DESTINATION" | sed -n 's/.*id=\([^,]*\).*/\1/p')
+    if [[ -n "$udid" ]]; then
+      xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+      xcrun simctl boot "$udid" >/dev/null 2>&1 || true
+      sleep 5
+    fi
+  done
+  return 1
+}
+
+run_tests

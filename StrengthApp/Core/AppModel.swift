@@ -5940,8 +5940,13 @@ final class AppModel: ObservableObject {
         // workout the server has never heard of survives and then 404s forever. Finish or
         // discard the workout as a whole instead.
         if let live = activeWorkout?.workoutId, operation.workoutId == live {
-            offlineSyncError = "This set belongs to the workout on this phone. Finish the workout, or discard the workout as a whole."
-            return false
+            // A plan change is independent of the workout's data and can be undone on its own.
+            if case .executionChange = operation.body {
+                // falls through to the normal removal below
+            } else {
+                offlineSyncError = "This belongs to the workout on this phone. Finish the workout, or discard the workout as a whole."
+                return false
+            }
         }
         do {
             var updated = activeWorkout

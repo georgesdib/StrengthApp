@@ -1052,11 +1052,19 @@ public final class IOSAPIClient {
 
     public func referenceBundle(
         session: IOSSession,
-        ifNoneMatch: String? = nil
+        ifNoneMatch: String? = nil,
+        since: String? = nil
     ) async throws -> ReferenceBundleFetch {
+        // `since` names the bundle already held, so an answer that has changed comes back as a
+        // delta instead of the whole library; the server falls back to the full bundle when it
+        // does not remember that as_of.
+        var query: [URLQueryItem] = []
+        if let since {
+            query.append(URLQueryItem(name: "since", value: since))
+        }
         var request = URLRequest(
             url: try url(
-                path: "api/ios/v1/reference-bundle", query: [], baseURL: session.baseURL
+                path: "api/ios/v1/reference-bundle", query: query, baseURL: session.baseURL
             )
         )
         request.httpMethod = "GET"

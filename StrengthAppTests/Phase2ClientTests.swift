@@ -2317,6 +2317,14 @@ final class Phase2AppModelTests: XCTestCase {
         override = deltaJSON(changed: ["competition_squat"], removed: ["ssb_squat"])
         await model.downloadReferenceBundle(force: true)
 
+        let last = transport.requests.last {
+            $0.url?.path == "/api/ios/v1/reference-bundle"
+        }
+        XCTAssertEqual(
+            last?.url?.query?.contains("since="), true,
+            "a refresh names the held bundle so the server can answer with a delta"
+        )
+
         let merged = try XCTUnwrap(cache.load(serverId: "server-test")?.bundle)
         XCTAssertEqual(Set(merged.entries.keys), ["competition_squat"])
         XCTAssertEqual(merged.asOf, "2026-12-15T09:00:00.000+00:00")

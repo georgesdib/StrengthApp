@@ -3702,13 +3702,15 @@ final class AppModel: ObservableObject {
             referencePreparedAt = cached.fetchedAt
         }
         // The conditional read is cheap, so a plan download can always ask; a 304 means the
-        // bundle held is still current.
-        let conditional = force ? nil : cached?.bundle.asOf
+        // bundle held is still current. A forced refresh still names the held bundle, so the
+        // server can answer with a delta rather than the whole library.
+        let held = cached?.bundle.asOf
+        let conditional = force ? nil : held
         referenceCapture = .running(done: 0, total: 1)
         for attempt in 1...20 {
             do {
                 let fetch = try await client.referenceBundle(
-                    session: session, ifNoneMatch: conditional
+                    session: session, ifNoneMatch: conditional, since: held
                 )
                 switch fetch {
                 case .unchanged:

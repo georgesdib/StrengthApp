@@ -178,6 +178,11 @@ public struct OfflineCapture: Codable {
     /// had no identity to queue that work against once `activeWorkout` was cleared, and the
     /// relay had to be declined (review Finding 1). Cleared by a new start.
     public var lastCompletedWorkoutId: String?
+    /// Server set ids this phone removed from the active workout. The watch merges sets by
+    /// union, which cannot express a deletion, so the ids travel with every push until the
+    /// workout ends (review P2: a removal must reach the wrist). Optional so a capture file
+    /// written before the field still decodes.
+    public var removedServerSetIds: [Int]?
 
     public init(
         version: Int = OfflineCapture.currentVersion,
@@ -187,7 +192,8 @@ public struct OfflineCapture: Codable {
         session: WatchSessionRecord? = nil,
         cachedPlan: CachedIssuedPlan? = nil,
         activeCatalogue: LoadCatalogue? = nil,
-        localExecutionChanges: [ExecutionChange]? = nil
+        localExecutionChanges: [ExecutionChange]? = nil,
+        removedServerSetIds: [Int]? = nil
     ) {
         self.version = version
         self.activeWorkout = activeWorkout
@@ -197,6 +203,7 @@ public struct OfflineCapture: Codable {
         self.cachedPlan = cachedPlan
         self.activeCatalogue = activeCatalogue
         self.localExecutionChanges = localExecutionChanges
+        self.removedServerSetIds = removedServerSetIds
     }
 }
 
@@ -264,9 +271,13 @@ public final class OfflineCaptureStore {
         lock.lock()
         defer { lock.unlock() }
         let capture = try loadUnlocked()
-        let normalized = expireUnsafeOperations(capture)
+        var normalized = expireUnsafeOperations(capture)
+        // An overlay entry without a queued operation can no longer be sent and would keep
+        // overriding the server, including on a capture written before that was fixed.
+        Self.dropOrphanedLocalExecutionChanges(&normalized)
         if normalized.operations.count == capture.operations.count,
-           zip(normalized.operations, capture.operations).allSatisfy({ $0.state == $1.state }) {
+           zip(normalized.operations, capture.operations).allSatisfy({ $0.state == $1.state }),
+           normalized.localExecutionChanges == capture.localExecutionChanges {
             return normalized
         }
         try saveUnlocked(normalized)
@@ -291,6 +302,9 @@ public final class OfflineCaptureStore {
                 "Resolve queued work before switching to a different active workout."
             )
         }
+        Self.clearRemovedSetIdsIfWorkoutChanged(
+            from: capture.activeWorkout?.workoutId, to: workout?.workoutId, in: &capture
+        )
         capture.activeWorkout = workout
         try saveUnlocked(capture)
         return try loadUnlocked()
@@ -448,6 +462,11 @@ public final class OfflineCaptureStore {
     /// Removing the earlier operation and appending its replacement as two writes leaves a window
     /// where the old one is gone and the new one is not stored yet. One save removes the window,
     /// and a validation failure leaves the capture exactly as it was.
+    ///
+    /// The optimistic execution overlay belongs to the operations that authored it. An entry
+    /// owned by a removed operation is dropped in this same save: left behind, it outlived the
+    /// replacement it was superseded by and, once that replacement was acknowledged, kept
+    /// overriding the server's substitution for the plan slot (review P1).
     public func replace(
         _ operation: OfflineOperation,
         removing shouldRemove: (OfflineOperation) -> Bool,
@@ -459,20 +478,80 @@ public final class OfflineCaptureStore {
         try applyActiveWorkout(activeWorkout, to: &capture)
         capture.operations.removeAll(where: shouldRemove)
         try Self.append(operation, to: &capture)
+        // The overlay follows the queue: a change whose operation is not there any more can never
+        // be sent, and would keep overriding the server's answer for its plan slot.
+        Self.dropOrphanedLocalExecutionChanges(&capture)
         try saveUnlocked(capture)
         return try loadUnlocked()
     }
 
+    /// Records server set ids this phone removed from the active workout, so every later push can
+    /// tell the watch to drop them (review P2: a union cannot express a removal).
+    public func noteRemovedServerSetIds(
+        _ ids: [Int],
+        activeWorkout: WorkoutDetail?
+    ) throws -> OfflineCapture {
+        lock.lock()
+        defer { lock.unlock() }
+        var capture = try loadUnlocked()
+        try applyActiveWorkout(activeWorkout, to: &capture)
+        Self.recordRemovedSetIds(ids, in: &capture)
+        try saveUnlocked(capture)
+        return try loadUnlocked()
+    }
+
+    /// Merges ids into the removal list, sorted and de-duplicated for a stable payload.
+    private static func recordRemovedSetIds(_ ids: [Int], in capture: inout OfflineCapture) {
+        guard !ids.isEmpty else { return }
+        var removed = Set(capture.removedServerSetIds ?? [])
+        removed.formUnion(ids)
+        capture.removedServerSetIds = removed.sorted()
+    }
+
+    /// A removal list belongs to one workout: a switch or a finish starts with none.
+    private static func clearRemovedSetIdsIfWorkoutChanged(
+        from previous: String?,
+        to next: String?,
+        in capture: inout OfflineCapture
+    ) {
+        if previous != next {
+            capture.removedServerSetIds = nil
+        }
+    }
+
+    /// Drops pending execution changes whose operation is no longer in the capture.
+    ///
+    /// The load-time half of the invariant `replace` enforces: a capture written by a build that
+    /// did not drop them still carries an entry whose operation was replaced or acknowledged, and
+    /// that entry would otherwise override the server on this launch too.
+    private static func dropOrphanedLocalExecutionChanges(_ capture: inout OfflineCapture) {
+        guard let changes = capture.localExecutionChanges, !changes.isEmpty else { return }
+        let queued = Set(capture.operations.map(\.operationId))
+        let kept = changes.filter { change in
+            guard let id = change.localOperationId else { return true }
+            return queued.contains(id) || change.localState == "rejected"
+        }
+        guard kept.count != changes.count else { return }
+        capture.localExecutionChanges = kept.isEmpty ? nil : kept
+    }
+
     /// Drop an acknowledged operation and publish the server's snapshot in one write.
+    ///
+    /// A confirmed removal names its server set id so the removal list grows in the same save: the
+    /// watch must learn about it, and a relaunch must keep telling it.
     public func acknowledge(
         _ operationId: String,
-        activeWorkout: WorkoutDetail?
+        activeWorkout: WorkoutDetail?,
+        notingRemovedSetId: Int? = nil
     ) throws -> OfflineCapture {
         lock.lock()
         defer { lock.unlock() }
         var capture = try loadUnlocked()
         capture.operations.removeAll { $0.operationId == operationId }
         try applyActiveWorkout(activeWorkout, to: &capture)
+        if let notingRemovedSetId {
+            Self.recordRemovedSetIds([notingRemovedSetId], in: &capture)
+        }
         try saveUnlocked(capture)
         return try loadUnlocked()
     }
@@ -484,6 +563,7 @@ public final class OfflineCaptureStore {
         var capture = try loadUnlocked()
         capture.operations.removeAll { $0.operationId == operationId }
         capture.activeWorkout = nil
+        capture.removedServerSetIds = nil
         try saveUnlocked(capture)
         return try loadUnlocked()
     }
@@ -501,6 +581,9 @@ public final class OfflineCaptureStore {
                 "Resolve queued work before switching to a different active workout."
             )
         }
+        Self.clearRemovedSetIdsIfWorkoutChanged(
+            from: capture.activeWorkout?.workoutId, to: workout.workoutId, in: &capture
+        )
         capture.activeWorkout = workout
     }
 
@@ -565,6 +648,9 @@ public final class OfflineCaptureStore {
                     "Resolve queued work before switching to a different active workout."
                 )
             }
+            Self.clearRemovedSetIdsIfWorkoutChanged(
+                from: capture.activeWorkout?.workoutId, to: activeWorkout.workoutId, in: &capture
+            )
             capture.activeWorkout = activeWorkout
         }
         // Merge only into the newest operation: batching into an older batch would move these

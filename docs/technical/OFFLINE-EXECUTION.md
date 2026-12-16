@@ -96,6 +96,15 @@ portfolio repository; this file records only what the app does.
   a late change when every set already on that slot is an annotated substitution to the same
   exercise; a planned or different-substitute set still rejects it. The server response replaces
   the optimistic row on acknowledgement, and **Discard change** removes a rejected one.
+- **A replaced substitution's optimistic row leaves with it (2026-12-16).** Two substitutions for
+  the same slot while offline coalesce into one queued operation, but the superseded
+  `ExecutionChange` stayed in `localExecutionChanges`. The overlay is applied in array order over
+  the server view, so it outlived its replacement and, once that was acknowledged, put the old
+  exercise back on the slot; a set logged afterwards was credited to it.
+  `OfflineCaptureStore.replace` now prunes overlay entries whose operation it removed in the same
+  save, and `load()` drops any pending entry whose operation is gone, so captures written before
+  the fix are repaired on the next launch. Tests: `OfflineLedgerMergeTests` and
+  `Phase2AppModelTests`.
 - **Complete catalogue contract.** Swift decodes `dose_load_kg`, `dose_sets_cap` and
   `vbt_target`. A live erector dose wins over the ordinary base, caps sets and uses straight sets,
   matching Python's `prescription_from_catalogue`. Parity tests cover ordinary, dose and
@@ -178,6 +187,12 @@ per exercise key (plan slot, or the exercise when there is no slot):
   session record.
 - Two devices that both end a visit while disconnected can still upload two completions. That
   needs no connection between them and is accepted; a connected pair records one.
+- **The completion is durable before the visit closes (2026-12-16).** The completion event must be
+  in the outbox before `endExercise` commits the ledger and removes the exercise, and
+  `endAllExercises` writes its whole batch first. A failed write leaves the visit open and the
+  exercise active, so ending it again retries instead of losing the window. The event id is derived
+  from the visit key and its start, so a retry after a failed commit is the same event; the server
+  reports a duplicate, never a second end.
 
 Form ratings follow the same rule. The first rating of an exercise wins; the other device shows the
 value ("Rated 5 on Apple Watch") instead of offering a second one, and only the device that rated
@@ -259,6 +274,13 @@ Both now queue, replay under the same set identity, and never lose the change.
 - **A dying network still keeps the change.** If the request itself fails at the transport layer,
   the correction or removal is queued under the same operation id the journal used, so a replay the
   server already saw stays a replay.
+- **The watch drops a removal (2026-12-16).** The union that preserves unacknowledged watch work
+  cannot express a deletion, so the phone names the removed server set ids in the payload. The
+  watch drops exactly those after merging and keeps its own pending rows. The phone records a
+  removal once the server confirms it — immediately online, or when an offline removal's replay is
+  acknowledged — and repeats the ids on every push for the rest of the workout, so a relaunch or a
+  lost nudge cannot leave the wrist showing a removed row. A refused removal is never named, so a
+  set the server kept is not hidden. The field is additive; an older watch ignores it.
 - **Late delivery is attempted, not assumed.** When the session is no longer active on the server
   the queued writes are still tried once: the server is the only authority on whether its
   reconciliation window is open, and a refusal preserves the payload for audit while the app shows

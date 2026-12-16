@@ -599,6 +599,93 @@ final class AppModelTests: XCTestCase {
     }
 
 
+    func testRemovingASetPushesTheRemovalAndPersistsIt() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday(staleSet: true).utf8))
+            case "/api/ios/v1/workouts/workout-1/remove-set":
+                return (200, Data(Fixtures.watchOwnedWorkout.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        let setId = try XCTUnwrap(model.activeWorkout?.sets?.first?.setId)
+        let removed = await model.removeSet(
+            workoutId: "workout-1", setId: setId, idempotencyKey: "remove-1"
+        )
+        XCTAssertTrue(removed)
+        XCTAssertEqual(model.offlineCapture?.removedServerSetIds, [setId])
+
+        let pushed = try XCTUnwrap(
+            connectivity.userInfos
+                .compactMap { $0["execution"] as? String }
+                .compactMap(RemoteExecutionPayload.decode)
+                .last,
+            "the removal must reach the watch"
+        )
+        XCTAssertEqual(pushed.removedSetIds, [setId])
+        XCTAssertNil(pushed.sets?.first { $0.setId == setId })
+    }
+
+    func testAnOfflineRemovalPushesToTheWatchWhenItIsAcknowledged() async throws {
+        var rejectRemoval = true
+        let connectivity = RecordingWatchConnectivity()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday(staleSet: true).utf8))
+            case "/api/ios/v1/workouts/workout-1/remove-set":
+                if rejectRemoval { throw URLError(.notConnectedToInternet) }
+                return (200, Data(Fixtures.watchOwnedWorkout.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        let setId = try XCTUnwrap(model.activeWorkout?.sets?.first?.setId)
+        let removed = await model.removeSet(
+            workoutId: "workout-1", setId: setId, idempotencyKey: "remove-offline"
+        )
+        XCTAssertTrue(removed)
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.removeSet])
+        XCTAssertNil(
+            model.offlineCapture?.removedServerSetIds,
+            "a removal the server has not accepted must not be told to the watch"
+        )
+
+        // The replay is where the removal becomes durable. Only then may the watch drop the row.
+        rejectRemoval = false
+        await model.syncOfflineCapture()
+
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertEqual(model.offlineCapture?.removedServerSetIds, [setId])
+        let pushed = try XCTUnwrap(
+            connectivity.userInfos
+                .compactMap { $0["execution"] as? String }
+                .compactMap(RemoteExecutionPayload.decode)
+                .last,
+            "the acknowledged removal must reach the watch"
+        )
+        XCTAssertEqual(pushed.removedSetIds, [setId])
+    }
+
     func testAWatchVisitSuppressesThePhonesOwnStartAndEndEvents() async throws {
         let connectivity = RecordingWatchConnectivity()
         let transport = StubTransport { request in

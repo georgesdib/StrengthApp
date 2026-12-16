@@ -28,6 +28,10 @@ public struct RemoteExecutionPayload: Codable, Sendable {
     /// The shared form ratings. The watch uses them to suppress a second rating for the same
     /// exercise and to name the value recorded on the phone. Missing on older payloads.
     public let ratings: [ExerciseFormRating]?
+    /// Server set ids the phone removed from this workout. A union cannot express a deletion, so
+    /// the phone names the rows and the watch drops exactly those (review P2). Optional and
+    /// additive: an older phone sends none, and an older watch ignores the key.
+    public let removedSetIds: [Int]?
 
     public init(
         workoutId: String,
@@ -39,7 +43,8 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         execution: ExecutionView? = nil,
         sets: [WorkoutSet]? = nil,
         visits: [ExerciseVisit]? = nil,
-        ratings: [ExerciseFormRating]? = nil
+        ratings: [ExerciseFormRating]? = nil,
+        removedSetIds: [Int]? = nil
     ) {
         self.schema = Self.schemaVersion
         self.workoutId = workoutId
@@ -52,6 +57,7 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         self.sets = sets
         self.visits = visits
         self.ratings = ratings
+        self.removedSetIds = removedSetIds
     }
 
     public init?(
@@ -59,7 +65,8 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         revision: Int,
         execution: ExecutionView? = nil,
         visits: [ExerciseVisit]? = nil,
-        ratings: [ExerciseFormRating]? = nil
+        ratings: [ExerciseFormRating]? = nil,
+        removedSetIds: [Int]? = nil
     ) {
         guard let plan = workout.plan else { return nil }
         self.init(
@@ -74,7 +81,8 @@ public struct RemoteExecutionPayload: Codable, Sendable {
             // recorded work.
             sets: workout.sets?.filter { !$0.isPendingLocal },
             visits: visits,
-            ratings: ratings
+            ratings: ratings,
+            removedSetIds: removedSetIds
         )
     }
 

@@ -575,6 +575,36 @@ final class WatchMirrorTests: XCTestCase {
         XCTAssertEqual(unrevisioned.planRevision, 0)
     }
 
+    func testARemovalIsQueuedWithTheSetSnapshot() throws {
+        let suite = "WatchMirrorTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pairedStore = PairedStore(defaults: defaults)
+        pairedStore.homeServerURL = "http://home.local:8000"
+        let connectivity = RecordingConnectivity()
+        let coordinator = WatchPairingCoordinator(
+            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
+            store: pairedStore,
+            connectivity: connectivity
+        )
+        coordinator.start(
+            session: session(deviceID: "phone-1"),
+            homeBaseURL: "http://home.local:8000"
+        )
+
+        XCTAssertTrue(
+            coordinator.pushExecution(
+                try workout(owner: "watch-1", revision: 4), removedSetIds: [5]
+            )
+        )
+        let payload = try XCTUnwrap(
+            RemoteExecutionPayload.decode(
+                try XCTUnwrap(connectivity.userInfos.last?["execution"] as? String)
+            )
+        )
+        XCTAssertEqual(payload.removedSetIds, [5])
+    }
+
     func testAPhoneStartedWorkoutIsQueuedEvenWithoutARevision() throws {
         let suite = "WatchMirrorTests-(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -641,6 +671,67 @@ final class WatchMirrorTests: XCTestCase {
             return XCTFail("expected an add-set operation, got (operation.kind)")
         }
         XCTAssertEqual(body.velocityMps, 0.62)
+    }
+
+
+    func testAPhoneRemovalDropsTheSetFromTheWatch() async throws {
+        let engine = makeEngine()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        XCTAssertTrue(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, sets: [recordedSet(1), recordedSet(2)]),
+            deviceID: "watch-1"
+        ))
+        XCTAssertEqual(engine.workout?.sets?.map(\.setId), [1, 2])
+        XCTAssertEqual(engine.completedSetCount, 2)
+
+        // The snapshot still carries the row the phone removed; the explicit id must win over the
+        // union (review P2: a union cannot express a deletion).
+        XCTAssertTrue(engine.applyRemote(
+            try push(
+                revision: 0, loadKg: 140,
+                sets: [recordedSet(1), recordedSet(2)],
+                removedSetIds: [1]
+            ),
+            deviceID: "watch-1"
+        ))
+        XCTAssertEqual(engine.workout?.sets?.map(\.setId), [2])
+        XCTAssertEqual(engine.completedSetCount, 1)
+
+        // Removing the last set works with an empty snapshot, which the union guard used to refuse.
+        XCTAssertTrue(engine.applyRemote(
+            try push(revision: 0, loadKg: 140, sets: [], removedSetIds: [2]),
+            deviceID: "watch-1"
+        ))
+        XCTAssertEqual(engine.workout?.sets?.isEmpty, true)
+        XCTAssertEqual(engine.completedSetCount, 0)
+    }
+
+    func testTheExecutionPayloadRoundTripsRemovedSetIds() throws {
+        let payload = RemoteExecutionPayload(
+            workoutId: "workout-1",
+            status: "in_progress",
+            planRevision: 1,
+            ownerDeviceId: "phone-1",
+            plan: try plan(loadKg: 140),
+            removedSetIds: [3, 4]
+        )
+        let json = try XCTUnwrap(payload.encodedString())
+        let decoded = try XCTUnwrap(RemoteExecutionPayload.decode(json))
+        XCTAssertEqual(decoded.removedSetIds, [3, 4])
+
+        // A payload from a phone that sends no removals decodes as none, so the field is additive
+        // without a schema bump.
+        let older = RemoteExecutionPayload(
+            workoutId: "workout-1",
+            status: "in_progress",
+            planRevision: 1,
+            ownerDeviceId: "phone-1",
+            plan: try plan(loadKg: 140)
+        )
+        XCTAssertNil(
+            RemoteExecutionPayload.decode(try XCTUnwrap(older.encodedString()))?.removedSetIds
+        )
     }
 
     func testAPhoneRatingSuppressesTheWatchesOwnRating() async throws {
@@ -737,6 +828,7 @@ final class WatchMirrorTests: XCTestCase {
         owner: String = "watch-1",
         workoutId: String = "workout-1",
         sets: [WorkoutSet]? = nil,
+        removedSetIds: [Int]? = nil,
         visits: [ExerciseVisit]? = nil,
         ratings: [ExerciseFormRating]? = nil
     ) throws -> RemoteExecutionPayload {
@@ -748,7 +840,8 @@ final class WatchMirrorTests: XCTestCase {
             plan: try plan(loadKg: loadKg),
             sets: sets,
             visits: visits,
-            ratings: ratings
+            ratings: ratings,
+            removedSetIds: removedSetIds
         )
     }
 

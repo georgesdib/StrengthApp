@@ -1182,6 +1182,11 @@ final class AppModel: ObservableObject {
         ensureWorkoutCard()
         await recoverPendingMutations()
         await syncOfflineCapture()
+        // A removal recorded in an earlier launch still owes the watch a nudge. Watch
+        // Connectivity queues it, so an unreachable watch applies it when it next connects.
+        if !(offlineCapture?.removedServerSetIds ?? []).isEmpty {
+            _ = pushExecutionToWatch()
+        }
         if refreshed.succeeded {
             await syncHealthKit()
             // Prepare the library on the first launch that can reach the server, even before a
@@ -2417,12 +2422,17 @@ final class AppModel: ObservableObject {
 
     /// Persist execution telemetry before the UI acknowledges the action. The existing Phase 4
     /// outbox owns delivery, ordering and retry; this method never waits for the network.
-    func recordExecutionEvents(_ events: [ExecutionEvent]) {
+    ///
+    /// - Returns: whether the events are now durably in the outbox. A refusal or a storage failure
+    ///   leaves nothing queued, and the caller must not commit state those events describe: an
+    ///   ended visit whose completion event was never written cannot be retried (review P2).
+    @discardableResult
+    func recordExecutionEvents(_ events: [ExecutionEvent]) -> Bool {
         guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else {
             offlineTelemetryError = "Execution timing was not recorded because offline recovery needs attention."
-            return
+            return false
         }
-        guard !events.isEmpty, let activeWorkout else { return }
+        guard !events.isEmpty, let activeWorkout else { return false }
         do {
             offlineCapture = try offlineStore.appendExecutionEvents(
                 workoutId: activeWorkout.workoutId,
@@ -2432,12 +2442,15 @@ final class AppModel: ObservableObject {
             offlineSyncError = nil
             offlineTelemetryError = nil
             Task { await syncOfflineCapture() }
+            return true
         } catch {
             offlineSyncError = message(for: error)
+            return false
         }
     }
 
-    func recordExecutionEvent(_ event: ExecutionEvent) {
+    @discardableResult
+    func recordExecutionEvent(_ event: ExecutionEvent) -> Bool {
         recordExecutionEvents([event])
     }
 
@@ -2483,21 +2496,19 @@ final class AppModel: ObservableObject {
             return false
         }
         let exercise = activeExercises[position]
-        // Record before clearing the state: if the telemetry write fails the exercise is still
-        // open and can be ended again. The first end of a visit wins, so the other device's
-        // earlier end suppresses this one.
-        if exerciseVisits.end(
-            planItemIndex: exercise.planItemIndex,
-            exerciseId: exercise.exerciseId,
-            at: date,
-            startedAt: exercise.startedAt
-        ) {
-            recordExecutionEvent(ExecutionEvent(
-                eventType: .exerciseCompleted,
-                occurredAt: ServerClock.encodedISO(date),
+        // Durable first: if the completion write fails the visit stays open and the exercise is
+        // still active, so the athlete can end it again. The first end of a visit wins, so the
+        // other device's earlier end suppresses this one (review P2).
+        if Self.visitIsOpen(exercise, in: exerciseVisits) {
+            guard recordExecutionEvent(Self.completionEvent(for: exercise, at: date)) else {
+                return false
+            }
+            _ = exerciseVisits.end(
                 planItemIndex: exercise.planItemIndex,
-                payload: ["exercise_id": .string(exercise.exerciseId)]
-            ))
+                exerciseId: exercise.exerciseId,
+                at: date,
+                startedAt: exercise.startedAt
+            )
         }
         activeExercises.remove(at: position)
         persistActiveExercises()
@@ -2513,25 +2524,56 @@ final class AppModel: ObservableObject {
 
     /// Finishing the workout closes whatever is still open, so a session never ends with an
     /// exercise started and never completed.
-    func endAllExercises(at date: Date = Date()) {
-        guard !activeExercises.isEmpty else { return }
-        for exercise in activeExercises {
-            if exerciseVisits.end(
+    ///
+    /// The completion events are written in one batch before any visit is committed. If that
+    /// write fails, every unrecorded exercise stays open for a later retry (review P2).
+    @discardableResult
+    func endAllExercises(at date: Date = Date()) -> Bool {
+        guard !activeExercises.isEmpty else { return true }
+        let open = activeExercises.filter { Self.visitIsOpen($0, in: exerciseVisits) }
+        let events = open.map { Self.completionEvent(for: $0, at: date) }
+        if !events.isEmpty, !recordExecutionEvents(events) {
+            return false
+        }
+        for exercise in open {
+            _ = exerciseVisits.end(
                 planItemIndex: exercise.planItemIndex,
                 exerciseId: exercise.exerciseId,
                 at: date,
                 startedAt: exercise.startedAt
-            ) {
-                recordExecutionEvent(ExecutionEvent(
-                    eventType: .exerciseCompleted,
-                    occurredAt: ServerClock.encodedISO(date),
-                    planItemIndex: exercise.planItemIndex,
-                    payload: ["exercise_id": .string(exercise.exerciseId)]
-                ))
-            }
+            )
         }
         activeExercises = []
         persistActiveExercises()
+        return true
+    }
+
+    /// Whether this device still owes the visit's completion event: no visit, or one with no end.
+    private static func visitIsOpen(
+        _ exercise: ActiveExercise,
+        in ledger: ExerciseVisitLedger
+    ) -> Bool {
+        ledger.visit(
+            planItemIndex: exercise.planItemIndex,
+            exerciseId: exercise.exerciseId
+        )?.endedAt == nil
+    }
+
+    /// The completion event for one visit. The id is derived from the visit, so a retry after a
+    /// failed ledger commit replays the same event instead of recording a second end (review P2).
+    private static func completionEvent(
+        for exercise: ActiveExercise,
+        at date: Date
+    ) -> ExecutionEvent {
+        ExecutionEvent(
+            eventId: OperationID.derived(
+                "exercise-completed:\(exercise.key):\(exercise.startedAt.timeIntervalSince1970)"
+            ),
+            eventType: .exerciseCompleted,
+            occurredAt: ServerClock.encodedISO(date),
+            planItemIndex: exercise.planItemIndex,
+            payload: ["exercise_id": .string(exercise.exerciseId)]
+        )
     }
 
     private func closeRest(for exercise: ActiveExercise) {
@@ -3537,7 +3579,8 @@ final class AppModel: ObservableObject {
             _ = apply(.operationSucceeded(updated))
             workoutRefreshGrace = true
             persistActiveWorkout()
-            pushExecutionToWatch()
+            noteRemovedSetId(setId, workout: updated)
+            pushExecutionToWatch(addingRemovedSetIds: [setId])
             return true
         } catch {
             if shouldQueueOffline(error), let workout = activeWorkout {
@@ -5724,13 +5767,15 @@ final class AppModel: ObservableObject {
     /// becomes the active workout (plan §22.5, review Finding 1).
     private func acknowledgeOperation(
         _ operationId: String,
-        with updated: WorkoutDetail
+        with updated: WorkoutDetail,
+        notingRemovedSetId: Int? = nil
     ) throws {
         let live = updated.status == "in_progress"
         activeWorkout = live ? updated : nil
         offlineCapture = try offlineStore.acknowledge(
             operationId,
-            activeWorkout: live ? updated : nil
+            activeWorkout: live ? updated : nil,
+            notingRemovedSetId: notingRemovedSetId
         )
     }
 
@@ -5787,7 +5832,11 @@ final class AppModel: ObservableObject {
                 idempotencyKey: operation.operationId
             )
             pendingSetCorrections.remove(body.setId)
-            try acknowledgeOperation(operation.operationId, with: updated)
+            try acknowledgeOperation(
+                operation.operationId, with: updated, notingRemovedSetId: body.setId
+            )
+            // A union cannot express the deletion: the wrist drops the row only when told.
+            _ = pushExecutionToWatch(addingRemovedSetIds: [body.setId])
             return false
         case .executionEvents(let events):
             _ = try await client.submitExecutionEvents(
@@ -6123,14 +6172,29 @@ final class AppModel: ObservableObject {
     /// Best effort and redundant by design: the watch also refreshes on foreground and on demand
     /// (contract §10.2), so a dropped payload costs one stale view, never a lost edit or set.
     @discardableResult
-    private func pushExecutionToWatch() -> Bool {
+    private func pushExecutionToWatch(addingRemovedSetIds: [Int] = []) -> Bool {
         guard let workout = activeWorkout else { return false }
+        var removed = Set(offlineCapture?.removedServerSetIds ?? [])
+        removed.formUnion(addingRemovedSetIds)
         return watchPairing.pushExecution(
             workout,
             execution: effectiveExecutionView,
             visits: exerciseVisits.all,
-            ratings: formRatings.all
+            ratings: formRatings.all,
+            removedSetIds: removed.isEmpty ? nil : removed.sorted()
         )
+    }
+
+    /// Records a confirmed removal in the capture, so a relaunch still tells the watch to drop the
+    /// row. The live push carries the id even when this write fails.
+    private func noteRemovedSetId(_ setId: Int, workout: WorkoutDetail) {
+        do {
+            offlineCapture = try offlineStore.noteRemovedServerSetIds(
+                [setId], activeWorkout: workout
+            )
+        } catch {
+            offlinePersistenceError = error.localizedDescription
+        }
     }
 
     /// A new mutation may proceed only when there is no unresolved operation, or when this is

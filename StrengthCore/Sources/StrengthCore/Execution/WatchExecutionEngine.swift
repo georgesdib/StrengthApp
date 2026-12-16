@@ -635,7 +635,7 @@ public final class WatchExecutionEngine {
         // Sets and exercise visits travel independently of the plan revision: a set push never
         // rewrites the plan, and a payload whose revision is not newer (or missing) must still
         // show the recorded work and the visits the phone already closed.
-        let setsApplied = mergeRemoteSets(payload.sets)
+        let setsApplied = mergeRemoteSets(payload.sets, removing: payload.removedSetIds)
         let visitsApplied = mergeRemoteVisits(payload.visits)
         let ratingsApplied = mergeRemoteRatings(payload.ratings)
         let executionApplied = applyExecutionIfNeeded(payload.execution)
@@ -804,16 +804,32 @@ public final class WatchExecutionEngine {
         return .allSent
     }
 
-    /// Merges the phone's recorded sets into this watch's copy of the workout.
+    /// Merges the phone's recorded sets into this watch's copy of the workout, and drops the rows
+    /// the phone names as removed.
     ///
     /// The sets are the server's rows, not local captures, so they are adopted as they arrive; the
-    /// union keeps a set this watch wrote that the phone has not acknowledged yet. A payload for a
-    /// workout this watch is not running is ignored here and handled by adoption.
+    /// union keeps a set this watch wrote that the phone has not acknowledged yet. A union cannot
+    /// express a deletion, so an id in `removing` drops that row even when the snapshot still
+    /// carries it (review P2: a removal must reach the wrist). A pending local row has a negative
+    /// id and is never named, so unacknowledged watch work survives.
     @discardableResult
-    private func mergeRemoteSets(_ remote: [WorkoutSet]?) -> Bool {
-        guard let remote, !remote.isEmpty, let workout else { return false }
+    private func mergeRemoteSets(
+        _ remote: [WorkoutSet]?,
+        removing removedSetIds: [Int]?
+    ) -> Bool {
+        guard let workout else { return false }
         let current = workout.sets ?? []
-        let merged = RemoteSetMerge.merge(remote, into: current)
+        var merged = current
+        if let remote, !remote.isEmpty {
+            merged = RemoteSetMerge.merge(remote, into: current)
+        }
+        if let removedSetIds, !removedSetIds.isEmpty {
+            let removed = Set(removedSetIds)
+            merged.removeAll { set in
+                guard let setId = set.setId else { return false }
+                return removed.contains(setId)
+            }
+        }
         // Compare the rows, not their identities: a correction keeps the server set id and changes
         // only the values, so an id-only check would leave the old load and reps on the wrist.
         guard merged != current else { return false }

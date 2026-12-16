@@ -21,9 +21,9 @@ final class OfflineLedgerMergeTests: XCTestCase {
         super.tearDown()
     }
 
-    private func workout() -> WorkoutDetail {
+    private func workout(id: String = "exec-1") -> WorkoutDetail {
         WorkoutDetail(
-            workoutId: "exec-1",
+            workoutId: id,
             prescriptionId: "plan-1",
             forDate: "2026-11-23",
             sessionType: "squat",
@@ -62,6 +62,39 @@ final class OfflineLedgerMergeTests: XCTestCase {
             createdAt: createdAt ?? clock,
             localSetId: localSetId,
             deviceId: "watch-1"
+        )
+    }
+
+    private func substitution(
+        id: String,
+        exerciseId: String,
+        planItemIndex: Int = 0
+    ) -> OfflineOperation {
+        OfflineOperation(
+            operationId: id,
+            workoutId: "exec-1",
+            body: .executionChange(ExecutionChangeRequest(
+                eventId: id,
+                change: "substitution",
+                planItemIndex: planItemIndex,
+                exerciseId: exerciseId
+            )),
+            createdAt: clock,
+            deviceId: "phone-1"
+        )
+    }
+
+    private func localChange(
+        operationId: String,
+        exerciseId: String,
+        planItemIndex: Int = 0
+    ) -> ExecutionChange {
+        ExecutionChange(
+            kind: "substitution",
+            planItemIndex: planItemIndex,
+            exerciseId: exerciseId,
+            localState: "pending",
+            localOperationId: operationId
         )
     }
 
@@ -158,6 +191,83 @@ final class OfflineLedgerMergeTests: XCTestCase {
         XCTAssertEqual(body.reps, 3)
         XCTAssertEqual(body.rir, 2)
         XCTAssertEqual(body.planItemIndex, 0)
+    }
+
+    func testReplacingASubstitutionDropsItsOptimisticChange() throws {
+        _ = try store.setActiveWorkout(workout())
+        _ = try store.record(substitution(id: "change-a", exerciseId: "front_squat"))
+        _ = try store.record(
+            substitution(id: "change-other", exerciseId: "front_squat", planItemIndex: 1)
+        )
+        _ = try store.setLocalExecutionChanges([
+            localChange(operationId: "change-a", exerciseId: "front_squat"),
+            localChange(
+                operationId: "change-other", exerciseId: "front_squat", planItemIndex: 1
+            ),
+        ])
+
+        let updated = try store.replace(
+            substitution(id: "change-b", exerciseId: "safety_bar_squat"),
+            removing: { $0.operationId == "change-a" },
+            activeWorkout: workout()
+        )
+
+        XCTAssertEqual(updated.operations.map(\.operationId), ["change-other", "change-b"])
+        XCTAssertEqual(
+            updated.localExecutionChanges?.compactMap(\.localOperationId),
+            ["change-other"],
+            "the replaced substitution's optimistic row leaves with its operation"
+        )
+        // A relaunch reads the same file; the removed row must not come back to override the
+        // acknowledged replacement.
+        let reloaded = try OfflineCaptureStore(fileURL: fileURL).load()
+        XCTAssertEqual(
+            reloaded.localExecutionChanges?.compactMap(\.localOperationId),
+            ["change-other"]
+        )
+    }
+
+    func testLoadingACaptureDropsAnOverlayWithoutItsOperation() throws {
+        _ = try store.setActiveWorkout(workout())
+        _ = try store.setLocalExecutionChanges([
+            localChange(operationId: "gone-operation", exerciseId: "front_squat"),
+            ExecutionChange(
+                kind: "substitution",
+                planItemIndex: 1,
+                exerciseId: "front_squat",
+                localState: "rejected",
+                localOperationId: "refused-operation"
+            ),
+        ])
+
+        // A capture written before the replacement fix can still carry an overlay entry whose
+        // operation was replaced or acknowledged. Loading repairs it; a rejected row stays for
+        // the athlete to discard.
+        let loaded = try OfflineCaptureStore(fileURL: fileURL).load()
+        XCTAssertEqual(
+            loaded.localExecutionChanges?.compactMap(\.localOperationId),
+            ["refused-operation"]
+        )
+    }
+
+    func testRemovedSetIdsAreRecordedAndResetForANewWorkout() throws {
+        _ = try store.setActiveWorkout(workout())
+        _ = try store.record(substitution(id: "change-b", exerciseId: "safety_bar_squat"))
+        _ = try store.acknowledge(
+            "change-b", activeWorkout: workout(), notingRemovedSetId: 4
+        )
+        XCTAssertEqual(
+            try store.load().removedServerSetIds, [4],
+            "a confirmed removal is recorded with its acknowledgement"
+        )
+
+        _ = try store.noteRemovedServerSetIds([5, 9], activeWorkout: workout())
+        XCTAssertEqual(try store.load().removedServerSetIds, [4, 5, 9], "the removal list is durable")
+
+        // A removal list belongs to one workout: the watch is never told to drop a new session's
+        // rows, even if a set id from the old one is reused in a test.
+        _ = try store.setActiveWorkout(workout(id: "exec-2"))
+        XCTAssertNil(try store.load().removedServerSetIds)
     }
 
     func testRewritingACaptureKeepsTheCachedPlan() throws {

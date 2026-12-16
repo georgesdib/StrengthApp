@@ -805,8 +805,15 @@ struct ExerciseWorkoutView: View {
                 return
             }
         }
+        if !model.endExercise(planItemIndex: planIdentity, exerciseId: exerciseId) {
+            // The completion was not durably recorded, so the visit stays open and the athlete
+            // can end it again. Closing the sheet would hide the exercise that is still running.
+            endError = model.offlineTelemetryError
+                ?? model.offlineSyncError
+                ?? "The exercise end could not be saved. Try again."
+            return
+        }
         showingEndExercise = false
-        model.endExercise(planItemIndex: planIdentity, exerciseId: exerciseId)
         dismiss()
     }
 

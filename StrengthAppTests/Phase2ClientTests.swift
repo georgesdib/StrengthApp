@@ -2512,6 +2512,81 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(queued.exerciseId, "safety_bar_squat")
     }
 
+    func testReplacingAnOfflineSubstitutionKeepsTheReplacementEffective() async throws {
+        var offline = false
+        var accepted = "front_squat"
+        let transport = StubTransport { request in
+            if offline { throw URLError(.notConnectedToInternet) }
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(self.todayWithServerSet().utf8))
+            case "/api/ios/v1/plans/current":
+                return (200, Data(Fixtures.plansReady.utf8))
+            case "/api/ios/v1/workouts/workout-1/execution":
+                if let body = request.httpBody,
+                   let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                   let exercise = object["exercise_id"] as? String {
+                    accepted = exercise
+                }
+                return (200, Data(
+                    #"{"execution":{"workout_id":"workout-1","watermark":1,"substitutions":[{"event_id":1,"kind":"substitution","plan_item_index":0,"exercise_id":"\#(accepted)"}],"additions":[]}}"#.utf8
+                ))
+            default:
+                return (404, Data())
+            }
+        }
+        let storeURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("substitution-replace-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: storeURL) }
+        let captureStore = OfflineCaptureStore(fileURL: storeURL)
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, offlineStore: captureStore
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        offline = true
+        _ = await model.refresh()
+
+        _ = await model.recordExecutionChange(
+            workoutId: "workout-1", planItemIndex: 0, exerciseId: "front_squat",
+            idempotencyKey: "change-one"
+        )
+        _ = await model.recordExecutionChange(
+            workoutId: "workout-1", planItemIndex: 0, exerciseId: "safety_bar_squat",
+            idempotencyKey: "change-two"
+        )
+
+        XCTAssertEqual(model.pendingOfflineOperations.count, 1)
+        XCTAssertEqual(
+            model.offlineCapture?.localExecutionChanges?.compactMap(\.localOperationId),
+            ["change-two"],
+            "the replaced substitution's optimistic row is dropped with its operation"
+        )
+        XCTAssertEqual(model.executionRow(forPlanIndex: 0)?.exerciseId, "safety_bar_squat")
+
+        offline = false
+        await model.syncOfflineCapture()
+
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertNil(model.offlineCapture?.localExecutionChanges)
+        XCTAssertEqual(
+            model.executionRow(forPlanIndex: 0)?.exerciseId, "safety_bar_squat",
+            "the acknowledged replacement stays the effective substitution"
+        )
+
+        // Relaunch: the persisted capture must not resurrect the replaced row and override the
+        // server's answer.
+        let (relaunched, relaunchDefaults, relaunchSuite, _) = pairedModel(
+            transport: transport, offlineStore: captureStore
+        )
+        defer { relaunchDefaults.removePersistentDomain(forName: relaunchSuite) }
+        await relaunched.onLaunch()
+        XCTAssertNil(relaunched.offlineCapture?.localExecutionChanges)
+        XCTAssertTrue(relaunched.pendingOfflineOperations.isEmpty)
+    }
+
     func testOfflineAdditionsDoNotCoalesce() async throws {
         var offline = false
         let transport = setEditTransport(offline: { offline }, today: todayWithServerSet)

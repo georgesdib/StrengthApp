@@ -565,7 +565,11 @@ struct TodayView: View {
                     .font(.footnote)
                 }
                 .accessibilityIdentifier("offline-finish-pending")
-            } else if let workout = model.activeWorkout ?? model.today?.activeWorkout {
+            } else if let workout = model.activeWorkout {
+                // Only a workout this phone holds can be resumed. A workout the server still
+                // reports after a local finish is stale: the card used to appear anyway and open
+                // an empty screen. A server-only workout is offered through the recovery banner,
+                // which can adopt or abandon it.
                 NavigationLink {
                     ActiveWorkoutView(model: model)
                 } label: {

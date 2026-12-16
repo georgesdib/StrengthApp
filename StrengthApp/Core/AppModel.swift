@@ -1229,6 +1229,16 @@ final class AppModel: ObservableObject {
         watchPairing.onRelayedFormRating = { [weak self] exerciseId, rating in
             self?.adoptRelayedFormRating(exerciseId: exerciseId, rating: rating)
         }
+        // Every time the watch session comes up — a launch, a wake, a reinstall — the phone
+        // pushes what the wrist needs to follow or start the session offline: the plan cache and
+        // the current execution. Both pushes are idempotent.
+        watchPairing.onActivated = { [weak self] in
+            guard let self else { return }
+            if case .issued(let issued) = self.prescriptionState {
+                _ = self.watchPairing.pushPlanCache(issued)
+            }
+            _ = self.pushExecutionToWatch()
+        }
         watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
     }
 

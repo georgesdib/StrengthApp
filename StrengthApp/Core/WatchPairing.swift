@@ -195,6 +195,9 @@ final class WatchPairingCoordinator: ObservableObject {
     private var lastPushedPlanKey: String?
     /// The phone's committed workout, so an incoming watch set can be merged against it.
     var currentWorkout: (() -> WorkoutDetail?)?
+    /// Called when the watch session becomes active, so the phone can push the plan cache and
+    /// the current execution before the athlete opens the watch.
+    var onActivated: (() -> Void)?
     /// Applied after a relayed watch write so the phone's merged view stays current and a
     /// consumed phone-side plan preview cannot outlive the start that used it.
     var onRelayedWorkout: ((WorkoutDetail) -> Void)?
@@ -1553,6 +1556,7 @@ extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
         updatePhase()
         if connectivity?.activationState == .activated {
             sendSceneMapping()
+            onActivated?()
             if let context = connectivity?.receivedApplicationContext, !context.isEmpty {
                 handle(context)
             }

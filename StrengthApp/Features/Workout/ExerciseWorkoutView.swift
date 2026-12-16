@@ -562,8 +562,34 @@ struct ExerciseWorkoutView: View {
             velocityMps: velocity
         )
         let saved: Bool
-        if setId < 0 {
+        if setId < 0, let device = set.originDeviceId,
+           let serverId = model.serverSetId(forLocalSetId: setId, deviceId: device) {
+            // The watch logged it and the phone already committed it: the row still carries the
+            // watch's local id, but the server has a set, and that is what an edit targets.
+            saved = await model.updateSet(
+                workoutId: workout.workoutId,
+                body: UpdateSetRequest(
+                    setId: serverId,
+                    loadKg: load,
+                    reps: reps,
+                    rir: rir,
+                    velocityMps: velocity
+                ),
+                idempotencyKey: OperationID.derived(
+                    "update-set:\(serverId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
+                )
+            )
+        } else if setId < 0 {
             saved = model.correctPendingSet(localSetId: setId, body: corrected)
+            if !saved, set.originDeviceId != nil,
+               !model.pendingOfflineOperations.contains(where: {
+                   $0.localSetId == setId && $0.kind == .addSet
+               }) {
+                // It is not a queued phone add and the map has no server id: the set exists only
+                // on the watch, so the phone has nothing it can edit yet.
+                editError = "This set is still only on the Apple Watch. Sync it before editing."
+                return
+            }
         } else {
             saved = await model.updateSet(
                 workoutId: workout.workoutId,

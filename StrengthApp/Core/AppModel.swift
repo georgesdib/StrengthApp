@@ -5461,6 +5461,16 @@ final class AppModel: ObservableObject {
     ///
     /// A queued set has no server identity, so a correction edits the queued `addSet` in place.
     /// Enqueuing an update would depend on an id the server has never seen.
+    /// The server id a watch-logged set was committed as, if the phone recorded it.
+    ///
+    /// The watch's local ids are its own; the map is the only bridge from a row the phone shows
+    /// as local to the set the server knows.
+    func serverSetId(forLocalSetId localSetId: Int, deviceId: String) -> Int? {
+        watchPairing.localSetMap.serverSetId(
+            deviceId: deviceId, localSetId: String(localSetId)
+        )
+    }
+
     func correctPendingSet(localSetId: Int, body: UpdateSetRequest) -> Bool {
         guard let workout = activeWorkout else { return false }
         // A queued add that has been attempted is still correctable while nothing is in flight:

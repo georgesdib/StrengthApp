@@ -84,6 +84,16 @@ final class OfflineLedgerMergeTests: XCTestCase {
         )
     }
 
+    private func completionEvent(id: String) -> ExecutionEvent {
+        ExecutionEvent(
+            eventId: id,
+            eventType: .exerciseCompleted,
+            occurredAt: "2026-11-23T10:05:00Z",
+            planItemIndex: 0,
+            payload: ["exercise_id": .string("competition_squat")]
+        )
+    }
+
     private func localChange(
         operationId: String,
         exerciseId: String,
@@ -96,6 +106,47 @@ final class OfflineLedgerMergeTests: XCTestCase {
             localState: "pending",
             localOperationId: operationId
         )
+    }
+
+    /// A completion event whose write is retried keeps its derived id, so the merge must not
+    /// queue that id twice: the server deduplicates a repeated id across requests but refuses
+    /// one inside a batch, which would reject the whole batch.
+    func testARetriedCompletionIsNotQueuedTwiceInOneBatch() throws {
+        _ = try store.setActiveWorkout(workout())
+        let event = completionEvent(id: "11111111-1111-8111-8111-111111111111")
+        _ = try store.appendExecutionEvents(
+            workoutId: "exec-1", events: [event], activeWorkout: workout()
+        )
+        _ = try store.appendExecutionEvents(
+            workoutId: "exec-1", events: [event], activeWorkout: workout()
+        )
+
+        let queued = try store.load().operations.flatMap { operation -> [ExecutionEvent] in
+            guard case .executionEvents(let events) = operation.body else { return [] }
+            return events
+        }
+        XCTAssertEqual(queued.count, 1, "a retried completion must not enter the batch twice")
+    }
+
+    /// The finish clears the capture. A completion that reached the capture but not the server
+    /// has to outlive that clear, while the finished session's other queued work does not.
+    func testClearingAfterAFinishKeepsUndeliveredExecutionEvents() throws {
+        _ = try store.setActiveWorkout(workout())
+        _ = try store.record(operation())
+        _ = try store.appendExecutionEvents(
+            workoutId: "exec-1",
+            events: [completionEvent(id: "22222222-2222-8222-8222-222222222222")],
+            activeWorkout: nil
+        )
+
+        let cleared = try store.clear(keepingExecutionEventsFor: "exec-1")
+
+        XCTAssertNil(cleared.activeWorkout, "the finished session must not come back")
+        XCTAssertEqual(cleared.operations.count, 1, "only the undelivered telemetry survives")
+        guard case .executionEvents(let kept) = cleared.operations[0].body else {
+            return XCTFail("the retained operation must still be an execution-events batch")
+        }
+        XCTAssertEqual(kept.count, 1)
     }
 
     func testVersionOneCaptureMigratesInPlace() throws {

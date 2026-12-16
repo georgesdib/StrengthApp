@@ -192,7 +192,17 @@ per exercise key (plan slot, or the exercise when there is no slot):
   `endAllExercises` writes its whole batch first. A failed write leaves the visit open and the
   exercise active, so ending it again retries instead of losing the window. The event id is derived
   from the visit key and its start, so a retry after a failed commit is the same event; the server
-  reports a duplicate, never a second end.
+  reports a duplicate, never a second end. Merging a retry into the queue skips an id that is
+  already pending, because the server rejects a repeated id inside one batch even though it
+  deduplicates across requests.
+- **A completion owed at the finish survives it (2026-12-16).** Finishing used to clear the
+  capture and swap out the ledger, so a completion batch that could not be written while the
+  workout was active was lost. The finish now keeps the events it owes and queues them against
+  the finished workout after the clear; the outbox replays by the operation's workout id and the
+  server accepts a late event for a finished session, so the completion still lands. The clear
+  keeps unsent execution events for that workout and discards the rest of the finished session's
+  queued work. A capture that cannot be written at all still cannot preserve the batch, and the
+  failure is shown to the athlete rather than dropped silently.
 
 Form ratings follow the same rule. The first rating of an exercise wins; the other device shows the
 value ("Rated 5 on Apple Watch") instead of offering a second one, and only the device that rated

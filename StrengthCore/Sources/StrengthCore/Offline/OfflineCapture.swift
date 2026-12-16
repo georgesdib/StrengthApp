@@ -247,6 +247,8 @@ public final class OfflineCaptureStore {
     /// entries — a switch is refused while work is queued — so this bounds a session, not history.
     /// Nothing ages out: an entry stays replayable until it is acknowledged or discarded.
     public static let maxOperations = 256
+    /// Event ids the server accepts inside one execution-events batch.
+    private static let maxEventsPerBatch = 100
 
     private let fileURL: URL
     private let now: () -> Date
@@ -343,30 +345,59 @@ public final class OfflineCaptureStore {
             }
             capture.activeWorkout = activeWorkout
         }
+        try mergeExecutionEvents(events, workoutId: workoutId, into: &capture, now: now)
+    }
+
+    /// Merges execution events into the newest unsent batch for this workout, skipping ids that
+    /// are already queued.
+    ///
+    /// A retried event keeps its derived id so the server recognises it, but the batch must never
+    /// carry that id twice: the server deduplicates a repeated id across requests and refuses it
+    /// *inside* one batch, which would reject the whole batch (review P2 follow-up). Merging only
+    /// into the newest operation keeps the order: batching into an older batch would move these
+    /// events ahead of a set queued after them.
+    private static func mergeExecutionEvents(
+        _ events: [ExecutionEvent],
+        workoutId: String,
+        into capture: inout OfflineCapture,
+        now: Date
+    ) throws {
+        let queuedIds = Set(
+            capture.operations
+                .filter { $0.workoutId == workoutId && $0.state == .pending }
+                .flatMap { operation -> [String] in
+                    guard case .executionEvents(let queued) = operation.body else { return [] }
+                    return queued.map(\.eventId)
+                }
+        )
+        var seen = queuedIds
+        let fresh = events.filter { seen.insert($0.eventId).inserted }
+        // Everything asked for is already unsent in the outbox: the write is satisfied without
+        // queueing a second copy.
+        guard !fresh.isEmpty else { return }
         if let index = capture.operations.indices.last,
            capture.operations[index].workoutId == workoutId,
            capture.operations[index].state == .pending,
            capture.operations[index].attemptedAt == nil,
-           case .executionEvents(var queued) = capture.operations[index].body,
-           queued.count + events.count <= 100 {
-            queued.append(contentsOf: events)
-            capture.operations[index].body = .executionEvents(queued)
-        } else {
-            guard capture.operations.count < maxOperations else {
-                throw OfflineCaptureStoreError.full
-            }
-            let sequence = (capture.operations.compactMap(\.deviceSeq).max() ?? -1) + 1
-            capture.operations.append(OfflineOperation(
-                operationId: UUID().uuidString.lowercased(),
-                workoutId: workoutId,
-                body: .executionEvents(events),
-                createdAt: now,
-                deviceId: capture.session?.deviceId,
-                deviceSeq: sequence,
-                clockOffsetSeconds: capture.session?.clockOffsetSeconds,
-                planWatermark: capture.session?.execution?.watermark
-            ))
+           case .executionEvents(let queued) = capture.operations[index].body,
+           queued.count + fresh.count <= maxEventsPerBatch {
+            capture.operations[index].body = .executionEvents(queued + fresh)
+            return
         }
+        guard capture.operations.count < maxOperations else {
+            throw OfflineCaptureStoreError.full
+        }
+        let sequence = (capture.operations.compactMap(\.deviceSeq).max() ?? -1) + 1
+        capture.operations.append(OfflineOperation(
+            operationId: UUID().uuidString.lowercased(),
+            workoutId: workoutId,
+            body: .executionEvents(fresh),
+            createdAt: now,
+            deviceId: capture.session?.deviceId,
+            deviceSeq: sequence,
+            clockOffsetSeconds: capture.session?.clockOffsetSeconds,
+            planWatermark: capture.session?.execution?.watermark
+        ))
     }
 
     /// Drops queued telemetry that belongs to a set whose capture was undone before it was ever
@@ -653,32 +684,9 @@ public final class OfflineCaptureStore {
             )
             capture.activeWorkout = activeWorkout
         }
-        // Merge only into the newest operation: batching into an older batch would move these
-        // events ahead of a set queued after it, breaking original order and set-id enrichment.
-        if let index = capture.operations.indices.last,
-           capture.operations[index].workoutId == workoutId,
-           capture.operations[index].state == .pending,
-           capture.operations[index].attemptedAt == nil,
-           case .executionEvents(var queued) = capture.operations[index].body,
-           queued.count + events.count <= 100 {
-            queued.append(contentsOf: events)
-            capture.operations[index].body = .executionEvents(queued)
-        } else {
-            guard capture.operations.count < Self.maxOperations else {
-                throw OfflineCaptureStoreError.full
-            }
-            let sequence = (capture.operations.compactMap(\.deviceSeq).max() ?? -1) + 1
-            capture.operations.append(OfflineOperation(
-                operationId: UUID().uuidString.lowercased(),
-                workoutId: workoutId,
-                body: .executionEvents(events),
-                createdAt: now(),
-                deviceId: capture.session?.deviceId,
-                deviceSeq: sequence,
-                clockOffsetSeconds: capture.session?.clockOffsetSeconds,
-                planWatermark: capture.session?.execution?.watermark
-            ))
-        }
+        try Self.mergeExecutionEvents(
+            events, workoutId: workoutId, into: &capture, now: now()
+        )
         try saveUnlocked(capture)
         return try loadUnlocked()
     }
@@ -790,10 +798,39 @@ public final class OfflineCaptureStore {
         return candidate
     }
 
-    public func clear() throws {
+    /// Clears the capture after a server-confirmed finish, keeping undelivered execution events
+    /// for that workout.
+    ///
+    /// The server accepts a late event for a finished session, and the outbox replays by an
+    /// operation's workout id, so a completion that reached the capture but not the server has to
+    /// outlive the clear that follows the finish; dropping it there lost the completion exactly
+    /// when the finish succeeded (review P2 follow-up). Everything else is discarded, because the
+    /// session is over. Passing nil keeps nothing, which is what the discard paths want.
+    ///
+    /// An unreadable capture donates nothing rather than blocking the clear: refusing here would
+    /// strand the recovery path that overwrites a corrupt file.
+    @discardableResult
+    public func clear(keepingExecutionEventsFor workoutId: String?) throws -> OfflineCapture {
         lock.lock()
         defer { lock.unlock() }
-        try saveUnlocked(OfflineCapture(updatedAt: now()))
+        var cleared = OfflineCapture(updatedAt: now())
+        if let workoutId, let existing = try? loadUnlocked() {
+            cleared.operations = existing.operations.filter { operation in
+                // Only unsent telemetry: a refused batch has no retry left and no screen to
+                // discard it from once the workout is over, and the next finish would drop it
+                // anyway.
+                guard operation.workoutId == workoutId,
+                      operation.state == .pending,
+                      case .executionEvents = operation.body else { return false }
+                return true
+            }
+        }
+        try saveUnlocked(cleared)
+        return try loadUnlocked()
+    }
+
+    public func clear() throws {
+        _ = try clear(keepingExecutionEventsFor: nil)
     }
 
     /// Ledger entries are not aged out before acknowledgement. Kept as a no-op so callers that

@@ -2308,10 +2308,18 @@ final class AppModel: ObservableObject {
 
     /// Server-confirmed start/complete/abandon may clear the local capture only when recovery is
     /// healthy. An unreadable file must not be overwritten by an automatic completion path.
-    private func clearOfflineCaptureAfterServerCompletion() {
+    /// Clears the capture once the server has confirmed the finish.
+    ///
+    /// - Parameter workoutId: when set, undelivered execution events for that workout survive the
+    ///   clear: the server accepts a late event for a finished session, and dropping the batch
+    ///   here lost a completion exactly when the finish succeeded (review P2 follow-up). The
+    ///   discard paths pass nothing and keep nothing.
+    private func clearOfflineCaptureAfterServerCompletion(
+        keepingExecutionEventsFor workoutId: String? = nil
+    ) {
         guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return }
         do {
-            try offlineStore.clear()
+            try offlineStore.clear(keepingExecutionEventsFor: workoutId)
         } catch let error as OfflineCaptureStoreError {
             offlinePersistenceError = error.errorDescription
             return
@@ -2454,6 +2462,28 @@ final class AppModel: ObservableObject {
         recordExecutionEvents([event])
     }
 
+    /// Queues completion events for a workout that is no longer active.
+    ///
+    /// The outbox replays by the operation's workout id and the server accepts a late event for a
+    /// finished session, so a completion the finish could not write while the workout was active
+    /// is still delivered after it ends (review P2 follow-up).
+    @discardableResult
+    func queueCompletionsAfterFinish(_ events: [ExecutionEvent], workoutId: String) -> Bool {
+        guard !events.isEmpty else { return true }
+        do {
+            offlineCapture = try offlineStore.appendExecutionEvents(
+                workoutId: workoutId, events: events, activeWorkout: nil
+            )
+            offlineTelemetryError = nil
+            Task { await syncOfflineCapture() }
+            return true
+        } catch {
+            offlineTelemetryError = "The completion timing could not be saved after the finish."
+            offlineSyncError = message(for: error)
+            return false
+        }
+    }
+
     // MARK: Active exercises
 
     private static let activeExerciseKey = "workout.activeExercises"
@@ -2546,6 +2576,15 @@ final class AppModel: ObservableObject {
         activeExercises = []
         persistActiveExercises()
         return true
+    }
+
+    /// Completion events still owed for the active exercises: every exercise whose visit has no
+    /// end. A finish that cannot write them asks for them instead of dropping them with the
+    /// captures it clears (review P2 follow-up).
+    func unrecordedCompletionEvents(at date: Date) -> [ExecutionEvent] {
+        activeExercises
+            .filter { Self.visitIsOpen($0, in: exerciseVisits) }
+            .map { Self.completionEvent(for: $0, at: date) }
     }
 
     /// Whether this device still owes the visit's completion event: no visit, or one with no end.
@@ -4355,8 +4394,14 @@ final class AppModel: ObservableObject {
             mutationError = "This workout is already queued for finish."
             return nil
         }
-        // An open exercise would otherwise be recorded as started and never completed.
-        endAllExercises()
+        // An open exercise would otherwise be recorded as started and never completed. When the
+        // completion cannot be written the finish still happens, so the events are owed and are
+        // queued once the session is over instead of being dropped with the capture (review P2
+        // follow-up).
+        let finishDate = Date()
+        let owedCompletions = endAllExercises(at: finishDate)
+            ? []
+            : unrecordedCompletionEvents(at: finishDate)
         // Execution events queued before finish must reach the server first; the API accepts
         // late events but the local replay path needs an active workout to flush them.
         if hasPendingOfflineCapture {
@@ -4367,7 +4412,7 @@ final class AppModel: ObservableObject {
             WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
             let queued = await queueFinishAndHandOff(
                 body, idempotencyKey: idempotencyKey, workout: workout,
-                watchOwnsHealth: watchOwnsHealth
+                watchOwnsHealth: watchOwnsHealth, owedCompletions: owedCompletions
             )
             return queued ? .durablyQueued : nil
         }
@@ -4385,7 +4430,8 @@ final class AppModel: ObservableObject {
             )
             _ = apply(.operationSucceeded(updated))
             await applyServerCompletion(
-                updated, body: body, watchOwnsHealth: watchOwnsHealth
+                updated, body: body, watchOwnsHealth: watchOwnsHealth,
+                owedCompletions: owedCompletions
             )
             return .serverAcknowledged(updated)
         } catch {
@@ -4393,7 +4439,7 @@ final class AppModel: ObservableObject {
                 client.discardPendingOperation(idempotencyKey)
                 let queued = await queueFinishAndHandOff(
                     body, idempotencyKey: idempotencyKey, workout: workout,
-                    watchOwnsHealth: watchOwnsHealth
+                    watchOwnsHealth: watchOwnsHealth, owedCompletions: owedCompletions
                 )
                 return queued ? .durablyQueued : nil
             }
@@ -4417,10 +4463,15 @@ final class AppModel: ObservableObject {
     /// watch that owns the record is never duplicated; the live activity ends and the offline
     /// capture clears before the authoritative refresh, so the next read cannot resurrect the
     /// finished session.
+    ///
+    /// - Parameter owedCompletions: completion events the finish could not write while the
+    ///   workout was active. They are queued after the capture is cleared, so the outbox still
+    ///   delivers them (review P2 follow-up).
     private func applyServerCompletion(
         _ workout: WorkoutDetail,
         body: CompleteWorkoutRequest,
-        watchOwnsHealth: Bool
+        watchOwnsHealth: Bool,
+        owedCompletions: [ExecutionEvent] = []
     ) async {
         let handedOff = notifyWatchOfFinish(
             workout.workoutId, body: body, saveHealth: watchOwnsHealth
@@ -4435,7 +4486,15 @@ final class AppModel: ObservableObject {
         workoutRefreshGrace = false
         restTimer.dismiss()
         WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
-        clearOfflineCaptureAfterServerCompletion()
+        clearOfflineCaptureAfterServerCompletion(
+            keepingExecutionEventsFor: workout.workoutId
+        )
+        // The capture is writable again now that the finish cleared it, so a completion the
+        // finish could not record is queued here and delivered by the ordinary replay.
+        if !owedCompletions.isEmpty,
+           queueCompletionsAfterFinish(owedCompletions, workoutId: workout.workoutId) {
+            await syncOfflineCapture()
+        }
         // The watch may still hold work for this session; the phone keeps the identity it can
         // accept that work against even though nothing is active (review Finding 1).
         rememberCompletedWorkout(workout.workoutId)
@@ -4449,10 +4508,17 @@ final class AppModel: ObservableObject {
         _ body: CompleteWorkoutRequest,
         idempotencyKey: String,
         workout: WorkoutDetail,
-        watchOwnsHealth: Bool
+        watchOwnsHealth: Bool,
+        owedCompletions: [ExecutionEvent] = []
     ) async -> Bool {
         let queued = queueFinish(body, idempotencyKey: idempotencyKey, workout: workout)
         guard queued else { return false }
+        // The finish is durable, so a completion it could not record can still be queued against
+        // the same workout: the outbox replays both once the session is over (review P2
+        // follow-up).
+        if !owedCompletions.isEmpty {
+            queueCompletionsAfterFinish(owedCompletions, workoutId: workout.workoutId)
+        }
         let handedOff = notifyWatchOfFinish(
             workout.workoutId, body: body, saveHealth: watchOwnsHealth
         )

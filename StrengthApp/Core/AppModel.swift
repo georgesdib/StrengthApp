@@ -3758,6 +3758,32 @@ final class AppModel: ObservableObject {
         } catch {
             noteOfflineHint(for: error)
             if exerciseCatalogue.isEmpty {
+                // The reference bundle already carries every exercise's display and pattern, so
+                // the picker can offer the library offline even when the catalogue cache is
+                // absent — a fresh install, or before the first online catalogue fetch.
+                let bundle = referenceBundle
+                    ?? referenceServerId.flatMap {
+                        exerciseReferenceCache.load(serverId: $0)?.bundle
+                    }
+                if let bundle {
+                    let options = bundle.entries.values.map { entry in
+                        ExerciseOption(
+                            id: entry.detail.exercise.id,
+                            display: entry.detail.exercise.display,
+                            pattern: entry.detail.exercise.pattern
+                        )
+                    }
+                    .sorted {
+                        $0.display.localizedStandardCompare($1.display) == .orderedAscending
+                    }
+                    if !options.isEmpty {
+                        exerciseCatalogue = options
+                        exerciseCatalogueCachedAt = nil
+                        exerciseCatalogueError = nil
+                        await ExerciseSpotlightIndexer.index(options)
+                        return
+                    }
+                }
                 exerciseCatalogueError = message(for: error)
             }
             if let api = error as? APIError, api.isAuthenticationFailure {

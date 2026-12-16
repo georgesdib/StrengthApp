@@ -1086,6 +1086,81 @@ final class Phase2AppModelTests: XCTestCase {
         })
     }
 
+    /// A queued finish carries the completion it owed: the replay sends the finished session's
+    /// telemetry in the same pass instead of reporting work that needs attention.
+    func testAQueuedFinishDeliversTheCompletionItOwedInTheSameReplay() async throws {
+        var online = true
+        let activeToday = #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutInProgress + "}"
+        let transport = StubTransport { request in
+            guard online else { return (500, Data()) }
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(activeToday.utf8))
+            case "/api/ios/v1/prescriptions":
+                return (202, Data(Fixtures.planAck.utf8))
+            case "/api/ios/v1/plans/current":
+                return (200, Data(Fixtures.plansReady.utf8))
+            case "/api/ios/v1/workouts":
+                return (200, Data(Fixtures.workoutInProgress.utf8))
+            case "/api/ios/v1/workouts/workout-1/complete":
+                return (200, Data(Fixtures.workoutCompleted.utf8))
+            case "/api/ios/v1/workouts/workout-1/execution-events":
+                return (200, Data(#"{"workout_id":"workout-1","accepted":[],"duplicates":[],"received_at":"2026-11-07T11:00:00Z"}"#.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let offlineURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("owed-completion-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: offlineURL) }
+        let captureStore = OfflineCaptureStore(fileURL: offlineURL)
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, offlineStore: captureStore
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        await model.issuePrescription(idempotencyKey: "issue-owed")
+        let started = await model.startWorkout(idempotencyKey: "start-owed")
+        XCTAssertTrue(started)
+
+        online = false
+        let outcome = await model.completeWorkoutWithOutcome(
+            CompleteWorkoutRequest(
+                sessionRpe: 7, notRecorded: false, durationMin: nil, notes: "owed"
+            ),
+            idempotencyKey: "finish-owed"
+        )
+        guard case .durablyQueued? = outcome else {
+            return XCTFail("offline completion must be reported as durably queued")
+        }
+        online = true
+        // The completion the finish could not record sits behind the queued finish.
+        XCTAssertTrue(model.queueCompletionsAfterFinish([ExecutionEvent(
+            eventId: "33333333-3333-8333-8333-333333333333",
+            eventType: .exerciseCompleted,
+            occurredAt: "2026-11-07T10:30:00Z",
+            payload: ["exercise_id": .string("competition_squat")]
+        )], workoutId: "workout-1"))
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind),
+            [.completeWorkout, .executionEvents],
+            "the owed completion is queued behind the finish that owed it"
+        )
+
+        await model.syncOfflineCapture()
+
+        XCTAssertEqual(model.pendingOfflineCount, 0)
+        XCTAssertNil(
+            model.offlineSyncError,
+            "owed telemetry is accepted late, not work that needs attention"
+        )
+        XCTAssertTrue(transport.requests.contains {
+            $0.url?.path == "/api/ios/v1/workouts/workout-1/execution-events"
+        }, "the completion the finish owed must be delivered after it")
+    }
+
     func testAnExecutionChangeReplaysBeforeTheSetsItIntroduces() async throws {
         var online = true
         let activeToday = #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutInProgress + "}"

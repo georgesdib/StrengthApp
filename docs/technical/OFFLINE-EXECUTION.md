@@ -201,8 +201,10 @@ per exercise key (plan slot, or the exercise when there is no slot):
   the finished workout after the clear; the outbox replays by the operation's workout id and the
   server accepts a late event for a finished session, so the completion still lands. The clear
   keeps unsent execution events for that workout and discards the rest of the finished session's
-  queued work. A capture that cannot be written at all still cannot preserve the batch, and the
-  failure is shown to the athlete rather than dropped silently.
+  queued work. A queued finish and the telemetry it owed replay in one pass: the events are
+  accepted late for a finished session, so they are not reported as work needing attention. A
+  capture that cannot be written at all still cannot preserve the batch, and the failure is shown
+  to the athlete rather than dropped silently.
 
 Form ratings follow the same rule. The first rating of an exercise wins; the other device shows the
 value ("Rated 5 on Apple Watch") instead of offering a second one, and only the device that rated

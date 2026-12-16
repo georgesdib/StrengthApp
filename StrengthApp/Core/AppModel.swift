@@ -5934,12 +5934,20 @@ final class AppModel: ObservableObject {
             offlineCapture = try? offlineStore.acknowledgeCompletion(operation.operationId)
             activeWorkout = nil
             WorkoutLiveActivityController.shared.endWorkout(operation.workoutId)
-            if hasPendingOfflineCapture {
-                offlineSyncError = "The workout finished on the server, but some local operations still need attention."
-            } else {
+            let remaining = pendingOfflineOperations
+            if remaining.isEmpty {
                 clearOfflineCaptureAfterServerCompletion()
             }
-            return true
+            // A completion the finish owed is telemetry for a session the server has just
+            // finished, and it is accepted late: that is not work needing attention, so the
+            // replay carries on and sends it in this pass (review P2 follow-up).
+            let onlyOwedTelemetry = !remaining.isEmpty && remaining.allSatisfy {
+                $0.kind == .executionEvents && $0.workoutId == operation.workoutId
+            }
+            if !remaining.isEmpty, !onlyOwedTelemetry {
+                offlineSyncError = "The workout finished on the server, but some local operations still need attention."
+            }
+            return !onlyOwedTelemetry
         }
     }
 

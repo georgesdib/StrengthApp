@@ -9,6 +9,11 @@ import os
 enum WatchBackgroundBridge {
     static func start() {
         _ = WatchRestReceiver.shared
+        // A queued handoff transfer can wake the app before the SwiftUI scene (and its
+        // `AppModel`) exists, so the durable inbox is created at the same boundary as the rest
+        // mirror. When a coordinator is already alive the boundary prefers it and the inbox is
+        // only the fallback.
+        _ = WatchHandoffInbox.shared
         WorkoutLiveActivityController.shared.adoptExisting()
         LiveWatchConnectivitySession.shared.activate()
     }

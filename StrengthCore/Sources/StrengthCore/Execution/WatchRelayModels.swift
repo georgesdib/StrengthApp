@@ -65,6 +65,9 @@ public struct WatchRelayResponse: Codable, Sendable {
     /// yet, so the watch keeps its local state instead of decoding a body. Optional so a reply
     /// from an older phone build still decodes.
     public let held: Bool?
+    /// The server's error code when a relay or durable handoff refuses the operation. Optional so
+    /// an older reply still decodes.
+    public let errorCode: String?
 
     public init(
         requestId: String,
@@ -72,7 +75,8 @@ public struct WatchRelayResponse: Codable, Sendable {
         payload: Data? = nil,
         errorMessage: String? = nil,
         retryable: Bool? = nil,
-        held: Bool? = nil
+        held: Bool? = nil,
+        errorCode: String? = nil
     ) {
         self.requestId = requestId
         self.ok = ok
@@ -80,6 +84,7 @@ public struct WatchRelayResponse: Codable, Sendable {
         self.errorMessage = errorMessage
         self.retryable = retryable
         self.held = held
+        self.errorCode = errorCode
     }
 }
 
@@ -105,6 +110,9 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
     public let visits: [ExerciseVisit]?
     /// The watch's form ratings, so the phone suppresses a second rating and names the value.
     public let ratings: [ExerciseFormRating]?
+    /// The durable handoff protocol version this watch supports. Optional: a watch built before
+    /// the handoff existed omits it, and the phone then keeps using the live relay.
+    public let handoffVersion: Int?
     public let updatedAt: String
 
     public init(
@@ -117,6 +125,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         build: String? = nil,
         visits: [ExerciseVisit]? = nil,
         ratings: [ExerciseFormRating]? = nil,
+        handoffVersion: Int? = nil,
         updatedAt: String = ExecutionEvent.nowISO()
     ) {
         self.workoutId = workoutId
@@ -128,6 +137,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         self.build = build
         self.visits = visits
         self.ratings = ratings
+        self.handoffVersion = handoffVersion
         self.updatedAt = updatedAt
     }
 
@@ -289,4 +299,3 @@ public enum WatchRelayCoding {
         return try? JSONDecoder().decode(WatchRelayResponse.self, from: data)
     }
 }
-

@@ -104,6 +104,10 @@ final class WatchExecutionController: ObservableObject {
     private let healthRecorder: WatchHealthKitRecorder?
     private let onCredentialsMissing: @MainActor () -> Void
     private var retryTask: Task<Void, Never>?
+    /// Bounded resend of unacknowledged handoff work while the phone is reachable.
+    private var handoffRetryTask: Task<Void, Never>?
+    private var handoffResendAttempt = 0
+    private static let handoffRetryDelays: [TimeInterval] = [2, 5, 10, 30]
     private var reconcileTask: Task<Void, Never>?
     private var finalizeTask: Task<Void, Never>?
     private var heartRateClearTask: Task<Void, Never>?
@@ -122,6 +126,7 @@ final class WatchExecutionController: ObservableObject {
         anchor: WatchLivenessAnchor? = nil,
         recorder: WatchHealthKitRecorder? = nil,
         relay: (any WatchRelayTransport)? = nil,
+        handoff: (any WatchHandoffTransport)? = nil,
         onCredentialsMissing: @escaping @MainActor () -> Void
     ) {
         self.credentialStore = store
@@ -143,6 +148,7 @@ final class WatchExecutionController: ObservableObject {
             relay: relay,
             requiresPhoneRelay: true
         )
+        self.engine.handoffTransport = handoff
         healthRecorder?.onHeartRate = { [weak self] bpm in
             self?.heartRateUpdated(bpm)
         }
@@ -191,6 +197,7 @@ final class WatchExecutionController: ObservableObject {
             engine.cachedPlan = cache
         }
         sync()
+        forceHandoffNow()
         startPathMonitor()
         Task {
             if WatchSmokeMode.isEnabled {
@@ -225,6 +232,7 @@ final class WatchExecutionController: ObservableObject {
     }
 
     func sceneBecameActive() async {
+        forceHandoffNow()
         if engine.phase == .active || engine.phase == .finishing {
             if engine.phase == .active {
                 await beginLivenessIfNeeded()
@@ -265,6 +273,7 @@ final class WatchExecutionController: ObservableObject {
         }
         isWorking = true
         defer { isWorking = false }
+        let wasLive = engine.phase == .active || engine.phase == .finishing
         let stop = await engine.reconcile(session: session)
         await handle(stop)
         // The server ended the session elsewhere: do not leave a HealthKit workout session
@@ -274,7 +283,15 @@ final class WatchExecutionController: ObservableObject {
         }
         sync()
         if stop == .allSent || stop == .nothingToSend {
-            markSyncedNow()
+            if engine.durableHandoffEnabled {
+                // A durable handoff acknowledgement confirms ownership, not a server commit: only
+                // a live reconcile with no unacknowledged work is an authoritative confirmation.
+                if wasLive, engine.pending.isEmpty, pendingCount == 0 {
+                    markSyncedNow()
+                }
+            } else {
+                markSyncedNow()
+            }
         }
     }
 
@@ -289,6 +306,7 @@ final class WatchExecutionController: ObservableObject {
     func sceneWillResign() {
         retryTask?.cancel()
         retryTask = nil
+        cancelHandoffResend()
         persistDraft()
     }
 
@@ -304,11 +322,26 @@ final class WatchExecutionController: ObservableObject {
         UserDefaults.standard.set(now, forKey: Self.lastSyncKey)
     }
 
+    /// Forgets the last confirmation so the UI cannot keep saying "Synced" for work that is only
+    /// queued or phone-owned.
+    private func clearSyncedNow() {
+        guard lastSyncedAt != nil else { return }
+        lastSyncedAt = nil
+        UserDefaults.standard.removeObject(forKey: Self.lastSyncKey)
+    }
+
     /// Honest sync state for the session and finish screens. Queued work is never reported as
     /// delivered, and "Synced" only follows a run that confirmed everything.
     var syncStatusText: String {
         if isSyncing { return "Syncing…" }
         if pendingCount > 0 {
+            if engine.durableHandoffEnabled {
+                // Phone ownership is not server confirmation: wait for the acknowledgement or an
+                // authoritative snapshot instead of claiming the work synced.
+                return isOffline
+                    ? "Offline · \(pendingCount) queued"
+                    : "Waiting for iPhone · \(pendingCount) queued"
+            }
             return isOffline
                 ? "Offline · \(pendingCount) queued"
                 : "Saved on watch · \(pendingCount) queued"
@@ -547,7 +580,9 @@ final class WatchExecutionController: ObservableObject {
         await handle(stop)
         sync()
         if stop == .allSent || stop == .nothingToSend {
-            markSyncedNow()
+            if !engine.durableHandoffEnabled {
+                markSyncedNow()
+            }
             await reconcileNow()
         }
     }
@@ -615,9 +650,7 @@ final class WatchExecutionController: ObservableObject {
         if let index = row.planItemIndex {
             return engine.setsDone(planItemIndex: index)
         }
-        return (workout?.sets ?? []).filter {
-            $0.exerciseId == row.exerciseId && $0.planItemIndex == nil && $0.rir != 6
-        }.count
+        return engine.additionSetsDone(exerciseId: row.exerciseId)
     }
 
     var selectedSetNumber: Int { selectedCompletedSets + 1 }
@@ -983,8 +1016,14 @@ final class WatchExecutionController: ObservableObject {
               let payload = RemoteExecutionPayload.decode(json),
               let session = currentSession() else { return }
         let hadWorkout = engine.workout != nil
+        let pendingLocalBefore = engine.pendingLocalSetCount
         let applied = engine.applyRemote(payload, deviceID: session.deviceID)
         sync()
+        if applied, engine.durableHandoffEnabled, pendingLocalBefore > 0,
+           engine.pendingLocalSetCount == 0, engine.pending.isEmpty, pendingCount == 0 {
+            // The phone's server-confirmed snapshot replaced the held placeholder rows.
+            markSyncedNow()
+        }
         guard applied, !hadWorkout, engine.phase == .active else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -1092,6 +1131,20 @@ final class WatchExecutionController: ObservableObject {
 
     func flushNow() async {
         guard let session = currentSession() else { return }
+        if engine.durableHandoffEnabled {
+            // A manual Retry must resend work whose acknowledgement was lost, so the durable
+            // flush is forced; automatic per-append sends stay non-forced.
+            engine.retryTriggered()
+            let stop = await engine.flush(session: session)
+            await handle(stop)
+            sync()
+            if engine.isRemotelyEnded {
+                await flushRemotelyEndedWorkIfNeeded()
+            } else if engine.phase == .active || engine.phase == .finishing {
+                await reconcileNow()
+            }
+            return
+        }
         guard engine.phase == .active || engine.phase == .finishing else { return }
         engine.retryTriggered()
         let stop = await engine.flush(session: session)
@@ -1106,12 +1159,102 @@ final class WatchExecutionController: ObservableObject {
     /// retry ladder. reconcileNow flushes first and only fetches the authoritative snapshot after
     /// a clean pass.
     func phoneBecameReachable() async {
+        forceHandoffNow()
         if engine.isRemotelyEnded {
             await flushRemotelyEndedWorkIfNeeded()
             return
         }
         guard engine.phase == .active || engine.phase == .finishing else { return }
         await reconcileNow()
+    }
+
+    // MARK: - Durable handoff
+
+    /// Applies one acknowledgement from the phone's durable handoff receiver.
+    ///
+    /// An accepted acknowledgement confirms phone ownership, not a server commit, so only a
+    /// committed acknowledgement (or a later authoritative snapshot) may mark the watch synced.
+    /// A retry acknowledgement leaves the operation pending and sync() schedules the bounded
+    /// resend.
+    func applyHandoffAck(_ ack: WatchHandoffAck) async {
+        let stop = engine.applyHandoffAck(ack)
+        switch stop {
+        case .retry:
+            // The engine cleared the operation's sent mark; sync() schedules the bounded resend.
+            sync()
+            if handoffRetryTask == nil, engine.durableHandoffEnabled, !engine.pending.isEmpty {
+                // A retry acknowledgement is an explicit request to send again, even when the
+                // phone is not currently reachable.
+                scheduleHandoffResend()
+            }
+        default:
+            await handle(stop)
+            sync()
+        }
+        guard ack.status == .accepted else { return }
+        let serverConfirmed = ack.held == false
+            || (ack.held == nil && ack.result != nil)
+        if pendingCount == 0, engine.pending.isEmpty {
+            if serverConfirmed {
+                markSyncedNow()
+            } else {
+                clearSyncedNow()
+            }
+        }
+    }
+
+    /// The phone advertised or withdrew durable handoff support.
+    func handoffCapabilityChanged(supported: Bool) {
+        if supported {
+            forceHandoffNow()
+        } else {
+            cancelHandoffResend()
+            sync()
+        }
+    }
+
+    /// Re-sends every unacknowledged operation now and starts a fresh resend burst.
+    private func forceHandoffNow() {
+        guard engine.durableHandoffEnabled else { return }
+        cancelHandoffResend()
+        engine.handoffPendingOperations(force: true)
+        sync()
+    }
+
+    /// Schedules a bounded resend of unacknowledged handoff work while the phone is reachable.
+    ///
+    /// WatchConnectivity owns delivery while the phone is out of range, so no timer runs then;
+    /// launch, activation, reachability and capability changes force a resend instead. The delay
+    /// is capped and operations never expire.
+    private func scheduleHandoffResendIfNeeded() {
+        guard engine.durableHandoffEnabled, !engine.pending.isEmpty else {
+            cancelHandoffResend()
+            return
+        }
+        guard phoneReachable?() == true, handoffRetryTask == nil else { return }
+        scheduleHandoffResend()
+    }
+
+    /// Schedules one bounded resend of unacknowledged handoff work. The delay climbs through
+    /// 2/5/10/30 seconds and then repeats; operations never expire.
+    private func scheduleHandoffResend() {
+        let delay = Self.handoffRetryDelays[
+            min(handoffResendAttempt, Self.handoffRetryDelays.count - 1)
+        ]
+        handoffResendAttempt += 1
+        handoffRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.handoffRetryTask = nil
+            self.engine.handoffPendingOperations(force: true)
+            self.sync()
+        }
+    }
+
+    private func cancelHandoffResend() {
+        handoffRetryTask?.cancel()
+        handoffRetryTask = nil
+        handoffResendAttempt = 0
     }
 
     private func handle(_ stop: WatchFlushStop) async {
@@ -1257,7 +1400,12 @@ final class WatchExecutionController: ObservableObject {
         lastError = engine.lastError
         syncRestNotification()
         syncRestRelay()
+        if engine.durableHandoffEnabled,
+           pendingCount > 0 || !engine.pending.isEmpty {
+            clearSyncedNow()
+        }
         publishStatus()
+        scheduleHandoffResendIfNeeded()
     }
 
     private func publishStatus() {
@@ -1274,7 +1422,8 @@ final class WatchExecutionController: ObservableObject {
             // phone can tell whether an install actually reached the wrist.
             build: BuildStamp.current,
             visits: engine.sessionRecord?.exerciseVisits,
-            ratings: engine.sessionRecord?.formRatings
+            ratings: engine.sessionRecord?.formRatings,
+            handoffVersion: WatchHandoffProtocol.version
         )
         onStatusChanged?(status)
     }

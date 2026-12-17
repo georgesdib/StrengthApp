@@ -19,6 +19,7 @@ struct StrengthWatchApp: App {
         let session = WatchSessionController()
         let execution = WatchExecutionController(
             relay: session,
+            handoff: session,
             onCredentialsMissing: { session.markCredentialsMissing() }
         )
         let today = WatchTodayController(
@@ -37,6 +38,12 @@ struct StrengthWatchApp: App {
         }
         session.onSessionEnd = { [weak execution] end in
             Task { await execution?.applyRemoteSessionEnd(end) }
+        }
+        session.onHandoffAck = { [weak execution] ack in
+            Task { await execution?.applyHandoffAck(ack) }
+        }
+        session.onHandoffCapabilityChanged = { [weak execution] supported in
+            execution?.handoffCapabilityChanged(supported: supported)
         }
         session.onHealthFallbackSaved = { [weak execution] workoutID in
             Task {

@@ -444,6 +444,10 @@ final class AppModel: ObservableObject {
     private let nudges = NudgeScheduler.shared
     private var offlineRetryTask: Task<Void, Never>?
     private var offlineRetryAttempt = 0
+    /// Set when an operation is appended while an offline replay pass is running. The pass checks
+    /// it before releasing `isSyncingOffline` and starts one more pass, so a watch handoff that
+    /// lands mid-sync is not stranded outside the pass's snapshot.
+    private var offlineSyncRequested = false
     /// Bounded replay of a journaled write whose response was lost, so the athlete does not
     /// have to relaunch the app before the next write is accepted.
     private var mutationRetryTask: Task<Void, Never>?
@@ -1134,6 +1138,31 @@ final class AppModel: ObservableObject {
             )
         }
         watchPairing.cachedBootstrap = { [weak self] in self?.bootstrap }
+        // Durable handoff ownership: the phone outbox keeps the watch's original keys, timestamps
+        // and provenance, and the watch gets its acknowledgement before any server round trip.
+        watchPairing.holdHandoffOperation = { [weak self] operation, watchDeviceID in
+            guard let self else { return .declined }
+            return await self.holdHandoffOperation(
+                operation, watchDeviceID: watchDeviceID
+            )
+        }
+        watchPairing.outboxHoldsOperation = { [weak self] operationId in
+            guard let self else { return false }
+            return self.currentOutboxOperations().contains {
+                $0.operationId == operationId
+            }
+        }
+        watchPairing.outboxHasPendingWork = { [weak self] in
+            guard let self else { return false }
+            return self.currentOutboxOperations().contains { $0.state == .pending }
+        }
+        watchPairing.onHandoffOperationAccepted = { [weak self] in
+            // Do not delay the watch acknowledgement on the drain; one follow-up pass picks up an
+            // operation appended while another replay was in flight.
+            Task { @MainActor [weak self] in
+                await self?.syncOfflineCapture()
+            }
+        }
     }
 
     func onLaunch() async {
@@ -1144,6 +1173,9 @@ final class AppModel: ObservableObject {
         if offlineStorageLocked || offlineRecoveryError != nil {
             retryOfflineRecovery()
         }
+        // The boundary-safe handoff inbox can append to the shared capture file before this model
+        // (or its coordinator) is ready. Re-read once so those operations are in the first drain.
+        reloadOfflineCaptureFromStore()
         loadServerFields()
         updateServerAddressWarning()
         let configuration = store.serverConfiguration
@@ -2110,12 +2142,14 @@ final class AppModel: ObservableObject {
             }
             return
         }
-        // The watch finished or abandoned the session; no local workout is active any more.
+        // The watch finished or abandoned the session; no local workout is active any more. A
+        // duplicate terminal receipt for an older session must not clear the plan preview of a
+        // newer in-progress workout the phone has already started.
         WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
         if activeWorkout == nil || activeWorkout?.workoutId == workout.workoutId {
             activeWorkout = nil
+            clearConsumedPlanState()
         }
-        clearConsumedPlanState()
         persistActiveWorkout()
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -5759,8 +5793,336 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func nextLocalFormId(in workout: WorkoutDetail) -> Int {
-        let used = Set((workout.forms ?? []).compactMap(\.formId).filter { $0 < 0 })
+    // MARK: Durable watch handoff
+
+    /// The plan a held watch start can show optimistically while the server is unreachable.
+    private struct HandoffStartPlan {
+        let issuedPlanId: String
+        let forDate: String
+        let sessionType: String
+        let plan: PrescriptionPlan
+    }
+
+    /// Takes durable ownership of one verified watch handoff operation.
+    ///
+    /// The original operation id (idempotency key), timestamps and captured-device provenance are
+    /// written to the phone's outbox unchanged; only the phone-local negative ids its own view
+    /// needs are minted here. The append is local and returns before any server round trip, so the
+    /// coordinator acknowledges the watch immediately and drains the outbox asynchronously.
+    private func holdHandoffOperation(
+        _ operation: WatchHandoffOperation,
+        watchDeviceID: String
+    ) async -> WatchPairingCoordinator.HeldReply {
+        guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return .declined }
+        // A phone mutation is in flight. Declining makes the watch keep the operation and re-send;
+        // holding now could let a finish or abandon clear the capture, or let this operation
+        // overtake a write already on its way to the server.
+        guard !isSaving else { return .declined }
+        let deviceID = operation.deviceId ?? watchDeviceID
+        guard let body = operation.decodedBody(stampingOriginDeviceId: deviceID) else {
+            return .declined
+        }
+        do {
+            switch body {
+            case .start(let start):
+                return try holdHandoffStart(operation, body: start, deviceID: deviceID)
+            case .addSet(let addSet):
+                return try holdHandoffAddSet(
+                    operation,
+                    body: addSet.withOriginDeviceId(deviceID),
+                    deviceID: deviceID
+                )
+            case .executionEvents(let events):
+                return try holdHandoffExecutionEvents(
+                    operation, events: events, deviceID: deviceID
+                )
+            case .rateForm(let form):
+                return try holdHandoffForm(operation, body: form, deviceID: deviceID)
+            case .completeWorkout(let finish):
+                return try await holdHandoffFinish(
+                    operation, body: finish, deviceID: deviceID
+                )
+            case .updateSet, .removeSet, .executionChange:
+                // The watch ledger never hands over phone-authored corrections, removals or plan
+                // changes; an unexpected one is malformed and must not be appended.
+                return .declined
+            }
+        } catch {
+            offlineSyncError = message(for: error)
+            return .declined
+        }
+    }
+
+    /// The durable outbox entry for one watch handoff, keeping the watch's operation id, timestamps
+    /// and provenance. The verified envelope device id fills a nil operation device id.
+    private func handoffEntry(
+        _ operation: WatchHandoffOperation,
+        deviceID: String,
+        localSetId: Int? = nil,
+        localFormId: Int? = nil
+    ) -> OfflineOperation? {
+        guard var entry = operation.outboxOperation(
+            localSetId: localSetId,
+            localFormId: localFormId,
+            stampingOriginDeviceId: deviceID
+        ) else { return nil }
+        if entry.deviceId == nil { entry.deviceId = deviceID }
+        return entry
+    }
+
+    /// Holds a watch start, showing the cached or issued plan when this phone has the same one.
+    private func holdHandoffStart(
+        _ operation: WatchHandoffOperation,
+        body: StartWorkoutRequest,
+        deviceID: String
+    ) throws -> WatchPairingCoordinator.HeldReply {
+        guard let entry = handoffEntry(operation, deviceID: deviceID) else { return .declined }
+        if let current = activeWorkout {
+            guard current.workoutId == operation.workoutId else {
+                // Another session is active on the phone. The watch keeps its start and retries
+                // rather than having the phone's in-progress workout replaced.
+                return .declined
+            }
+            offlineCapture = try offlineStore.record(entry, activeWorkout: current)
+            isOffline = true
+            return .held(current)
+        }
+        guard let plan = handoffStartPlan(for: operation, body: body) else {
+            // The watch started from a plan this phone does not have cached. The operation is still
+            // owned durably; the replay binds the server's workout before later sets and finish.
+            offlineCapture = try offlineStore.record(entry)
+            isOffline = true
+            return .held(nil)
+        }
+        let workout = WorkoutDetail(
+            workoutId: operation.workoutId,
+            prescriptionId: plan.issuedPlanId,
+            forDate: plan.forDate,
+            sessionType: plan.sessionType,
+            status: "in_progress",
+            plan: plan.plan,
+            sets: [],
+            forms: [],
+            elapsedSeconds: 0,
+            sessionRpe: nil,
+            startedAt: body.startedAt ?? operation.createdAt,
+            ownerDeviceId: deviceID,
+            planRevision: 0
+        )
+        offlineCapture = try offlineStore.record(entry, activeWorkout: workout)
+        activeWorkout = workout
+        if case .issued = prescriptionState { prescriptionState = .idle }
+        isOffline = true
+        ensureWorkoutCard()
+        return .held(workout)
+    }
+
+    /// The plan that matches a watch start, from the phone's issued preview or its cached plan.
+    private func handoffStartPlan(
+        for operation: WatchHandoffOperation,
+        body: StartWorkoutRequest
+    ) -> HandoffStartPlan? {
+        let executionID = body.executionId ?? operation.workoutId
+        if case .issued(let issued) = prescriptionState,
+           issued.issuedPlanId == body.issuedPlanId,
+           issued.executionID == nil || issued.executionID == executionID {
+            return HandoffStartPlan(
+                issuedPlanId: issued.issuedPlanId,
+                forDate: issued.forDate,
+                sessionType: issued.sessionType,
+                plan: issued.plan
+            )
+        }
+        if let cached = offlineCapture?.cachedPlan,
+           cached.issuedPlanId == body.issuedPlanId,
+           cached.executionId == executionID {
+            return HandoffStartPlan(
+                issuedPlanId: cached.issuedPlanId,
+                forDate: cached.forDate,
+                sessionType: cached.sessionType,
+                plan: cached.plan
+            )
+        }
+        return nil
+    }
+
+    /// Holds a watch set, adding the phone-local negative row the UI renders before replay.
+    private func holdHandoffAddSet(
+        _ operation: WatchHandoffOperation,
+        body: AddSetRequest,
+        deviceID: String
+    ) throws -> WatchPairingCoordinator.HeldReply {
+        let localSetId = try offlineStore.nextLocalSetId()
+        guard var entry = handoffEntry(
+            operation, deviceID: deviceID, localSetId: localSetId
+        ), case .addSet = entry.body else { return .declined }
+        // Match the live relay: the phone stamps the capturing watch device as the set's origin.
+        entry.body = .addSet(body.withOriginDeviceId(deviceID))
+        guard let workout = activeWorkout, workout.workoutId == operation.workoutId else {
+            offlineCapture = try offlineStore.record(entry)
+            isOffline = true
+            return .held(nil)
+        }
+        let localSet = WorkoutSet(
+            setId: localSetId,
+            exerciseId: body.exerciseId,
+            setIndex: body.setIndex,
+            planItemIndex: body.planItemIndex,
+            loadKg: body.loadKg,
+            reps: body.reps,
+            rir: body.rir,
+            velocity: body.velocityMps,
+            source: "manual",
+            repsDetail: nil,
+            repSummary: nil,
+            substitutesPlanItemIndex: body.substitutesPlanItemIndex,
+            originDeviceId: body.originDeviceId
+        )
+        let updated = handoffWorkout(workout, sets: (workout.sets ?? []) + [localSet])
+        offlineCapture = try offlineStore.record(entry, activeWorkout: updated)
+        activeWorkout = updated
+        isOffline = true
+        return .held(updated)
+    }
+
+    /// Holds watch telemetry with the watch's original event ids and timestamps.
+    private func holdHandoffExecutionEvents(
+        _ operation: WatchHandoffOperation,
+        events: [ExecutionEvent],
+        deviceID: String
+    ) throws -> WatchPairingCoordinator.HeldReply {
+        guard !events.isEmpty else { return .held(nil) }
+        guard let entry = handoffEntry(operation, deviceID: deviceID) else { return .declined }
+        offlineCapture = try offlineStore.record(entry)
+        offlineTelemetryError = nil
+        isOffline = true
+        return .held(nil)
+    }
+
+    /// Holds a watch form rating, updating the phone view's forms and rating ledger.
+    private func holdHandoffForm(
+        _ operation: WatchHandoffOperation,
+        body: FormRatingRequest,
+        deviceID: String
+    ) throws -> WatchPairingCoordinator.HeldReply {
+        let localFormId = nextLocalFormId(in: activeWorkout)
+        guard let entry = handoffEntry(
+            operation, deviceID: deviceID, localFormId: localFormId
+        ) else { return .declined }
+        guard let workout = activeWorkout, workout.workoutId == operation.workoutId else {
+            offlineCapture = try offlineStore.record(entry)
+            isOffline = true
+            return .held(nil)
+        }
+        let localForm = WorkoutForm(
+            formId: localFormId,
+            workoutId: workout.workoutId,
+            exerciseId: body.exerciseId,
+            rating: body.rating,
+            note: body.note
+        )
+        var forms = (workout.forms ?? []).filter { $0.exerciseId != body.exerciseId }
+        forms.append(localForm)
+        let updated = handoffWorkout(workout, forms: forms)
+        offlineCapture = try offlineStore.record(entry, activeWorkout: updated)
+        activeWorkout = updated
+        // The wrist captured the rating, so the phone keeps it as the watch's value and does not
+        // later append a competing phone rating for the same exercise.
+        if formRatings.record(
+            exerciseId: body.exerciseId, rating: body.rating, source: .watch
+        ) {
+            persistActiveExercises()
+        }
+        isOffline = true
+        return .held(updated)
+    }
+
+    /// Holds a watch finish, preserving the watch-owned Health and late-session behaviour of the
+    /// live `holdFinish` path and remembering the completed workout id for late work.
+    private func holdHandoffFinish(
+        _ operation: WatchHandoffOperation,
+        body: CompleteWorkoutRequest,
+        deviceID: String
+    ) async throws -> WatchPairingCoordinator.HeldReply {
+        guard let entry = handoffEntry(operation, deviceID: deviceID) else { return .declined }
+        guard !pendingOfflineOperations.contains(where: {
+            $0.kind == .completeWorkout
+                && $0.workoutId == operation.workoutId
+                && $0.state == .pending
+        }) else { return .declined }
+        if let workout = activeWorkout, workout.workoutId == operation.workoutId {
+            offlineCapture = try offlineStore.record(entry, activeWorkout: workout)
+            isOffline = true
+            // The wrist finished the session, so it owns the Health record (D11); the phone must
+            // not write a second one for the same completion when the end reached the watch.
+            let handedOff = notifyWatchOfFinish(
+                workout.workoutId, body: body, saveHealth: true
+            )
+            await savePhoneHealthKit(
+                workout: workout,
+                endedAt: body.endedAt,
+                watchOwnsHealth: handedOff
+            )
+            await automation.handle(.ended, sessionID: workout.workoutId)
+            return .held(workout)
+        }
+        // A start held without a plan has no optimistic active workout yet; the finish still
+        // follows that queued start in FIFO order and the replay binds both.
+        let hasPendingStart = pendingOfflineOperations.contains {
+            $0.kind == .start && $0.workoutId == operation.workoutId && $0.state == .pending
+        }
+        guard hasPendingStart else { return .declined }
+        offlineCapture = try offlineStore.record(entry)
+        isOffline = true
+        return .held(nil)
+    }
+
+    /// A copy of an optimistic workout with replaced sets or forms, keeping the watch provenance
+    /// (`ownerDeviceId`, `planRevision`) that `WorkoutDetail.replacing` drops.
+    private func handoffWorkout(
+        _ workout: WorkoutDetail,
+        sets: [WorkoutSet]? = nil,
+        forms: [WorkoutForm]? = nil
+    ) -> WorkoutDetail {
+        WorkoutDetail(
+            workoutId: workout.workoutId,
+            prescriptionId: workout.prescriptionId,
+            forDate: workout.forDate,
+            sessionType: workout.sessionType,
+            status: workout.status,
+            plan: workout.plan,
+            sets: sets ?? workout.sets,
+            forms: forms ?? workout.forms,
+            elapsedSeconds: workout.elapsedSeconds,
+            sessionRpe: workout.sessionRpe,
+            startedAt: workout.startedAt,
+            ownerDeviceId: workout.ownerDeviceId,
+            planRevision: workout.planRevision,
+            lastActivityAt: workout.lastActivityAt
+        )
+    }
+
+    /// The phone's outbox as the shared capture currently stores it. The background handoff inbox
+    /// writes the same file without an `AppModel`, so a handoff callback must not trust a possibly
+    /// stale in-memory mirror.
+    private func currentOutboxOperations() -> [OfflineOperation] {
+        (try? offlineStore.load())?.operations ?? pendingOfflineOperations
+    }
+
+    /// Re-reads the capture after another path may have appended to the shared file. The store is
+    /// the source of truth; the published mirror only reflects writes made through it. A read
+    /// failure leaves the mirror alone for the ordinary recovery path to report.
+    private func reloadOfflineCaptureFromStore() {
+        guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return }
+        if let snapshot = try? offlineStore.load() {
+            offlineCapture = snapshot
+        }
+    }
+
+    /// The next phone-local negative form id, avoiding the active view and any queued form.
+    private func nextLocalFormId(in workout: WorkoutDetail?) -> Int {
+        var used = Set((workout?.forms ?? []).compactMap(\.formId).filter { $0 < 0 })
+        used.formUnion(pendingOfflineOperations.compactMap(\.localFormId).filter { $0 < 0 })
         var candidate = -1
         while used.contains(candidate) { candidate -= 1 }
         return candidate
@@ -5781,7 +6143,9 @@ final class AppModel: ObservableObject {
     ///
     /// Journaled writes go first because a substitution precedes the sets logged against it.
     /// An offline start binds the plan's execution id before anything references it. Anything
-    /// that cannot replay is kept and surfaced; it is never silently discarded.
+    /// that cannot replay is kept and surfaced; it is never silently discarded. A single pass
+    /// snapshots the outbox, so an operation appended while it runs (for example a watch handoff
+    /// accepted mid-sync) requests one more pass instead of waiting for an unrelated trigger.
         func syncOfflineCapture() async {
         guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return }
         // A journaled write precedes any outbox operation that depends on it (a substitution
@@ -5794,13 +6158,22 @@ final class AppModel: ObservableObject {
                 return
             }
         }
+        if isSyncingOffline {
+            // This pass's snapshot predates the new operation; ask it to run again when it ends.
+            offlineSyncRequested = true
+            return
+        }
         // A queued write can outlive the active workout: after a finish the phone still owns the
         // session's id, and the watch may hand over work for it (review Finding 1).
-        guard !isSaving, !isSyncingOffline,
-              let session, hasPendingOfflineCapture else { return }
+        guard !isSaving, let session else { return }
+        // The background handoff inbox writes the same capture file without an `AppModel`; read
+        // the store before deciding there is nothing to drain.
+        reloadOfflineCaptureFromStore()
+        guard hasPendingOfflineCapture else { return }
         isSyncingOffline = true
+        offlineSyncRequested = false
         offlineSyncError = nil
-        defer { isSyncingOffline = false }
+        defer { finishOfflineSyncPass() }
         do {
             // An offline start must bind the plan's execution id before any set references it.
             try await replayPendingStart(session: session)
@@ -5811,7 +6184,10 @@ final class AppModel: ObservableObject {
             // and stops the replay (§22.5 P1). With no active workout at all there is nothing to
             // finish, so a queued finish is settled instead of sent.
             let sessionCompletedElsewhere = serverToday.activeWorkout == nil
-            for operation in pendingOfflineOperations {
+            // Snapshot once, as before; the position lets an add-set see the earlier queued sets
+            // that will be committed ahead of it when it decides its index.
+            let replaySnapshot = pendingOfflineOperations
+            for (position, operation) in replaySnapshot.enumerated() {
                 // Only pending entries replay. A failed or conflicting entry is surfaced for the
                 // athlete to retry or discard; a legacy non-pending state is skipped, never allowed
                 // to stall the entries behind it.
@@ -5828,15 +6204,49 @@ final class AppModel: ObservableObject {
                     )
                     continue
                 }
-                _ = try offlineStore.markAttempted(operation.operationId)
+                // A never-attempted add-set may collide with a set the phone already knows (for
+                // example one written by the background inbox while the watch's view was stale).
+                // Renumber it before its first send; a previously attempted operation keeps its
+                // exact body because a lost response may already have a server receipt for it.
+                var replayOperation = operation
+                if operation.kind == .addSet, operation.attemptedAt == nil {
+                    let earlierAddSetIds = Set(
+                        replaySnapshot[..<position]
+                            .filter { $0.kind == .addSet }
+                            .map(\.operationId)
+                    )
+                    let plan = planReplayAddSet(
+                        operation,
+                        serverWorkout: serverToday.activeWorkout,
+                        earlierAddSetIds: earlierAddSetIds
+                    )
+                    replayOperation = plan.operation
+                    if plan.bodyChanged {
+                        do {
+                            try persistReplayAddSet(plan, operation: operation)
+                        } catch {
+                            if handleReplayFailure(error, operation: operation) { break }
+                            continue
+                        }
+                    }
+                    if let setIndex = plan.setIndex,
+                       isWatchCapturedOperation(operation) {
+                        watchPairing.rememberHandoffAddSetIndex(
+                            setIndex,
+                            operationId: operation.operationId,
+                            workoutId: operation.workoutId
+                        )
+                    }
+                }
+                _ = try offlineStore.markAttempted(replayOperation.operationId)
                 do {
-                    if try await applyOfflineOperation(operation, session: session) {
+                    if try await applyOfflineOperation(replayOperation, session: session) {
                         await refresh()
                         await loadHistory(reset: true)
                         return
                     }
                 } catch {
-                    if handleReplayFailure(error, operation: operation) { break }
+                    if handleReplayFailure(error, operation: replayOperation) { break }
                 }
             }
             finishOfflineSync()
@@ -5891,6 +6301,123 @@ final class AppModel: ObservableObject {
         )
     }
 
+    /// The renumbering plan for one never-attempted outgoing add-set.
+    private struct ReplayAddSetPlan {
+        /// The operation carrying the body to send.
+        let operation: OfflineOperation
+        /// The set index the request will carry, when the body specified one.
+        let setIndex: Int?
+        /// True when the outbox body and the optimistic row must be updated before sending.
+        let bodyChanged: Bool
+    }
+
+    /// Plans the set index for one replay add-set before its first send.
+    ///
+    /// The background handoff inbox appends watch add-sets without merging them against the
+    /// phone's view, so a watch whose view was stale can hand over an index the phone already
+    /// uses. The server refuses that collision with `set_index_conflict` (400
+    /// `validation_failed`), which the outbox would otherwise preserve as a conflicting entry
+    /// instead of applying the client's merge rule. The known indexes come from the fresh server
+    /// snapshot, the optimistic rows in the phone view and the earlier queued add-sets that are
+    /// committed first, all excluding this operation's own local row.
+    ///
+    /// Only never-attempted entries are renumbered: a previous attempt may already have a server
+    /// receipt for its body, and changing that body under the same idempotency key would turn a
+    /// lost response into an idempotency conflict. The assigned index is remembered by the
+    /// caller for watch-captured sets so a duplicate handoff resend uses the identical body.
+    ///
+    /// Residual gap: a late set for a completed session has no server-active workout and no
+    /// phone `activeWorkout` to read indexes from; if the server already holds a set at that
+    /// exercise/index, its `set_index_conflict` is still preserved as a conflict as before.
+    private func planReplayAddSet(
+        _ operation: OfflineOperation,
+        serverWorkout: WorkoutDetail?,
+        earlierAddSetIds: Set<String>
+    ) -> ReplayAddSetPlan {
+        guard case .addSet(let body) = operation.body, let originalIndex = body.setIndex else {
+            return ReplayAddSetPlan(operation: operation, setIndex: nil, bodyChanged: false)
+        }
+        var existing: [(exerciseId: String, setIndex: Int)] = []
+        if let serverWorkout, serverWorkout.workoutId == operation.workoutId {
+            for set in serverWorkout.sets ?? [] {
+                guard let setIndex = set.setIndex else { continue }
+                existing.append((set.exerciseId, setIndex))
+            }
+        }
+        if let active = activeWorkout, active.workoutId == operation.workoutId {
+            for set in active.sets ?? [] {
+                if let localSetId = operation.localSetId, set.setId == localSetId { continue }
+                guard let setIndex = set.setIndex else { continue }
+                existing.append((set.exerciseId, setIndex))
+            }
+        }
+        for queued in currentOutboxOperations()
+        where earlierAddSetIds.contains(queued.operationId) {
+            guard queued.workoutId == operation.workoutId,
+                  case .addSet(let queuedBody) = queued.body,
+                  let queuedIndex = queuedBody.setIndex else { continue }
+            existing.append((queuedBody.exerciseId, queuedIndex))
+        }
+        let provisional = ProvisionalSet(
+            deviceId: operation.deviceId ?? "watch",
+            localSetId: operation.operationId,
+            exerciseId: body.exerciseId,
+            setIndex: originalIndex,
+            planItemIndex: body.planItemIndex,
+            performedAt: body.performedAt
+        )
+        let merged = SetMerge.renumber([provisional], existing: existing)
+        guard let assigned = merged.first?.setIndex, assigned != originalIndex else {
+            return ReplayAddSetPlan(
+                operation: operation, setIndex: originalIndex, bodyChanged: false
+            )
+        }
+        var updated = operation
+        updated.body = .addSet(body.withSetIndex(assigned))
+        return ReplayAddSetPlan(operation: updated, setIndex: assigned, bodyChanged: true)
+    }
+
+    /// Persists a renumbered replay add-set body and its optimistic local row in one write, so a
+    /// kill cannot leave the outbox and the phone view disagreeing about the index.
+    private func persistReplayAddSet(
+        _ plan: ReplayAddSetPlan,
+        operation: OfflineOperation
+    ) throws {
+        guard case .addSet(let body) = plan.operation.body else { return }
+        let updatedCapture = try offlineStore.perform { capture in
+            guard let index = capture.operations.firstIndex(where: {
+                $0.operationId == operation.operationId
+            }) else {
+                throw OfflineCaptureStoreError.operationNotFound(operation.operationId)
+            }
+            capture.operations[index].body = .addSet(body)
+            if let localSetId = operation.localSetId,
+               let current = capture.activeWorkout,
+               current.workoutId == operation.workoutId,
+               var sets = current.sets,
+               let setIndex = sets.firstIndex(where: { $0.setId == localSetId }) {
+                sets[setIndex] = sets[setIndex].renumbered(to: body.setIndex)
+                capture.activeWorkout = handoffWorkout(current, sets: sets)
+            }
+        }
+        offlineCapture = updatedCapture
+        if let localSetId = operation.localSetId,
+           let current = activeWorkout,
+           current.workoutId == operation.workoutId,
+           var sets = current.sets,
+           let setIndex = sets.firstIndex(where: { $0.setId == localSetId }) {
+            sets[setIndex] = sets[setIndex].renumbered(to: body.setIndex)
+            activeWorkout = handoffWorkout(current, sets: sets)
+        }
+    }
+
+    /// True when the outbox entry was captured by the paired watch rather than this phone. Only
+    /// watch-captured sets need their replayed index remembered for a duplicate handoff resend;
+    /// phone-authored sets use the phone's own keys.
+    private func isWatchCapturedOperation(_ operation: OfflineOperation) -> Bool {
+        guard let phoneDeviceID = device?.deviceID else { return true }
+        return operation.deviceId != phoneDeviceID
+    }
     private func applyOfflineOperation(
         _ operation: OfflineOperation, session: IOSSession
     ) async throws -> Bool {
@@ -6042,6 +6569,16 @@ final class AppModel: ObservableObject {
             offlineSyncError = nil
         } else if offlineSyncError == nil {
             isOffline = false
+        }
+    }
+
+    /// Release the single-flight replay lock and start the follow-up pass requested while it ran.
+    private func finishOfflineSyncPass() {
+        isSyncingOffline = false
+        guard offlineSyncRequested else { return }
+        offlineSyncRequested = false
+        Task { @MainActor [weak self] in
+            await self?.syncOfflineCapture()
         }
     }
 
@@ -6547,5 +7084,26 @@ final class AppModel: ObservableObject {
             return description
         }
         return error.localizedDescription
+    }
+}
+
+private extension WorkoutSet {
+    /// A copy with a different set index, keeping identity, load, velocity and provenance.
+    func renumbered(to setIndex: Int?) -> WorkoutSet {
+        WorkoutSet(
+            setId: setId,
+            exerciseId: exerciseId,
+            setIndex: setIndex,
+            planItemIndex: planItemIndex,
+            loadKg: loadKg,
+            reps: reps,
+            rir: rir,
+            velocity: velocity,
+            source: source,
+            repsDetail: repsDetail,
+            repSummary: repSummary,
+            substitutesPlanItemIndex: substitutesPlanItemIndex,
+            originDeviceId: originDeviceId
+        )
     }
 }

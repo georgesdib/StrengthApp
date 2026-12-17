@@ -15,10 +15,18 @@ protocol WatchConnectivitySessionDelegate: AnyObject {
     )
     /// A queued user-info delivery from the watch: the rest mirror and the plan payloads.
     func watchConnectivityDidReceiveUserInfo(_ userInfo: [String: Any])
+    /// A queued file delivery from the watch: the ordered durable-handoff batch fallback.
+    func watchConnectivityDidReceiveFile(_ fileURL: URL, metadata: [String: Any])
+    /// True when the delegate can take durable handoff ownership itself. The session boundary
+    /// routes handoff deliveries to `WatchHandoffInbox` when this is false, as it is on a cold
+    /// background wake before the app model exists.
+    var isReadyForHandoff: Bool { get }
 }
 
 extension WatchConnectivitySessionDelegate {
     func watchConnectivityDidReceiveUserInfo(_ userInfo: [String: Any]) {}
+    func watchConnectivityDidReceiveFile(_ fileURL: URL, metadata: [String: Any]) {}
+    var isReadyForHandoff: Bool { false }
 }
 
 /// The subset of `WCSession` the pairing and workout handoff use, so the logic can run in tests
@@ -156,7 +164,54 @@ final class LiveWatchConnectivitySession: NSObject, WatchConnectivitySession, WC
             // The workout Live Activity is handled independently of the pairing coordinator: a
             // background launch may not have created the app model yet.
             WatchRestReceiver.shared.handleUserInfo(userInfo)
+            if Self.isHandoffKind(userInfo["kind"] as? String) {
+                // A ready coordinator owns the optimistic view and commit path; otherwise the
+                // boundary-safe inbox takes durable ownership so the watch can hand off with no
+                // app model alive. Routing exactly once is what prevents double processing.
+                if let delegate = self.delegate, delegate.isReadyForHandoff {
+                    delegate.watchConnectivityDidReceiveUserInfo(userInfo)
+                } else {
+                    WatchHandoffInbox.shared.handleUserInfo(userInfo)
+                }
+                return
+            }
             self.delegate?.watchConnectivityDidReceiveUserInfo(userInfo)
+        }
+    }
+
+    /// A queued file delivery is the ordered batch fallback for oversize handoff operations. The
+    /// system may delete the delivered file once this callback returns, so it is copied to a
+    /// private temporary URL before hopping to the main actor.
+    nonisolated func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        let metadata = file.metadata ?? [:]
+        guard (metadata["kind"] as? String) == WatchHandoffProtocol.Kind.file else { return }
+        guard let copiedURL = Self.copyHandoffFile(file.fileURL) else { return }
+        Task { @MainActor in
+            defer { try? FileManager.default.removeItem(at: copiedURL) }
+            if let delegate = self.delegate, delegate.isReadyForHandoff {
+                delegate.watchConnectivityDidReceiveFile(copiedURL, metadata: metadata)
+            } else {
+                WatchHandoffInbox.shared.handleFile(copiedURL, metadata: metadata)
+            }
+        }
+    }
+
+    /// True for the user-info kinds that belong to the durable handoff channel rather than the
+    /// status, health and rest channels the receiver and coordinator already own.
+    private nonisolated static func isHandoffKind(_ kind: String?) -> Bool {
+        kind == WatchHandoffProtocol.Kind.operation || kind == WatchHandoffProtocol.Kind.file
+    }
+
+    /// Copies a delivered handoff file to a private temporary URL so the main-actor reader does
+    /// not race the system deleting the delivered file.
+    private nonisolated static func copyHandoffFile(_ source: URL) -> URL? {
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("watch-handoff-\(UUID().uuidString).json")
+        do {
+            try FileManager.default.copyItem(at: source, to: destination)
+            return destination
+        } catch {
+            return nil
         }
     }
 }
@@ -209,6 +264,22 @@ final class WatchPairingCoordinator: ObservableObject {
     var onHealthUnsaved: ((WatchHealthUnsaved) -> Void)?
     /// A form rating the watch relayed, so the phone keeps it as the exercise's one value.
     var onRelayedFormRating: ((String, Int) -> Void)?
+    /// The watch's durable handoff protocol version from its latest status or capability message.
+    /// Nil for a watch built before the handoff existed.
+    private(set) var watchHandoffVersion: Int?
+    /// Takes durable ownership of one verified handoff operation, keeping its original key,
+    /// timestamps and provenance. The second argument is the authenticated watch device id from
+    /// the envelope, used when the operation itself omits its device id.
+    var holdHandoffOperation: ((WatchHandoffOperation, String) async -> HeldReply)?
+    /// True when the phone's outbox already holds this operation id, so a re-delivery is
+    /// acknowledged as accepted without appending or committing a second copy.
+    var outboxHoldsOperation: ((String) -> Bool)?
+    /// True when the phone's outbox has pending work a new watch operation must follow instead of
+    /// committing ahead of it.
+    var outboxHasPendingWork: (() -> Bool)?
+    /// Called after the phone durably appended a handoff operation, so the phone drains the outbox
+    /// without delaying the acknowledgement on a server round trip.
+    var onHandoffOperationAccepted: (() -> Void)?
     @Published private(set) var isMinting = false
     @Published private(set) var isRevoking = false
     @Published private(set) var errorMessage: String?
@@ -233,9 +304,30 @@ final class WatchPairingCoordinator: ObservableObject {
     private var isActive = false
     /// The scene mapping last handed to WatchConnectivity in this launch.
     private var sentSceneMapping: (start: String?, end: String?)?
+    /// Handoff envelopes waiting for the serial drain, in arrival order. Keeping the queue on the
+    /// main actor (rather than spawning a Task per delivery) is what preserves FIFO across
+    /// user-info and file deliveries.
+    private var handoffQueue: [WatchHandoffEnvelope] = []
+    private var isDrainingHandoff = false
+
+    /// The phone-assigned set index for one handled handoff add-set, remembered by operation id.
+    ///
+    /// A re-send after a lost acknowledgement must send the same request body the server stored
+    /// its idempotent receipt for. The phone's index merge depends on the workout's current sets,
+    /// which include the set the first attempt just committed, so recomputing it would change the
+    /// body and collide with the receipt. Remembering the assigned index keeps the retry stable,
+    /// including across a phone relaunch.
+    private struct RememberedHandoffAddSet: Codable {
+        let operationId: String
+        let workoutId: String
+        let setIndex: Int
+    }
 
     private static let watchBuildKey = "watch.build.last.v1"
+    private static let handoffAddSetIndexKey = "watch.handoff.addSetIndexes.v1"
+    private static let handoffAddSetIndexLimit = 256
     private let defaults: UserDefaults
+    private var rememberedHandoffAddSets: [RememberedHandoffAddSet] = []
 
     init(
         client: IOSAPIClient,
@@ -249,6 +341,12 @@ final class WatchPairingCoordinator: ObservableObject {
         self.defaults = defaults
         self.link = store.watchLink
         self.watchBuild = defaults.string(forKey: Self.watchBuildKey)
+        if let data = defaults.data(forKey: Self.handoffAddSetIndexKey),
+           let entries = try? JSONDecoder().decode(
+               [RememberedHandoffAddSet].self, from: data
+           ) {
+            self.rememberedHandoffAddSets = entries
+        }
         connectivity?.delegate = self
         refreshAvailability()
         updatePhase()
@@ -360,6 +458,11 @@ final class WatchPairingCoordinator: ObservableObject {
 
     var isWatchReachable: Bool { connectivity?.isReachable ?? false }
 
+    /// True when the active app model can take durable handoff ownership itself. The session
+    /// boundary routes handoff deliveries to `WatchHandoffInbox` when this is false, as it is on a
+    /// cold background wake before `AppModel.onLaunch` installs the outbox callbacks.
+    var isReadyForHandoff: Bool { isActive && holdHandoffOperation != nil }
+
     /// Whether this phone could still be missing the watch's events for a workout.
     func watchMayHavePendingWork(for workoutId: String) -> Bool {
         guard link?.revoked != true, watchDeviceID != nil else { return false }
@@ -431,6 +534,9 @@ final class WatchPairingCoordinator: ObservableObject {
         refreshAvailability()
         updatePhase()
         processReceivedContext()
+        if connectivity?.activationState == .activated {
+            sendHandoffCapability()
+        }
         if let connectivity, connectivity.activationState != .activated {
             connectivity.activate()
         } else if link?.revoked == true {
@@ -464,6 +570,39 @@ final class WatchPairingCoordinator: ObservableObject {
             return nil
         }
         return connectivity
+    }
+
+    /// The connectivity a handoff acknowledgement or capability advertisement needs: an active,
+    /// non-revoked link and an activated session. A personal-team direct install reports
+    /// `isWatchAppInstalled == false`, so these deliveries deliberately use a looser path than
+    /// `userInfoConnectivity()`, which still gates the ordinary pushes.
+    private func handoffConnectivity() -> WatchConnectivitySession? {
+        guard isActive, let link, !link.revoked, let connectivity,
+              connectivity.activationState == .activated else {
+            return nil
+        }
+        return connectivity
+    }
+
+    /// Advertises durable handoff support so an updated watch switches from the live relay while a
+    /// mixed pair keeps the live relay as its fallback. Sent synchronously from activation, start,
+    /// foreground and link adoption so a following execution push cannot be overtaken by a late
+    /// capability transfer.
+    private func sendHandoffCapability() {
+        guard let connectivity = handoffConnectivity(),
+              let message = WatchHandoffCapability(
+                  supported: true,
+                  deviceId: link?.deviceID
+              ).message else { return }
+        connectivity.transferUserInfo(message)
+    }
+
+    /// Queues one acknowledgement for the watch after its operation was durably owned, committed,
+    /// or explicitly answered with retry/rejection.
+    private func sendHandoffAck(_ ack: WatchHandoffAck) {
+        guard let connectivity = handoffConnectivity(),
+              let message = WatchHandoffAckFactory.message(for: ack) else { return }
+        connectivity.transferUserInfo(message)
     }
 
     /// The queued user-info body for an execution handoff. The watch decodes the `"execution"`
@@ -591,6 +730,9 @@ final class WatchPairingCoordinator: ObservableObject {
         mintTask = nil
         pendingToken = nil
         session = nil
+        // Unconsumed handoff deliveries stay with the watch; a stopped coordinator must not keep
+        // working through a queue it can no longer acknowledge.
+        handoffQueue.removeAll()
         connectivity?.delegate = nil
     }
 
@@ -683,6 +825,9 @@ final class WatchPairingCoordinator: ObservableObject {
             connectivity.activate()
         }
         processReceivedContext()
+        if connectivity?.activationState == .activated {
+            sendHandoffCapability()
+        }
         if link?.revoked == true {
             await sendRevokedContext()
             updatePhase()
@@ -714,6 +859,7 @@ final class WatchPairingCoordinator: ObservableObject {
             retryAttempts = 0
         }
         updatePhase()
+        sendHandoffCapability()
         await sendCredential()
     }
 
@@ -759,6 +905,7 @@ final class WatchPairingCoordinator: ObservableObject {
                 link = next
                 store.watchLink = next
                 pendingToken = nil
+                sendHandoffCapability()
             }
             updatePhase()
         } catch {
@@ -1123,14 +1270,303 @@ final class WatchPairingCoordinator: ObservableObject {
     /// server is unreachable.
     var cachedBootstrap: (() -> BootstrapResponse?)?
 
+    // MARK: Durable handoff
+
+    /// Queues a verified handoff envelope and starts the serial drain when it is not already
+    /// running.
+    ///
+    /// Every delivery — user info or file — enters this one queue, so operations are handled
+    /// strictly in arrival order and a later operation can never leapfrog an earlier one.
+    private func enqueueHandoff(_ envelope: WatchHandoffEnvelope) {
+        handoffQueue.append(envelope)
+        guard !isDrainingHandoff else { return }
+        isDrainingHandoff = true
+        Task { @MainActor [weak self] in
+            await self?.drainHandoffQueue()
+        }
+    }
+
+    /// Drains queued envelopes one at a time, awaiting each operation's commit or durable append
+    /// before starting the next.
+    private func drainHandoffQueue() async {
+        while !handoffQueue.isEmpty {
+            let envelope = handoffQueue.removeFirst()
+            await processHandoffEnvelope(envelope)
+        }
+        isDrainingHandoff = false
+    }
+
+    /// Validates the sender against the live pairing and processes each operation in order.
+    ///
+    /// A stale, revoked or unknown sender — including an envelope without a watch device id — is
+    /// dropped without appending, committing or acknowledging; the watch keeps its own copy.
+    private func processHandoffEnvelope(_ envelope: WatchHandoffEnvelope) async {
+        guard let currentLink = link, !currentLink.revoked,
+              let senderId = envelope.watchDeviceId,
+              senderId == currentLink.deviceID else {
+            return
+        }
+        var processed = Set<String>()
+        for operation in envelope.operations {
+            guard processed.insert(operation.operationId).inserted else { continue }
+            // Re-check before each operation: a revocation or re-pair during a slow commit must
+            // stop the rest of the batch without acknowledging work this link no longer owns.
+            guard let liveLink = link, !liveLink.revoked,
+                  liveLink.deviceID == senderId else { return }
+            let ack = await processHandoffOperation(operation, senderId: senderId)
+            sendHandoffAck(ack)
+        }
+    }
+
+    /// Processes one verified handoff operation and returns its acknowledgement.
+    ///
+    /// Dedup and ordering are decided before any server call: an operation the phone already holds
+    /// is acknowledged as accepted without appending or committing it again, and an operation that
+    /// must follow pending phone or watch work is appended to the same outbox with its original
+    /// identity instead of leaping ahead. Only when the outbox is empty does the existing relay
+    /// commit path run.
+    private func processHandoffOperation(
+        _ operation: WatchHandoffOperation,
+        senderId: String
+    ) async -> WatchHandoffAck {
+        if outboxHoldsOperation?(operation.operationId) == true {
+            return WatchHandoffAckFactory.acceptedHeld(operation.operationId)
+        }
+        let deviceID = operation.deviceId ?? senderId
+        guard operation.decodedBody(stampingOriginDeviceId: deviceID) != nil else {
+            let unsupported = operation.operation == .bootstrap
+                || operation.operation == .abandon
+            return WatchHandoffAckFactory.rejected(
+                operation.operationId,
+                code: unsupported
+                    ? WatchHandoffRejectionCode.unsupportedOperation
+                    : WatchHandoffRejectionCode.invalidOperation,
+                message: unsupported
+                    ? "This watch operation is not part of the durable handoff."
+                    : "The watch operation could not be decoded."
+            )
+        }
+        let prepared = preparedHandoffOperation(operation, senderId: senderId)
+        let mustHold = outboxHasPendingWork?() == true
+        let canRelay = validHomeBaseURL() != nil && session != nil
+        if mustHold || !canRelay {
+            let message = mustHold
+                ? "The iPhone is still syncing queued work."
+                : "The iPhone is not ready to commit watch operations yet."
+            return await holdIncomingHandoff(
+                prepared,
+                senderId: senderId,
+                unavailableMessage: message
+            )
+        }
+        let baseURL = validHomeBaseURL()?.absoluteString
+            ?? session?.baseURL.absoluteString
+            ?? ""
+        let request = handoffRelayRequest(
+            for: prepared, deviceID: deviceID, baseURL: baseURL
+        )
+        let response = await relay(
+            request, handoff: prepared, handoffSenderId: senderId
+        )
+        return WatchHandoffAckFactory.ack(for: response, operation: prepared)
+    }
+
+    /// Takes durable ownership through the app model's outbox callback, returning the ack the
+    /// watch should act on. The drain is triggered without waiting for a server round trip.
+    private func holdIncomingHandoff(
+        _ operation: WatchHandoffOperation,
+        senderId: String,
+        unavailableMessage: String
+    ) async -> WatchHandoffAck {
+        guard let hold = holdHandoffOperation else {
+            return WatchHandoffAckFactory.retry(
+                operation.operationId, message: unavailableMessage
+            )
+        }
+        switch await hold(operation, senderId) {
+        case .held(_):
+            onHandoffOperationAccepted?()
+            return WatchHandoffAckFactory.acceptedHeld(operation.operationId)
+        case .declined:
+            return WatchHandoffAckFactory.retry(
+                operation.operationId,
+                message: unavailableMessage
+            )
+        }
+    }
+
+    /// The live-relay request equivalent to one handoff operation, with the authenticated watch
+    /// device id filled in when the operation omitted its own.
+    private func handoffRelayRequest(
+        for operation: WatchHandoffOperation,
+        deviceID: String,
+        baseURL: String
+    ) -> WatchRelayRequest {
+        let request = operation.relayRequest(baseURL: baseURL, token: "")
+        guard request.deviceID == nil else { return request }
+        return WatchRelayRequest(
+            requestId: request.requestId,
+            operation: request.operation,
+            baseURL: request.baseURL,
+            token: request.token,
+            deviceID: deviceID,
+            workoutId: request.workoutId,
+            issuedPlanId: request.issuedPlanId,
+            idempotencyKey: request.idempotencyKey,
+            payload: request.payload
+        )
+    }
+
+    /// Normalizes one verified handoff operation for both the commit and hold paths.
+    ///
+    /// An add-set gets the phone's origin stamp and index merge exactly as the live relay does,
+    /// and the assigned index is remembered by operation id. A re-send after a lost
+    /// acknowledgement then sends byte-for-byte the request the stored server receipt belongs to,
+    /// even after a relaunch, instead of re-merging against the set the first attempt just
+    /// committed and tripping the server's idempotency-conflict check.
+    private func preparedHandoffOperation(
+        _ operation: WatchHandoffOperation,
+        senderId: String
+    ) -> WatchHandoffOperation {
+        guard operation.operation == .addSet else { return operation }
+        let deviceID = operation.deviceId ?? senderId
+        guard let payload = operation.payload,
+              var body = WatchHandoffCoding.decodeSnakeCase(
+                  AddSetRequest.self, from: payload
+              ) else {
+            return operation
+        }
+        body = body.withOriginDeviceId(deviceID)
+        if let originalIndex = body.setIndex {
+            if let remembered = rememberedHandoffAddSetIndex(
+                operationId: operation.operationId,
+                workoutId: operation.workoutId
+            ) {
+                body = body.withSetIndex(remembered)
+            } else {
+                let existing = (currentWorkout?()?.sets ?? []).compactMap {
+                    set -> (String, Int)? in
+                    guard let value = set.setIndex else { return nil }
+                    return (set.exerciseId, value)
+                }
+                let provisional = ProvisionalSet(
+                    deviceId: deviceID,
+                    localSetId: operation.operationId,
+                    exerciseId: body.exerciseId,
+                    setIndex: originalIndex,
+                    planItemIndex: body.planItemIndex,
+                    performedAt: body.performedAt
+                )
+                let merged = SetMerge.renumber(
+                    [provisional],
+                    existing: existing.map { (exerciseId: $0.0, setIndex: $0.1) }
+                )
+                if let assigned = merged.first?.setIndex {
+                    body = body.withSetIndex(assigned)
+                    rememberHandoffAddSetIndex(
+                        assigned,
+                        operationId: operation.operationId,
+                        workoutId: operation.workoutId
+                    )
+                }
+            }
+        }
+        guard let encoded = WatchHandoffCoding.encodeSnakeCase(body) else {
+            return operation
+        }
+        return operation.withPayload(encoded)
+    }
+
+    /// The phone-assigned set index remembered for this handoff operation, if any.
+    private func rememberedHandoffAddSetIndex(
+        operationId: String,
+        workoutId: String
+    ) -> Int? {
+        rememberedHandoffAddSets.last {
+            $0.operationId == operationId && $0.workoutId == workoutId
+        }?.setIndex
+    }
+
+    /// Remembers the assigned set index for this handoff add-set and persists the bounded map.
+    ///
+    /// The outbox replay also calls this when it renumbers a never-attempted watch set, so a
+    /// duplicate handoff resend after the commit reproduces the identical request body and the
+    /// server's idempotent receipt can absorb it.
+    func rememberHandoffAddSetIndex(
+        _ setIndex: Int,
+        operationId: String,
+        workoutId: String
+    ) {
+        rememberedHandoffAddSets.removeAll {
+            $0.operationId == operationId && $0.workoutId == workoutId
+        }
+        rememberedHandoffAddSets.append(RememberedHandoffAddSet(
+            operationId: operationId,
+            workoutId: workoutId,
+            setIndex: setIndex
+        ))
+        if rememberedHandoffAddSets.count > Self.handoffAddSetIndexLimit {
+            rememberedHandoffAddSets.removeFirst(
+                rememberedHandoffAddSets.count - Self.handoffAddSetIndexLimit
+            )
+        }
+        if let data = try? JSONEncoder().encode(rememberedHandoffAddSets) {
+            defaults.set(data, forKey: Self.handoffAddSetIndexKey)
+        }
+    }
+
+    /// Whether a committed relay response should replace the phone's current workout.
+    ///
+    /// A handoff operation can be re-sent after a lost acknowledgement; the server answers with
+    /// the stored receipt, which can be older than the phone's own later state. Adopting that
+    /// receipt for a start or set would drop newer sets or form ratings, so an older in-progress
+    /// receipt leaves the view alone.
+    private func shouldAdoptRelayedWorkout(
+        _ receipt: WorkoutDetail,
+        operation: WatchRelayOperation
+    ) -> Bool {
+        switch operation {
+        case .start, .addSet:
+            break
+        default:
+            return true
+        }
+        guard let current = currentWorkout?(),
+              current.workoutId == receipt.workoutId,
+              current.status == "in_progress",
+              receipt.status == "in_progress" else {
+            return true
+        }
+        if let receiptRevision = receipt.planRevision,
+           let currentRevision = current.planRevision,
+           receiptRevision < currentRevision {
+            return false
+        }
+        let receiptSetIds = Set((receipt.sets ?? []).compactMap(\.setId))
+        let currentSetIds = Set((current.sets ?? []).compactMap(\.setId))
+        let receiptFormIds = Set((receipt.forms ?? []).compactMap(\.formId))
+        let currentFormIds = Set((current.forms ?? []).compactMap(\.formId))
+        let setsRegressed = (current.sets?.count ?? 0) > (receipt.sets?.count ?? 0)
+            && receiptSetIds.isSubset(of: currentSetIds)
+        let formsRegressed = (current.forms?.count ?? 0) > (receipt.forms?.count ?? 0)
+            && receiptFormIds.isSubset(of: currentFormIds)
+        return !(setsRegressed || formsRegressed)
+    }
+
     /// Commits one watch operation with the phone's credential. The watch token that travelled
     /// with the request is not used for execution writes; the watch keeps it for reads only.
     ///
     /// Dispatch order is the enum order; each operation is handed to a dedicated helper so the
     /// authorisation choice, idempotency key and success side effects stay next to the call they
     /// protect. Any thrown error becomes a non-ok response; the shared catch is the only place
-    /// that maps errors to the watch.
-    private func relay(_ request: WatchRelayRequest) async -> WatchRelayResponse {
+    /// that maps errors to the watch. The optional `handoff` context lets a holdable failure take
+    /// durable ownership through the handoff outbox callback instead of the live-relay callbacks,
+    /// so the operation keeps its original key, timestamps and provenance.
+    private func relay(
+        _ request: WatchRelayRequest,
+        handoff: WatchHandoffOperation? = nil,
+        handoffSenderId: String? = nil
+    ) async -> WatchRelayResponse {
         do {
             let baseURL = try IOSAPIClient.validatedBaseURL(request.baseURL)
             let watchSession = IOSSession(
@@ -1154,9 +1590,13 @@ final class WatchPairingCoordinator: ObservableObject {
                     request, watchSession: watchSession, coders: coders
                 )
             case .start:
-                return try await relayStart(request, session: commitSession, coders: coders)
+                return try await relayStart(
+                    request, session: commitSession, coders: coders, handoff: handoff
+                )
             case .addSet:
-                return try await relayAddSet(request, session: commitSession, coders: coders)
+                return try await relayAddSet(
+                    request, session: commitSession, coders: coders, handoff: handoff
+                )
             case .executionEvents:
                 return try await relayExecutionEvents(
                     request, session: commitSession, coders: coders
@@ -1170,7 +1610,11 @@ final class WatchPairingCoordinator: ObservableObject {
             }
         } catch {
             if let held = await heldResponse(
-                for: request, error: error, coders: RelayCoders()
+                for: request,
+                error: error,
+                coders: RelayCoders(),
+                handoff: handoff,
+                handoffSenderId: handoffSenderId
             ) {
                 return held
             }
@@ -1178,11 +1622,11 @@ final class WatchPairingCoordinator: ObservableObject {
                 requestId: request.requestId,
                 ok: false,
                 errorMessage: message(for: error),
-                retryable: Self.isRetryable(error)
+                retryable: Self.isRetryable(error),
+                errorCode: (error as? APIError)?.code
             )
         }
     }
-
 
     /// Answer a relayed operation the server could not accept by taking durable ownership of it.
     ///
@@ -1190,12 +1634,29 @@ final class WatchPairingCoordinator: ObservableObject {
     /// 4xx is the server's answer and must reach the watch as a rejection (O7). The reply carries
     /// the phone's optimistic state, so the watch applies the same view a commit would have given
     /// it, and the entry survives a watch that is suspended a second later.
+    ///
+    /// A durable-handoff operation takes ownership through `holdHandoffOperation` for every kind,
+    /// including a start and an abandon that the live relay has no per-kind hold callback for. The
+    /// handoff callback preserves the original key and provenance rather than minting new ones.
     private func heldResponse(
         for request: WatchRelayRequest,
         error: Error,
-        coders: RelayCoders
+        coders: RelayCoders,
+        handoff: WatchHandoffOperation? = nil,
+        handoffSenderId: String? = nil
     ) async -> WatchRelayResponse? {
         guard Self.isHoldable(error) else { return nil }
+        if let handoff {
+            guard let hold = holdHandoffOperation else { return nil }
+            let senderId = handoffSenderId ?? handoff.deviceId ?? link?.deviceID ?? ""
+            switch await hold(handoff, senderId) {
+            case .held(let detail):
+                onHandoffOperationAccepted?()
+                return relayHeld(request, payload: detail.flatMap { coders.encode($0) })
+            case .declined:
+                return nil
+            }
+        }
         switch request.operation {
         case .addSet:
             guard let key = request.idempotencyKey,
@@ -1285,13 +1746,14 @@ final class WatchPairingCoordinator: ObservableObject {
     private func relayStart(
         _ request: WatchRelayRequest,
         session: IOSSession,
-        coders: RelayCoders
+        coders: RelayCoders,
+        handoff: WatchHandoffOperation? = nil
     ) async throws -> WatchRelayResponse {
-        guard let issuedPlanId = request.issuedPlanId,
+        let startBody = try? coders.payload(StartWorkoutRequest.self, from: request)
+        guard let issuedPlanId = request.issuedPlanId ?? startBody?.issuedPlanId,
               let key = request.idempotencyKey else {
             throw APIError.http(status: 400, message: "start relay is incomplete", fields: [:])
         }
-        let startBody = try? coders.payload(StartWorkoutRequest.self, from: request)
         let value = try await client.startWorkout(
             issuedPlanId: issuedPlanId,
             executionId: startBody?.executionId,
@@ -1299,7 +1761,9 @@ final class WatchPairingCoordinator: ObservableObject {
             session: session,
             idempotencyKey: key
         )
-        onRelayedWorkout?(value)
+        if handoff == nil || shouldAdoptRelayedWorkout(value, operation: .start) {
+            onRelayedWorkout?(value)
+        }
         return relaySuccess(request, payload: coders.encode(value))
     }
 
@@ -1309,7 +1773,8 @@ final class WatchPairingCoordinator: ObservableObject {
     private func relayAddSet(
         _ request: WatchRelayRequest,
         session: IOSSession,
-        coders: RelayCoders
+        coders: RelayCoders,
+        handoff: WatchHandoffOperation? = nil
     ) async throws -> WatchRelayResponse {
         guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
             throw APIError.http(status: 400, message: "set relay is incomplete", fields: [:])
@@ -1317,7 +1782,15 @@ final class WatchPairingCoordinator: ObservableObject {
         var body = try coders.payload(AddSetRequest.self, from: request)
         // The watch captured it; the phone remains the authenticated committer.
         body = body.withOriginDeviceId(request.deviceID)
-        if let index = body.setIndex {
+        if let handoff,
+           let remembered = rememberedHandoffAddSetIndex(
+               operationId: handoff.operationId, workoutId: workoutId
+           ),
+           body.setIndex != nil {
+            // A re-send after a lost acknowledgement repeats the body the first attempt sent; the
+            // server's stored receipt then replays instead of answering idempotency-conflict.
+            body = body.withSetIndex(remembered)
+        } else if let index = body.setIndex {
             let existing = (currentWorkout?()?.sets ?? []).compactMap { set -> (String, Int)? in
                 guard let value = set.setIndex else { return nil }
                 return (set.exerciseId, value)
@@ -1334,8 +1807,17 @@ final class WatchPairingCoordinator: ObservableObject {
                 [provisional],
                 existing: existing.map { (exerciseId: $0.0, setIndex: $0.1) }
             )
-            if let assigned = merged.first?.setIndex, assigned != index {
-                body = body.withSetIndex(assigned)
+            if let assigned = merged.first?.setIndex {
+                if assigned != index {
+                    body = body.withSetIndex(assigned)
+                }
+                if let handoff {
+                    rememberHandoffAddSetIndex(
+                        assigned,
+                        operationId: handoff.operationId,
+                        workoutId: workoutId
+                    )
+                }
             }
         }
         let value = try await client.addSet(
@@ -1355,7 +1837,9 @@ final class WatchPairingCoordinator: ObservableObject {
                 setId: setId
             )
         }
-        onRelayedWorkout?(value)
+        if handoff == nil || shouldAdoptRelayedWorkout(value, operation: .addSet) {
+            onRelayedWorkout?(value)
+        }
         return relaySuccess(request, payload: coders.encode(value))
     }
 
@@ -1555,6 +2039,9 @@ extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
         refreshAvailability()
         updatePhase()
         if connectivity?.activationState == .activated {
+            // Advertise the durable handoff before any queued execution push, so the watch is not
+            // left on the live relay by a capability message that arrives after it.
+            sendHandoffCapability()
             sendSceneMapping()
             onActivated?()
             if let context = connectivity?.receivedApplicationContext, !context.isEmpty {
@@ -1591,9 +2078,32 @@ extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
     }
 
     func watchConnectivityDidReceiveUserInfo(_ userInfo: [String: Any]) {
+        let kind = userInfo["kind"] as? String
+        if kind == WatchHandoffProtocol.Kind.operation
+            || kind == WatchHandoffProtocol.Kind.file {
+            // Handoff messages never fall through to the status, health or rest channels.
+            if let envelope = WatchHandoffEnvelope.decodeMessage(userInfo) {
+                enqueueHandoff(envelope)
+            }
+            return
+        }
+        if let capability = WatchHandoffCapability.decode(userInfo) {
+            watchHandoffVersion = capability.supported ? capability.version : nil
+            return
+        }
+        if kind == WatchHandoffProtocol.Kind.acknowledgement {
+            // The phone sends acknowledgements; a stray one from the watch carries nothing.
+            return
+        }
         if let status = WatchWorkoutStatus.decode(userInfo) {
             watchStatus = status
+            watchHandoffVersion = status.handoffVersion
             recordWatchBuild(status.build)
+            if status.handoffVersion != WatchHandoffProtocol.version {
+                // A watch that predates the handoff, or missed the capability advertisement, gets
+                // it again so it can switch from the live relay; an older watch ignores the kind.
+                sendHandoffCapability()
+            }
             onWatchStatus?(status)
             return
         }
@@ -1603,5 +2113,45 @@ extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
         }
         // Rests are handled by WatchRestReceiver at the session boundary, before the coordinator,
         // so they are still delivered when the app launches in the background.
+    }
+
+    /// Handles a file batch delivery. The file is the ordered fallback for an oversize operation;
+    /// the metadata kind and device id are cross-checked before the envelope is decoded.
+    func watchConnectivityDidReceiveFile(_ fileURL: URL, metadata: [String: Any]) {
+        if let kind = metadata["kind"] as? String,
+           kind != WatchHandoffProtocol.Kind.file {
+            return
+        }
+        guard let data = try? Data(contentsOf: fileURL),
+              let envelope = WatchHandoffEnvelope.decodeFile(data) else {
+            return
+        }
+        if let metadataDevice = metadata["watch_device_id"] as? String,
+           let envelopeDevice = envelope.watchDeviceId,
+           metadataDevice != envelopeDevice {
+            return
+        }
+        enqueueHandoff(envelope)
+    }
+}
+
+private extension WatchHandoffOperation {
+    /// A copy with a different encoded request body, keeping identity, timing and provenance.
+    func withPayload(_ payload: Data) -> WatchHandoffOperation {
+        WatchHandoffOperation(
+            operationId: operationId,
+            workoutId: workoutId,
+            operation: operation,
+            issuedPlanId: issuedPlanId,
+            payload: payload,
+            createdAt: createdAt,
+            createdAtLocal: createdAtLocal,
+            deviceId: deviceId,
+            deviceSeq: deviceSeq,
+            clockOffsetSeconds: clockOffsetSeconds,
+            planWatermark: planWatermark,
+            localSetId: localSetId,
+            localFormId: localFormId
+        )
     }
 }

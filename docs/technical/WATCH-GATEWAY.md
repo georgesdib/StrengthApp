@@ -5,6 +5,12 @@
 > credential. The watch token is read-only for execution. This document remains the historical WP8
 > record of the relay envelope and its failure handling.
 
+> **Follow-up 2026-12-17.** Execution operations also travel by durable, acknowledged
+> WatchConnectivity handoff when both apps advertise it (WP1/WP2 of the
+> [offline execution reliability plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/OFFLINE-EXECUTION-RELIABILITY.md)).
+> The live relay documented here remains the fast path and the mixed-pair fallback; the durable path
+> is described in [OFFLINE-EXECUTION.md](OFFLINE-EXECUTION.md#durable-watch-handoff-and-phone-receiver-2026-12-17-wp1wp2).
+
 The watch normally talks to the Home Server directly for reads. When an execution write is made on
 the watch, an active, reachable iPhone commits it over WatchConnectivity; the watch token is not
 used for that write.
@@ -97,4 +103,3 @@ with no duplicate. The owner accepted WP8 with no follow-ups.
 - `WatchRelayGatewayTests`: the phone executes a relayed bootstrap with the watch token and
   returns a decodable response.
 - `scripts/ci.sh` builds both apps and runs the unit tests.
-

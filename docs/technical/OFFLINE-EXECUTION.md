@@ -394,6 +394,58 @@ trips, and the same work again when the same server was reached through another 
   "Offline data ready · Updated just now" afterwards, and, when a download fails, what failed
   with a **Try again** button. A failure used to be invisible.
 
+## Durable watch handoff and phone receiver (2026-12-17, WP1/WP2)
+
+The P3 accept-and-hold path above is the live-relay half of the story: it still needed the phone to
+be reachable for the wrist to attempt a write. WP1/WP2 of the
+[offline execution reliability plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/OFFLINE-EXECUTION-RELIABILITY.md)
+make the handoff itself durable and asynchronous. The server, its routes, schemas, authentication
+and set identity are unchanged; the phone remains the only server committer.
+
+- **Versioned handoff protocol.** `StrengthCore/Execution/WatchHandoff.swift` defines the
+  `watch_handoff_operation` user-info envelope (one operation each, or an ordered file batch), the
+  per-operation `watch_handoff_ack` result, and the `watch_handoff_capability` advertisement.
+  Each operation carries the watch's original operation id (the idempotency key), timestamps,
+  device id, device sequence, clock offset and plan watermark.
+- **Watch sender (WP1).** `WatchExecutionEngine.handoffPendingOperations` runs after each local
+  append and finish, and on launch, activation, reachability and capability changes. It marks the
+  selected ledger entries attempted **before** sending, so events merged into a batch cannot grow an
+  operation already on the wire under the same idempotency key. Small operations travel as
+  per-operation `transferUserInfo`; if any pending operation exceeds the user-info bound, the
+  whole ordered batch travels as one `transferFile`, so nothing is truncated and a file cannot
+  overtake an earlier operation. Unacknowledged operations stay in the ledger and are re-sent on
+  relaunch, a retry acknowledgement, or manual Retry with the same identity.
+- **Acknowledgements.** The phone answers `accepted` (durably owned by the phone, including held),
+  `retry` (transient; keep and re-send) or `rejected` (terminal; keep as unsent with code and
+  message). The watch removes a ledger operation only on `accepted`. An accepted add-set the phone
+  only holds keeps a negative-id optimistic row and a pending count until an authoritative snapshot
+  replaces it; a committed receipt is folded into the current view rather than replacing it, so a
+  stale idempotent receipt cannot drop newer work. A held-accepted finish marks the local session
+  finished; sync status shows "Waiting for iPhone · N queued" or "Offline · N queued" and claims
+  "Synced" only after an authoritative confirmation.
+- **Capability and rollback.** The phone advertises durable-handoff support over WatchConnectivity.
+  While a watch has not heard it (a mixed pair or a rollback), the existing live relay remains the
+  path. A revoked or missing pairing clears the cached capability, so the watch never hands work
+  to a phone that revoked it.
+- **Phone receiver (WP2).** `WatchPairingCoordinator` receives user-info and file handoffs in one
+  serial FIFO drain, verifies the envelope comes from the current non-revoked paired watch, drops
+  stale, revoked or unknown senders without appending or committing, deduplicates by operation
+  identity and only then acknowledges. An empty outbox commits through the existing relay path
+  with the handoff context, so holdable failures keep the original key and provenance; pending
+  outbox work makes the new operation append in order instead of leaping ahead. Add-sets are
+  renumbered by the shared merge rule before commit, and the assigned index is remembered so a
+  lost-ack re-send sends the identical body. A cold background wake before `AppModel` exists is
+  handled at the WatchConnectivity boundary by `WatchHandoffInbox`, which validates the pairing
+  from `PairedStore`, stores the operations with provenance in the phone capture and acknowledges
+  held — never accepted on a storage failure. The next `AppModel` launch replays them, renumbering
+  never-attempted add-sets against the fresh server snapshot, the optimistic rows and earlier
+  queued sets before their first send.
+- **Not yet covered.** Watch corrections and removals still make direct relay calls (WP4); phone
+  mutations beyond the held handlers are still network-first (WP3); the fault-injection harness
+  and physical-device acceptance are WP5/WP6. A later server refusal of a held write remains the
+  phone's to surface, and a late add-set for a completed session with no server-active workout can
+  still be preserved as `set_index_conflict` instead of renumbered.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed
@@ -401,15 +453,26 @@ trips, and the same work again when the same server was reached through another 
 (P6 above, and the packages after it) is not covered by that closure.
 The server is deployed at `34e7f29` and the app build is installed and user-tested (owner-confirmed 2026-11-25). Keep old app installs short-lived: they cannot request a new plan or substitute.
 
+**WP1/WP2 of the offline execution reliability follow-up (2026-12-17).** The durable handoff and
+phone receiver above are implemented in `StrengthApp` `818c9b4` and pass the MacBook client gate:
+both schemes built with zero compiler warnings, `scripts/ci.sh` ran 850 tests (4 known simulator
+skips, 0 failures). That is automated evidence only: the physical-device scenarios in the shared
+plan (§7/WP6) and the outstanding §22 device acceptance are not closed by it.
+
 Accepted limitations:
 
 - Watch-authored **new exercise additions** remain phone-only; the watch can log extra sets and
   consume phone-authored additions.
-- Watch execution writes need a reachable phone. The watch starts and logs offline, queues the
-  writes, and sends them when the phone returns; the watch token is read-only for execution.
+- The phone remains the only server committer and the watch token is read-only for execution. With
+  the durable handoff, the watch records first and hands work to the phone through a
+  system-queued WatchConnectivity transfer; a queued operation no longer requires the phone to be
+  reachable, or the watch app to be awake, at that instant. Delivery timing is controlled by the
+  OS and is not yet physically device-accepted.
 - The phone HealthKit save asks for workout write when the grant is undetermined. A denied or
   failed save leaves the server record intact and is shown in the session report and Settings.
-- The phone-committed watch relay cannot run while the watch app is suspended; queued work waits
-  for the next active connection.
+- The live relay still requires both apps active; it remains the fast path and the fallback when
+  the phone has not advertised durable handoff. Watch corrections and removals still use it and
+  are not yet part of the durable ledger (WP4); phone mutations are still network-first outside
+  the held handlers (WP3).
 - Phone-recorded sets reach the watch on the push that follows each save; a payload dropped while
   the watch is unreachable costs one stale view until its next foreground refresh.

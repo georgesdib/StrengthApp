@@ -15,6 +15,7 @@ public enum OfflineOperationKind: String, Codable, CaseIterable {
     case executionEvents
     case rateForm
     case completeWorkout
+    case abandon
 
     public var label: String {
         switch self {
@@ -26,6 +27,7 @@ public enum OfflineOperationKind: String, Codable, CaseIterable {
         case .executionEvents: return "Execution events"
         case .rateForm: return "Form rating"
         case .completeWorkout: return "Finish workout"
+        case .abandon: return "Discard workout"
         }
     }
 }
@@ -49,6 +51,7 @@ public enum OfflineOperationBody: Codable, Equatable {
     case executionEvents([ExecutionEvent])
     case rateForm(FormRatingRequest)
     case completeWorkout(CompleteWorkoutRequest)
+    case abandon
 
     public var kind: OfflineOperationKind {
         switch self {
@@ -60,6 +63,7 @@ public enum OfflineOperationBody: Codable, Equatable {
         case .executionEvents: return .executionEvents
         case .rateForm: return .rateForm
         case .completeWorkout: return .completeWorkout
+        case .abandon: return .abandon
         }
     }
 }
@@ -153,7 +157,7 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
 public struct OfflineCapture: Codable {
     /// Version 2 adds the ledger fields and the pre-start plan cache. Version 1 is decoded and
     /// migrated in place; a mid-workout app update must never make the capture unreadable.
-    public static let currentVersion = 2
+    public static let currentVersion = 3
 
     public var version: Int
     public var activeWorkout: WorkoutDetail?
@@ -651,10 +655,11 @@ public final class OfflineCaptureStore {
         if entry.planWatermark == nil {
             entry.planWatermark = capture.session?.execution?.watermark
         }
-        // A finish leaves an identity the watch can still hand work to; a new start clears it.
+        // A finish leaves an identity the watch can still hand work to; a new start or an abandon
+        // clears it.
         if entry.kind == .completeWorkout {
             capture.lastCompletedWorkoutId = entry.workoutId
-        } else if entry.kind == .start {
+        } else if entry.kind == .start || entry.kind == .abandon {
             capture.lastCompletedWorkoutId = nil
         }
         capture.operations.append(entry)
@@ -905,7 +910,7 @@ public final class OfflineCaptureStore {
             }
             if capture.version < OfflineCapture.currentVersion {
                 // Decode and migrate in place. The write is atomic, so a termination during the
-                // upgrade leaves either the original v1 file or the migrated v2 file.
+                // upgrade leaves either the original file or the migrated current-version file.
                 migrateLedgerFields(&capture)
                 try saveUnlocked(capture)
             }

@@ -176,10 +176,10 @@ final class OfflineLedgerMergeTests: XCTestCase {
         XCTAssertEqual(op.createdAtLocal, op.createdAt)
         XCTAssertEqual(op.deviceSeq, 0)
         XCTAssertEqual(op.ackState, .pending)
-        // The migrated file on disk is version 2.
+        // The migrated file on disk is the current ledger version.
         let migrated = try JSONSerialization.jsonObject(with: Data(contentsOf: fileURL))
             as? [String: Any]
-        XCTAssertEqual(migrated?["version"] as? Int, 2)
+        XCTAssertEqual(migrated?["version"] as? Int, OfflineCapture.currentVersion)
     }
 
     func testLedgerEntriesAreNotAgedOutBeforeAcknowledgement() throws {
@@ -199,6 +199,32 @@ final class OfflineLedgerMergeTests: XCTestCase {
         XCTAssertEqual(retained.first?.state, .pending)
         XCTAssertEqual(retained.first?.ackState, .pending)
         XCTAssertEqual(try store.replayable().count, 1)
+    }
+
+    func testAnAbandonEntrySurvivesTheVersionTwoMigration() throws {
+        _ = try store.setActiveWorkout(workout())
+        _ = try store.record(OfflineOperation(
+            operationId: "op-abandon",
+            workoutId: "exec-1",
+            body: .abandon,
+            createdAt: clock,
+            deviceId: "watch-1"
+        ))
+        // Rewrite the file as a version-2 capture, the shape the previous client release wrote.
+        let data = try Data(contentsOf: fileURL)
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        object["version"] = 2
+        try JSONSerialization.data(withJSONObject: object).write(to: fileURL)
+
+        let loaded = try store.load()
+        XCTAssertEqual(loaded.version, OfflineCapture.currentVersion)
+        let entry = try XCTUnwrap(loaded.operations.first)
+        XCTAssertEqual(entry.kind, .abandon)
+        XCTAssertEqual(entry.kind.label, "Discard workout")
+        XCTAssertEqual(entry.state, .pending)
+        XCTAssertEqual(entry.operationId, "op-abandon")
     }
 
     func testLedgerProvenanceComesFromTheActiveSession() throws {

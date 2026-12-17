@@ -90,12 +90,40 @@ final class WatchHandoffProtocolTests: XCTestCase {
     }
 
     func testCapabilityRoundTripsThroughUserInfo() throws {
-        let capability = WatchHandoffCapability(supported: true, deviceId: "phone-1")
+        let capability = WatchHandoffCapability(
+            supported: true,
+            deviceId: "phone-1",
+            operations: WatchHandoffOperationSupport.names(WatchHandoffOperationSupport.full)
+        )
         let decoded = try XCTUnwrap(
             WatchHandoffCapability.decode(try XCTUnwrap(capability.message))
         )
         XCTAssertEqual(decoded, capability)
+        XCTAssertEqual(
+            WatchHandoffOperationSupport.operations(in: decoded),
+            WatchHandoffOperationSupport.full
+        )
         XCTAssertNil(WatchHandoffCapability.decode(["kind": "watch_status"]))
+    }
+
+    func testACapabilityWithoutAnOperationListMeansTheBaselineSet() {
+        let legacy = WatchHandoffCapability(supported: true, deviceId: "phone-1")
+        XCTAssertNil(legacy.operations)
+        XCTAssertEqual(
+            WatchHandoffOperationSupport.operations(in: legacy),
+            WatchHandoffOperationSupport.baseline
+        )
+        XCTAssertFalse(WatchHandoffOperationSupport.baseline.contains(.updateSet))
+        XCTAssertFalse(WatchHandoffOperationSupport.baseline.contains(.removeSet))
+        XCTAssertFalse(WatchHandoffOperationSupport.baseline.contains(.abandon))
+        XCTAssertTrue(
+            WatchHandoffOperationSupport.full.isSuperset(
+                of: WatchHandoffOperationSupport.baseline
+            )
+        )
+        XCTAssertTrue(WatchHandoffOperationSupport.full.contains(.updateSet))
+        XCTAssertTrue(WatchHandoffOperationSupport.full.contains(.removeSet))
+        XCTAssertTrue(WatchHandoffOperationSupport.full.contains(.abandon))
     }
 
     func testSmallOperationsUsePerOperationUserInfoTransfers() throws {
@@ -284,13 +312,62 @@ final class WatchHandoffProtocolTests: XCTestCase {
         XCTAssertEqual(finishRequest.endedAt, "2026-11-07T17:00:00.000Z")
     }
 
-    func testUnsupportedWatchBodiesHaveNoHandoffRepresentation() {
+    func testCorrectionRemovalAndAbandonMapThroughTheHandoff() throws {
+        let updateBody = UpdateSetRequest(
+            setId: 4, loadKg: 100, reps: 5, rir: 2, velocityMps: 0.5
+        )
         let update = OfflineOperation(
             operationId: "op-update",
             workoutId: "workout-1",
-            body: .updateSet(UpdateSetRequest(setId: 4, loadKg: 100)),
+            body: .updateSet(updateBody),
             createdAt: clock
         )
+        let removal = OfflineOperation(
+            operationId: "op-remove",
+            workoutId: "workout-1",
+            body: .removeSet(RemoveSetRequest(setId: 4)),
+            createdAt: clock
+        )
+        let abandon = OfflineOperation(
+            operationId: "op-abandon",
+            workoutId: "workout-1",
+            body: .abandon,
+            createdAt: clock
+        )
+        let wireUpdate = try XCTUnwrap(WatchHandoffOperation.make(
+            from: update, fallbackDeviceId: "watch-1"
+        ))
+        let wireRemoval = try XCTUnwrap(WatchHandoffOperation.make(
+            from: removal, fallbackDeviceId: "watch-1"
+        ))
+        let wireAbandon = try XCTUnwrap(WatchHandoffOperation.make(
+            from: abandon, fallbackDeviceId: "watch-1"
+        ))
+        XCTAssertEqual(wireUpdate.operation, .updateSet)
+        XCTAssertEqual(wireRemoval.operation, .removeSet)
+        XCTAssertEqual(wireAbandon.operation, .abandon)
+        XCTAssertNil(wireAbandon.payload)
+        guard let decodedUpdate = wireUpdate.decodedBody(),
+              case .updateSet(let updateRequest) = decodedUpdate else {
+            return XCTFail("expected an update-set body")
+        }
+        XCTAssertEqual(updateRequest, updateBody)
+        guard let decodedRemoval = wireRemoval.decodedBody(),
+              case .removeSet(let removeRequest) = decodedRemoval else {
+            return XCTFail("expected a remove-set body")
+        }
+        XCTAssertEqual(removeRequest.setId, 4)
+        guard let abandonBody = wireAbandon.decodedBody(),
+              case .abandon = abandonBody else {
+            return XCTFail("expected an abandon body")
+        }
+        // The original identity and provenance survive the outbox round trip.
+        let outbox = try XCTUnwrap(wireUpdate.outboxOperation(localSetId: nil))
+        XCTAssertEqual(outbox.operationId, "op-update")
+        XCTAssertEqual(outbox.kind, .updateSet)
+    }
+
+    func testExecutionChangeHasNoWatchHandoffRepresentation() {
         let change = OfflineOperation(
             operationId: "op-change",
             workoutId: "workout-1",
@@ -304,7 +381,6 @@ final class WatchHandoffProtocolTests: XCTestCase {
             )),
             createdAt: clock
         )
-        XCTAssertNil(WatchHandoffOperation.make(from: update, fallbackDeviceId: "watch-1"))
         XCTAssertNil(WatchHandoffOperation.make(from: change, fallbackDeviceId: "watch-1"))
     }
 }

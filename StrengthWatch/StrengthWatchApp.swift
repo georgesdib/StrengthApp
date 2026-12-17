@@ -54,6 +54,14 @@ struct StrengthWatchApp: App {
             execution?.applyPlanCache(cache)
             today?.applyPlanCache(cache)
         }
+        // A ready plan read from the watch's own server session is persisted and handed to the
+        // execution engine immediately, so Start uses the local-first path in this launch too.
+        today.onPlanCache = { [weak execution] cache in
+            execution?.applyPlanCache(cache)
+        }
+        today.onPlanCacheCleared = { [weak execution] in
+            execution?.clearPlanSnapshot()
+        }
         execution.phoneReachable = { [weak session] in
             session?.isPhoneReachable ?? false
         }

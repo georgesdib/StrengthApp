@@ -954,6 +954,15 @@ public final class IOSAPIClient {
         session: IOSSession,
         idempotencyKey: String
     ) async throws -> WorkoutDetail {
+        if requiresPhoneRelay {
+            return try await relayed(
+                .updateSet,
+                session: session,
+                workoutId: workoutId,
+                idempotencyKey: idempotencyKey,
+                payload: try? encoder.encode(body)
+            )
+        }
         let value: WorkoutDetail = try await post(
             path: "api/ios/v1/workouts/\(workoutId)/update-set",
             body: body,
@@ -971,6 +980,15 @@ public final class IOSAPIClient {
         session: IOSSession,
         idempotencyKey: String
     ) async throws -> WorkoutDetail {
+        if requiresPhoneRelay {
+            return try await relayed(
+                .removeSet,
+                session: session,
+                workoutId: workoutId,
+                idempotencyKey: idempotencyKey,
+                payload: try? encoder.encode(body)
+            )
+        }
         let value: WorkoutDetail = try await post(
             path: "api/ios/v1/workouts/\(workoutId)/remove-set",
             body: body,

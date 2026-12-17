@@ -102,6 +102,9 @@ private final class HandoffTestServer: HTTPTransport {
     var offlinePosts = false
     /// Forces one POST path to answer with a fixed status/body without storing a receipt.
     var forcedPostResponse: (pathContains: String, status: Int, body: Data)?
+    /// Runs just before a forced POST response is returned, so a test can model the server state
+    /// change that accompanied the refusal (for example a session that already ended).
+    var onForcedPostResponse: (() -> Void)?
     /// When set, the POST carrying this Idempotency-Key waits on `gateRelease`.
     var gateKey: String?
     private(set) var gatedRequestArrived = false
@@ -148,6 +151,11 @@ private final class HandoffTestServer: HTTPTransport {
         }
     }
 
+    /// Every POST's path in request order, including failed or replayed attempts.
+    var postPaths: [String] {
+        requests.filter { $0.httpMethod == "POST" }.compactMap { $0.url?.path }
+    }
+
     /// The keys that actually committed, in the order the server first accepted them.
     var committedKeys: [String] { committed.map(\.key) }
 
@@ -164,6 +172,16 @@ private final class HandoffTestServer: HTTPTransport {
         return try? decoder.decode(AddSetRequest.self, from: body)
     }
 
+    func committedUpdateSetRequest(forKey key: String) -> UpdateSetRequest? {
+        guard let body = body(forKey: key) else { return nil }
+        return try? decoder.decode(UpdateSetRequest.self, from: body)
+    }
+
+    func committedRemoveSetRequest(forKey key: String) -> RemoveSetRequest? {
+        guard let body = body(forKey: key) else { return nil }
+        return try? decoder.decode(RemoveSetRequest.self, from: body)
+    }
+
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests.append(request)
         let path = request.url?.path ?? ""
@@ -178,6 +196,7 @@ private final class HandoffTestServer: HTTPTransport {
                 await gateRelease.wait()
             }
             if let forced = forcedPostResponse, path.contains(forced.pathContains) {
+                onForcedPostResponse?()
                 return respond(request, status: forced.status, data: forced.body)
             }
             return try mutate(request, path: path)
@@ -301,6 +320,43 @@ private final class HandoffTestServer: HTTPTransport {
             activeWorkout = updated
             return (200, try encoder.encode(updated))
         }
+        if path.hasSuffix("/update-set") {
+            let request = try decoder.decode(UpdateSetRequest.self, from: body)
+            guard let current = activeWorkout, current.status == "in_progress" else {
+                return (409, Data(
+                    #"{"error":"workout is not in progress","code":"workout_not_active"}"#.utf8
+                ))
+            }
+            var sets = current.sets ?? []
+            guard let index = sets.firstIndex(where: { $0.setId == request.setId }) else {
+                return (404, Data(
+                    #"{"error":"set not found","code":"set_not_found"}"#.utf8
+                ))
+            }
+            sets[index] = sets[index].corrected(
+                loadKg: request.loadKg,
+                reps: request.reps,
+                rir: request.rir,
+                velocity: request.velocityMps
+            )
+            let updated = replacingSets(current, sets: sets)
+            activeWorkout = updated
+            return (200, try encoder.encode(updated))
+        }
+        if path.hasSuffix("/remove-set") {
+            let request = try decoder.decode(RemoveSetRequest.self, from: body)
+            guard let current = activeWorkout, current.status == "in_progress" else {
+                return (409, Data(
+                    #"{"error":"workout is not in progress","code":"workout_not_active"}"#.utf8
+                ))
+            }
+            let updated = replacingSets(
+                current,
+                sets: (current.sets ?? []).filter { $0.setId != request.setId }
+            )
+            activeWorkout = updated
+            return (200, try encoder.encode(updated))
+        }
         if path.hasSuffix("/form") {
             let request = try decoder.decode(FormRatingRequest.self, from: body)
             let current = activeWorkout ?? Self.decodeWorkout(Fixtures.workoutInProgress)
@@ -348,7 +404,61 @@ private final class HandoffTestServer: HTTPTransport {
             activeWorkout = nil
             return (200, try encoder.encode(completed))
         }
+        if path.hasSuffix("/abandon") {
+            guard let current = activeWorkout, current.status == "in_progress" else {
+                return (409, Data(
+                    #"{"error":"workout is not in progress","code":"workout_not_active"}"#.utf8
+                ))
+            }
+            let updated = abandoned(current)
+            activeWorkout = nil
+            return (200, try encoder.encode(updated))
+        }
         return (404, Data())
+    }
+
+    /// A copy of the server workout with replaced sets, keeping the provenance and revision the
+    /// phone's stale-receipt guard and optimistic view read.
+    private func replacingSets(
+        _ current: WorkoutDetail,
+        sets: [WorkoutSet]
+    ) -> WorkoutDetail {
+        WorkoutDetail(
+            workoutId: current.workoutId,
+            prescriptionId: current.prescriptionId,
+            forDate: current.forDate,
+            sessionType: current.sessionType,
+            status: current.status,
+            plan: current.plan,
+            sets: sets,
+            forms: current.forms,
+            elapsedSeconds: current.elapsedSeconds,
+            sessionRpe: current.sessionRpe,
+            startedAt: current.startedAt,
+            ownerDeviceId: current.ownerDeviceId,
+            planRevision: current.planRevision,
+            lastActivityAt: current.lastActivityAt
+        )
+    }
+
+    /// The server's terminal snapshot once a workout is abandoned.
+    private func abandoned(_ current: WorkoutDetail) -> WorkoutDetail {
+        WorkoutDetail(
+            workoutId: current.workoutId,
+            prescriptionId: current.prescriptionId,
+            forDate: current.forDate,
+            sessionType: current.sessionType,
+            status: "abandoned",
+            plan: current.plan,
+            sets: current.sets,
+            forms: current.forms,
+            elapsedSeconds: current.elapsedSeconds,
+            sessionRpe: current.sessionRpe,
+            startedAt: current.startedAt,
+            ownerDeviceId: current.ownerDeviceId,
+            planRevision: current.planRevision,
+            lastActivityAt: current.lastActivityAt
+        )
     }
 
     private func respond(
@@ -447,6 +557,78 @@ private enum HandoffTestData {
             )),
             createdAt: createdAt,
             localSetId: watchLocalSetId,
+            deviceId: watchDeviceID,
+            deviceSeq: deviceSeq,
+            createdAtLocal: createdAt.addingTimeInterval(-2),
+            clockOffsetSeconds: 30,
+            planWatermark: 2
+        )
+        return WatchHandoffOperation.make(from: entry, fallbackDeviceId: watchDeviceID)!
+    }
+
+    static func updateSetOperation(
+        id: String = UUID().uuidString.lowercased(),
+        workoutId: String = "workout-1",
+        setId: Int = 1,
+        loadKg: Double = 155,
+        reps: Int = 5,
+        rir: Int? = 1,
+        velocityMps: Double? = 0.7,
+        deviceSeq: Int? = 10,
+        createdAt: Date = clock.addingTimeInterval(300)
+    ) -> WatchHandoffOperation {
+        let entry = OfflineOperation(
+            operationId: id,
+            workoutId: workoutId,
+            body: .updateSet(UpdateSetRequest(
+                setId: setId,
+                loadKg: loadKg,
+                reps: reps,
+                rir: rir,
+                velocityMps: velocityMps
+            )),
+            createdAt: createdAt,
+            deviceId: watchDeviceID,
+            deviceSeq: deviceSeq,
+            createdAtLocal: createdAt.addingTimeInterval(-2),
+            clockOffsetSeconds: 30,
+            planWatermark: 2
+        )
+        return WatchHandoffOperation.make(from: entry, fallbackDeviceId: watchDeviceID)!
+    }
+
+    static func removeSetOperation(
+        id: String = UUID().uuidString.lowercased(),
+        workoutId: String = "workout-1",
+        setId: Int = 1,
+        deviceSeq: Int? = 11,
+        createdAt: Date = clock.addingTimeInterval(360)
+    ) -> WatchHandoffOperation {
+        let entry = OfflineOperation(
+            operationId: id,
+            workoutId: workoutId,
+            body: .removeSet(RemoveSetRequest(setId: setId)),
+            createdAt: createdAt,
+            deviceId: watchDeviceID,
+            deviceSeq: deviceSeq,
+            createdAtLocal: createdAt.addingTimeInterval(-2),
+            clockOffsetSeconds: 30,
+            planWatermark: 2
+        )
+        return WatchHandoffOperation.make(from: entry, fallbackDeviceId: watchDeviceID)!
+    }
+
+    static func abandonOperation(
+        id: String = UUID().uuidString.lowercased(),
+        workoutId: String = "workout-1",
+        deviceSeq: Int? = 12,
+        createdAt: Date = clock.addingTimeInterval(420)
+    ) -> WatchHandoffOperation {
+        let entry = OfflineOperation(
+            operationId: id,
+            workoutId: workoutId,
+            body: .abandon,
+            createdAt: createdAt,
             deviceId: watchDeviceID,
             deviceSeq: deviceSeq,
             createdAtLocal: createdAt.addingTimeInterval(-2),
@@ -787,6 +969,14 @@ final class WatchHandoffReceiverTests: XCTestCase {
         let capability = try XCTUnwrap(connectivity.capabilities.last)
         XCTAssertTrue(capability.supported)
         XCTAssertEqual(capability.deviceId, HandoffTestData.watchDeviceID)
+        XCTAssertEqual(
+            capability.operations,
+            WatchHandoffOperationSupport.names(WatchHandoffOperationSupport.full)
+        )
+        XCTAssertEqual(
+            WatchHandoffOperationSupport.operations(in: capability),
+            WatchHandoffOperationSupport.full
+        )
         XCTAssertTrue(server.requests.isEmpty, "capability is local and needs no server call")
     }
 
@@ -873,12 +1063,23 @@ final class WatchHandoffReceiverTests: XCTestCase {
             return .declined
         }
         let operation = HandoffTestData.addSetOperation()
+        let newOperations = [
+            HandoffTestData.updateSetOperation(),
+            HandoffTestData.removeSetOperation(),
+            HandoffTestData.abandonOperation(),
+        ]
 
         harness.connectivity.receiveUserInfo(
             HandoffTestData.message([operation], deviceID: "watch-stale")
         )
         harness.connectivity.receiveUserInfo(
             HandoffTestData.message([operation], deviceID: nil)
+        )
+        harness.connectivity.receiveUserInfo(
+            HandoffTestData.message(newOperations, deviceID: "watch-stale")
+        )
+        harness.connectivity.receiveUserInfo(
+            HandoffTestData.message(newOperations, deviceID: nil)
         )
         try? await Task.sleep(nanoseconds: 80_000_000)
         XCTAssertTrue(harness.connectivity.acks.isEmpty)
@@ -891,6 +1092,7 @@ final class WatchHandoffReceiverTests: XCTestCase {
         )
         defer { revoked.cleanUp() }
         revoked.connectivity.receiveUserInfo(HandoffTestData.message([operation]))
+        revoked.connectivity.receiveUserInfo(HandoffTestData.message(newOperations))
         try? await Task.sleep(nanoseconds: 80_000_000)
         XCTAssertTrue(revoked.connectivity.acks.isEmpty)
         XCTAssertTrue(revokedServer.requests.isEmpty)
@@ -1667,9 +1869,16 @@ final class WatchHandoffReceiverTests: XCTestCase {
             store: store, captureStore: captureStore, connectivity: connectivity
         )
         let operation = HandoffTestData.addSetOperation()
+        let newOperations = [
+            HandoffTestData.updateSetOperation(),
+            HandoffTestData.removeSetOperation(),
+            HandoffTestData.abandonOperation(),
+        ]
 
         inbox.handleUserInfo(HandoffTestData.message([operation], deviceID: "watch-stale"))
         inbox.handleUserInfo(HandoffTestData.message([operation], deviceID: nil))
+        inbox.handleUserInfo(HandoffTestData.message(newOperations, deviceID: "watch-stale"))
+        inbox.handleUserInfo(HandoffTestData.message(newOperations, deviceID: nil))
         XCTAssertTrue(connectivity.acks.isEmpty)
         XCTAssertTrue(try captureStore.load().operations.isEmpty)
 
@@ -1685,7 +1894,597 @@ final class WatchHandoffReceiverTests: XCTestCase {
             store: revokedStore, captureStore: captureStore, connectivity: revokedConnectivity
         )
         revokedInbox.handleUserInfo(HandoffTestData.message([operation]))
+        revokedInbox.handleUserInfo(HandoffTestData.message(newOperations))
         XCTAssertTrue(revokedConnectivity.acks.isEmpty)
         XCTAssertTrue(try captureStore.load().operations.isEmpty)
+    }
+
+    // MARK: Corrections, removals and abandon (WP4, D-R8)
+
+    func testCommittedCorrectionRemovalAndAbandonThroughHandoffCarryResults() async throws {
+        let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        await harness.launch()
+        let update = HandoffTestData.updateSetOperation()
+        let removal = HandoffTestData.removeSetOperation()
+        let abandon = HandoffTestData.abandonOperation()
+
+        harness.connectivity.receiveUserInfo(HandoffTestData.message([update]))
+        var acks = await waitForAcks(harness.connectivity, count: 1)
+        var ack = try XCTUnwrap(acks.first)
+        XCTAssertEqual(ack.operationId, update.operationId)
+        XCTAssertEqual(ack.status, .accepted)
+        XCTAssertEqual(ack.held, false)
+        var detail = try decodeWorkout(try XCTUnwrap(ack.result))
+        XCTAssertEqual(detail.sets?.first?.loadKg, 155)
+        XCTAssertEqual(detail.sets?.first?.reps, 5)
+        XCTAssertEqual(detail.sets?.first?.rir, 1)
+        XCTAssertEqual(detail.sets?.first?.velocity, 0.7)
+        XCTAssertEqual(harness.model.activeWorkout?.sets?.first?.loadKg, 155)
+        XCTAssertEqual(server.committedKeys, [update.operationId])
+        XCTAssertEqual(
+            server.committedUpdateSetRequest(forKey: update.operationId)?.setId, 1
+        )
+
+        harness.connectivity.receiveUserInfo(HandoffTestData.message([removal]))
+        acks = await waitForAcks(harness.connectivity, count: 2)
+        ack = try XCTUnwrap(acks.last)
+        XCTAssertEqual(ack.operationId, removal.operationId)
+        XCTAssertEqual(ack.status, .accepted)
+        XCTAssertEqual(ack.held, false)
+        detail = try decodeWorkout(try XCTUnwrap(ack.result))
+        XCTAssertTrue((detail.sets ?? []).isEmpty)
+        XCTAssertTrue((harness.model.activeWorkout?.sets ?? []).isEmpty)
+        XCTAssertEqual(server.committedKeys, [update.operationId, removal.operationId])
+        XCTAssertEqual(
+            server.committedRemoveSetRequest(forKey: removal.operationId)?.setId, 1
+        )
+
+        harness.connectivity.receiveUserInfo(HandoffTestData.message([abandon]))
+        acks = await waitForAcks(harness.connectivity, count: 3)
+        ack = try XCTUnwrap(acks.last)
+        XCTAssertEqual(ack.operationId, abandon.operationId)
+        XCTAssertEqual(ack.status, .accepted)
+        XCTAssertEqual(ack.held, false)
+        detail = try decodeWorkout(try XCTUnwrap(ack.result))
+        XCTAssertEqual(detail.status, "abandoned")
+        XCTAssertEqual(
+            server.committedKeys,
+            [update.operationId, removal.operationId, abandon.operationId]
+        )
+        XCTAssertEqual(
+            server.committed.map(\.path),
+            [
+                "/api/ios/v1/workouts/workout-1/update-set",
+                "/api/ios/v1/workouts/workout-1/remove-set",
+                "/api/ios/v1/workouts/workout-1/abandon",
+            ]
+        )
+        XCTAssertNil(harness.model.activeWorkout)
+        XCTAssertNil(try harness.captureStore.load().activeWorkout)
+        await waitUntil { harness.model.today?.activeWorkout == nil }
+    }
+
+    func testHeldWatchCorrectionKeepsProvenanceAndReplaysOnce() async throws {
+        let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        await harness.launch()
+        server.offlinePosts = true
+        let operation = HandoffTestData.updateSetOperation()
+
+        harness.connectivity.receiveUserInfo(HandoffTestData.message([operation]))
+        let acks = await waitForAcks(harness.connectivity, count: 1)
+        let ack = try XCTUnwrap(acks.first)
+        XCTAssertEqual(ack.status, .accepted)
+        XCTAssertEqual(ack.held, true)
+        XCTAssertNil(ack.result)
+
+        let queued = try XCTUnwrap(harness.model.pendingOfflineOperations.first)
+        XCTAssertEqual(queued.operationId, operation.operationId)
+        XCTAssertEqual(queued.kind, .updateSet)
+        XCTAssertEqual(queued.deviceId, HandoffTestData.watchDeviceID)
+        XCTAssertEqual(queued.deviceSeq, 10)
+        XCTAssertEqual(queued.clockOffsetSeconds, 30)
+        XCTAssertEqual(queued.planWatermark, 2)
+        XCTAssertEqual(
+            queued.createdAt.timeIntervalSince1970,
+            HandoffTestData.clock.addingTimeInterval(300).timeIntervalSince1970,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            queued.createdAtLocal?.timeIntervalSince1970 ?? 0,
+            HandoffTestData.clock.addingTimeInterval(298).timeIntervalSince1970,
+            accuracy: 0.001
+        )
+        guard case .updateSet(let queuedBody) = queued.body else {
+            return XCTFail("expected a queued correction")
+        }
+        XCTAssertEqual(queuedBody.setId, 1)
+        XCTAssertEqual(queuedBody.loadKg, 155)
+        XCTAssertEqual(queuedBody.reps, 5)
+        XCTAssertEqual(queuedBody.rir, 1)
+        XCTAssertEqual(queuedBody.velocityMps, 0.7)
+        XCTAssertEqual(harness.model.activeWorkout?.sets?.first?.loadKg, 155)
+        XCTAssertEqual(harness.model.activeWorkout?.sets?.first?.reps, 5)
+        XCTAssertTrue(harness.model.pendingSetCorrections.contains(1))
+        XCTAssertTrue(server.committed.isEmpty)
+
+        server.offlinePosts = false
+        await harness.model.syncOfflineCapture()
+        await waitUntil { harness.model.pendingOfflineOperations.isEmpty }
+        XCTAssertEqual(server.committedKeys, [operation.operationId])
+        XCTAssertEqual(
+            server.committedUpdateSetRequest(forKey: operation.operationId)?.loadKg, 155
+        )
+        XCTAssertEqual(harness.model.activeWorkout?.sets?.first?.loadKg, 155)
+        XCTAssertFalse(harness.model.pendingSetCorrections.contains(1))
+    }
+
+    func testHeldWatchRemovalReplaysAndPushesRemovedSetId() async throws {
+        let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let connectivity = HandoffWatchConnectivity()
+        connectivity.isWatchAppInstalled = true
+        let harness = try HandoffModelHarness(server: server, connectivity: connectivity)
+        defer { harness.cleanUp() }
+        await harness.launch()
+        server.offlinePosts = true
+        let operation = HandoffTestData.removeSetOperation()
+
+        harness.connectivity.receiveUserInfo(HandoffTestData.message([operation]))
+        let acks = await waitForAcks(harness.connectivity, count: 1)
+        let ack = try XCTUnwrap(acks.first)
+        XCTAssertEqual(ack.status, .accepted)
+        XCTAssertEqual(ack.held, true)
+        XCTAssertNil(ack.result)
+
+        let queued = try XCTUnwrap(harness.model.pendingOfflineOperations.first)
+        XCTAssertEqual(queued.operationId, operation.operationId)
+        XCTAssertEqual(queued.kind, .removeSet)
+        XCTAssertEqual(queued.deviceId, HandoffTestData.watchDeviceID)
+        XCTAssertEqual(queued.deviceSeq, 11)
+        XCTAssertEqual(queued.clockOffsetSeconds, 30)
+        XCTAssertEqual(queued.planWatermark, 2)
+        XCTAssertTrue((harness.model.activeWorkout?.sets ?? []).isEmpty)
+        XCTAssertNil(
+            harness.model.offlineCapture?.removedServerSetIds,
+            "an uncommitted removal must not tell the watch to drop the row"
+        )
+        XCTAssertTrue(server.committed.isEmpty)
+
+        server.offlinePosts = false
+        await harness.model.syncOfflineCapture()
+        await waitUntil { harness.model.pendingOfflineOperations.isEmpty }
+        XCTAssertEqual(server.committedKeys, [operation.operationId])
+        XCTAssertEqual(
+            server.committedRemoveSetRequest(forKey: operation.operationId)?.setId, 1
+        )
+        XCTAssertTrue((harness.model.activeWorkout?.sets ?? []).isEmpty)
+        XCTAssertEqual(harness.model.offlineCapture?.removedServerSetIds, [1])
+        let pushed = harness.connectivity.userInfos
+            .compactMap { $0["execution"] as? String }
+            .compactMap(RemoteExecutionPayload.decode)
+            .last { $0.removedSetIds?.contains(1) == true }
+        XCTAssertNotNil(pushed, "the acknowledged removal must reach the watch")
+    }
+
+    func testHeldUpdateRemovalAndAbandonKeepOrderAndReplayOnce() async throws {
+        let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        await harness.launch()
+        server.offlinePosts = true
+        let update = HandoffTestData.updateSetOperation()
+        let removal = HandoffTestData.removeSetOperation()
+        let abandon = HandoffTestData.abandonOperation()
+
+        for (index, operation) in [update, removal, abandon].enumerated() {
+            harness.connectivity.receiveUserInfo(HandoffTestData.message([operation]))
+            let acks = await waitForAcks(harness.connectivity, count: index + 1)
+            XCTAssertEqual(acks[index].operationId, operation.operationId)
+            XCTAssertEqual(acks[index].status, .accepted)
+            XCTAssertEqual(acks[index].held, true)
+            XCTAssertNil(acks[index].result)
+        }
+
+        XCTAssertEqual(
+            harness.model.pendingOfflineOperations.map(\.operationId),
+            [update.operationId, removal.operationId, abandon.operationId]
+        )
+        XCTAssertEqual(
+            harness.model.pendingOfflineOperations.map(\.kind),
+            [.updateSet, .removeSet, .abandon]
+        )
+        XCTAssertNil(harness.model.activeWorkout)
+        XCTAssertNil(try harness.captureStore.load().activeWorkout)
+        XCTAssertTrue(server.committed.isEmpty)
+
+        server.offlinePosts = false
+        await harness.model.syncOfflineCapture()
+        await waitUntil { harness.model.pendingOfflineOperations.isEmpty }
+        XCTAssertEqual(
+            server.committedKeys,
+            [update.operationId, removal.operationId, abandon.operationId]
+        )
+        XCTAssertEqual(
+            server.committed.map(\.path),
+            [
+                "/api/ios/v1/workouts/workout-1/update-set",
+                "/api/ios/v1/workouts/workout-1/remove-set",
+                "/api/ios/v1/workouts/workout-1/abandon",
+            ]
+        )
+        XCTAssertNil(harness.model.activeWorkout)
+        XCTAssertNil(try harness.captureStore.load().activeWorkout)
+    }
+
+    func testPhoneQueuedWorkCommitsBeforeWatchCorrectionRemovalAndAbandon() async throws {
+        let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        await harness.launch()
+        server.offline = true
+        _ = await harness.model.refresh()
+        let phoneSaved = await harness.model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat",
+                loadKg: 140,
+                reps: 5,
+                rir: 2,
+                velocityMps: nil,
+                setIndex: 2,
+                planItemIndex: 0
+            ),
+            idempotencyKey: "phone-set-1"
+        )
+        XCTAssertTrue(phoneSaved)
+        let update = HandoffTestData.updateSetOperation()
+        let removal = HandoffTestData.removeSetOperation()
+        let abandon = HandoffTestData.abandonOperation()
+
+        for operation in [update, removal, abandon] {
+            harness.connectivity.receiveUserInfo(HandoffTestData.message([operation]))
+            let acks = await waitForAcks(
+                harness.connectivity, count: harness.connectivity.acks.count + 1
+            )
+            XCTAssertEqual(acks.last?.operationId, operation.operationId)
+            XCTAssertEqual(acks.last?.status, .accepted)
+            XCTAssertEqual(acks.last?.held, true)
+        }
+        XCTAssertEqual(
+            harness.model.pendingOfflineOperations.map(\.operationId),
+            ["phone-set-1", update.operationId, removal.operationId, abandon.operationId]
+        )
+        XCTAssertNil(harness.model.activeWorkout)
+        XCTAssertTrue(server.committed.isEmpty)
+
+        server.offline = false
+        await harness.model.syncOfflineCapture()
+        await waitUntil { harness.model.pendingOfflineOperations.isEmpty }
+        XCTAssertEqual(
+            server.committedKeys,
+            ["phone-set-1", update.operationId, removal.operationId, abandon.operationId]
+        )
+        XCTAssertNil(harness.model.activeWorkout)
+    }
+
+    func testDuplicateAndLostAckResendsForUpdateRemovalAndAbandonAreAbsorbed() async throws {
+        let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        await harness.launch()
+        let update = HandoffTestData.updateSetOperation()
+        let removal = HandoffTestData.removeSetOperation()
+        let abandon = HandoffTestData.abandonOperation()
+        let messages = [
+            (update, HandoffTestData.message([update])),
+            (removal, HandoffTestData.message([removal])),
+            (abandon, HandoffTestData.message([abandon])),
+        ]
+
+        for (operation, message) in messages {
+            harness.connectivity.receiveUserInfo(message)
+            var acks = await waitForAcks(harness.connectivity, count: 1)
+            XCTAssertEqual(acks.first?.status, .accepted)
+            XCTAssertEqual(acks.first?.held, false)
+            XCTAssertNotNil(acks.first?.result)
+            // The watch never saw that acknowledgement and resends the same operation.
+            harness.connectivity.clearMessages()
+            harness.connectivity.receiveUserInfo(message)
+            acks = await waitForAcks(harness.connectivity, count: 1)
+            let ack = try XCTUnwrap(acks.first)
+            XCTAssertEqual(ack.operationId, operation.operationId)
+            XCTAssertEqual(ack.status, .accepted)
+            XCTAssertEqual(ack.held, false)
+            XCTAssertNotNil(ack.result)
+            harness.connectivity.clearMessages()
+        }
+        XCTAssertEqual(
+            server.committedKeys,
+            [update.operationId, removal.operationId, abandon.operationId]
+        )
+        XCTAssertEqual(server.receipts.count, 3)
+        XCTAssertNil(harness.model.activeWorkout)
+        XCTAssertTrue(harness.model.pendingOfflineOperations.isEmpty)
+        await waitUntil { harness.model.today?.activeWorkout == nil }
+    }
+
+    func testDuplicateHeldUpdateIsStoredOnce() async throws {
+        let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        await harness.launch()
+        server.offlinePosts = true
+        let operation = HandoffTestData.updateSetOperation()
+        let message = HandoffTestData.message([operation])
+
+        harness.connectivity.receiveUserInfo(message)
+        _ = await waitForAcks(harness.connectivity, count: 1)
+        harness.connectivity.receiveUserInfo(message)
+        let acks = await waitForAcks(harness.connectivity, count: 2)
+        XCTAssertEqual(acks.map(\.status), [.accepted, .accepted])
+        XCTAssertEqual(acks.map(\.held), [true, true])
+        XCTAssertEqual(
+            harness.model.pendingOfflineOperations.map(\.operationId),
+            [operation.operationId]
+        )
+        XCTAssertEqual(harness.model.activeWorkout?.sets?.first?.loadKg, 155)
+        XCTAssertTrue(server.committed.isEmpty)
+    }
+
+    func testAbandonWithNoActiveWorkoutSettlesWithoutSending() async throws {
+        let server = HandoffTestServer()
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        let inboxConnectivity = HandoffWatchConnectivity()
+        let inbox = WatchHandoffInbox(
+            store: harness.store,
+            captureStore: harness.captureStore,
+            connectivity: inboxConnectivity
+        )
+        let abandon = HandoffTestData.abandonOperation()
+        inbox.handleUserInfo(HandoffTestData.message([abandon]))
+        XCTAssertEqual(inboxConnectivity.acks.first?.status, .accepted)
+        XCTAssertEqual(inboxConnectivity.acks.first?.held, true)
+
+        await harness.launch()
+        await waitUntil { harness.model.pendingOfflineOperations.isEmpty }
+        XCTAssertTrue(harness.model.pendingOfflineOperations.isEmpty)
+        XCTAssertNil(harness.model.activeWorkout)
+        XCTAssertNil(harness.model.offlineSyncError)
+        XCTAssertNil(try harness.captureStore.load().activeWorkout)
+        XCTAssertTrue(
+            server.postPaths.isEmpty,
+            "the pre-check settled the abandon without sending it"
+        )
+    }
+
+    func testAbandonReplaySettlesWhenServerSaysNotActiveOrNotFound() async throws {
+        let cases = [
+            (code: "workout_not_active", status: 409),
+            (code: "workout_not_found", status: 404),
+        ]
+        for testCase in cases {
+            let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+            let harness = try HandoffModelHarness(server: server)
+            defer { harness.cleanUp() }
+            let inboxConnectivity = HandoffWatchConnectivity()
+            let inbox = WatchHandoffInbox(
+                store: harness.store,
+                captureStore: harness.captureStore,
+                connectivity: inboxConnectivity
+            )
+            let abandon = HandoffTestData.abandonOperation()
+            inbox.handleUserInfo(HandoffTestData.message([abandon]))
+            XCTAssertEqual(inboxConnectivity.acks.first?.status, .accepted)
+            server.forcedPostResponse = (
+                pathContains: "/abandon",
+                status: testCase.status,
+                body: Data(
+                    #"{"error":"ended","code":"\#(testCase.code)"}"#.utf8
+                )
+            )
+            server.onForcedPostResponse = { [weak server] in
+                // The refusal means the session already ended elsewhere: the next read must
+                // reflect that rather than advertising the ended workout as active.
+                server?.activeWorkout = nil
+            }
+
+            await harness.launch()
+            await waitUntil { harness.model.pendingOfflineOperations.isEmpty }
+            XCTAssertTrue(
+                harness.model.pendingOfflineOperations.isEmpty,
+                "\(testCase.code) should settle the abandon"
+            )
+            XCTAssertNil(harness.model.activeWorkout)
+            XCTAssertNil(harness.model.offlineSyncError)
+            XCTAssertNil(try harness.captureStore.load().activeWorkout)
+            XCTAssertTrue(server.committed.isEmpty)
+        }
+    }
+
+    func testBackgroundInboxAppliesUpdateRemovalAndAbandonOptimistically() async throws {
+        let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        _ = try harness.captureStore.setActiveWorkout(
+            HandoffTestServer.decodeWorkout(Fixtures.workoutWithSet)
+        )
+        let connectivity = HandoffWatchConnectivity()
+        let inbox = WatchHandoffInbox(
+            store: harness.store,
+            captureStore: harness.captureStore,
+            connectivity: connectivity
+        )
+        let update = HandoffTestData.updateSetOperation()
+        let removal = HandoffTestData.removeSetOperation()
+        let abandon = HandoffTestData.abandonOperation()
+
+        inbox.handleUserInfo(HandoffTestData.message([update]))
+        var capture = try harness.captureStore.load()
+        let stored = try XCTUnwrap(capture.operations.last)
+        XCTAssertEqual(stored.operationId, update.operationId)
+        XCTAssertEqual(stored.kind, .updateSet)
+        XCTAssertEqual(stored.deviceId, HandoffTestData.watchDeviceID)
+        XCTAssertEqual(stored.deviceSeq, 10)
+        XCTAssertEqual(capture.activeWorkout?.sets?.first?.loadKg, 155)
+        XCTAssertEqual(capture.activeWorkout?.sets?.first?.reps, 5)
+
+        inbox.handleUserInfo(HandoffTestData.message([removal]))
+        capture = try harness.captureStore.load()
+        XCTAssertEqual(
+            capture.operations.map(\.operationId),
+            [update.operationId, removal.operationId]
+        )
+        XCTAssertTrue((capture.activeWorkout?.sets ?? []).isEmpty)
+        XCTAssertNil(capture.removedServerSetIds)
+
+        inbox.handleUserInfo(HandoffTestData.message([abandon]))
+        capture = try harness.captureStore.load()
+        XCTAssertEqual(
+            capture.operations.map(\.operationId),
+            [update.operationId, removal.operationId, abandon.operationId]
+        )
+        XCTAssertNil(
+            capture.activeWorkout,
+            "abandon clears the session while keeping earlier queued work"
+        )
+        XCTAssertNil(capture.removedServerSetIds)
+        XCTAssertEqual(connectivity.acks.count, 3)
+        XCTAssertEqual(connectivity.acks.map(\.status), [.accepted, .accepted, .accepted])
+        XCTAssertEqual(connectivity.acks.map(\.held), [true, true, true])
+        XCTAssertTrue(server.committed.isEmpty)
+
+        await harness.launch()
+        await waitUntil { harness.model.pendingOfflineOperations.isEmpty }
+        XCTAssertEqual(
+            server.committedKeys,
+            [update.operationId, removal.operationId, abandon.operationId]
+        )
+        XCTAssertNil(harness.model.activeWorkout)
+    }
+
+    func testBackgroundInboxDuplicateUpdateRemovalAndAbandonStoredOnce() throws {
+        let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        _ = try harness.captureStore.setActiveWorkout(
+            HandoffTestServer.decodeWorkout(Fixtures.workoutWithSet)
+        )
+        let connectivity = HandoffWatchConnectivity()
+        let inbox = WatchHandoffInbox(
+            store: harness.store,
+            captureStore: harness.captureStore,
+            connectivity: connectivity
+        )
+        let update = HandoffTestData.updateSetOperation()
+        let removal = HandoffTestData.removeSetOperation()
+        let abandon = HandoffTestData.abandonOperation()
+        for operation in [update, removal, abandon] {
+            let message = HandoffTestData.message([operation])
+            inbox.handleUserInfo(message)
+            inbox.handleUserInfo(message)
+        }
+        let capture = try harness.captureStore.load()
+        XCTAssertEqual(
+            capture.operations.map(\.operationId),
+            [update.operationId, removal.operationId, abandon.operationId]
+        )
+        XCTAssertNil(capture.activeWorkout)
+        XCTAssertEqual(connectivity.acks.count, 6)
+        XCTAssertEqual(
+            connectivity.acks.map(\.status),
+            Array(repeating: WatchHandoffAckStatus.accepted, count: 6)
+        )
+        XCTAssertEqual(
+            connectivity.acks.map(\.held),
+            Array(repeating: true, count: 6)
+        )
+    }
+
+    func testBackgroundInboxStorageFailureForUpdateRemovalAndAbandonReturnsRetry() throws {
+        let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        let blockedURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("watch-handoff-blocked-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: blockedURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: blockedURL) }
+        let blockedStore = OfflineCaptureStore(fileURL: blockedURL)
+        let connectivity = HandoffWatchConnectivity()
+        let inbox = WatchHandoffInbox(
+            store: harness.store, captureStore: blockedStore, connectivity: connectivity
+        )
+        let operations = [
+            HandoffTestData.updateSetOperation(),
+            HandoffTestData.removeSetOperation(),
+            HandoffTestData.abandonOperation(),
+        ]
+
+        inbox.handleUserInfo(HandoffTestData.message(operations))
+        let acks = connectivity.acks
+        XCTAssertEqual(acks.map(\.operationId), operations.map(\.operationId))
+        XCTAssertEqual(acks.map(\.status), [.retry, .retry, .retry])
+        XCTAssertFalse(acks.contains { $0.status == .accepted })
+    }
+
+    func testPendingAbandonCannotBeCancelled() async throws {
+        let server = HandoffTestServer()
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        let abandon = HandoffTestData.abandonOperation()
+        let entry = try XCTUnwrap(
+            abandon.outboxOperation(stampingOriginDeviceId: HandoffTestData.watchDeviceID)
+        )
+        _ = try harness.captureStore.record(entry)
+        let model = AppModel(
+            client: IOSAPIClient(transport: server),
+            tokens: InMemoryTokenStore(token: "token-abc"),
+            store: PairedStore(defaults: harness.defaults),
+            healthKitDefaults: harness.settings,
+            offlineStore: harness.captureStore,
+            phoneHealthKitWriter: FakePhoneHealthKitWorkoutWriter()
+        )
+
+        let cancelled = await model.cancelOfflineOperation(abandon.operationId)
+        XCTAssertFalse(cancelled)
+        XCTAssertEqual(
+            model.mutationError,
+            "The watch already ended this workout. The iPhone must finish discarding it."
+        )
+        XCTAssertEqual(
+            try harness.captureStore.load().operations.map(\.operationId),
+            [abandon.operationId]
+        )
+    }
+
+    func testConflictedAbandonCanBeDiscarded() async throws {
+        let server = HandoffTestServer(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        let abandon = HandoffTestData.abandonOperation()
+        let entry = try XCTUnwrap(
+            abandon.outboxOperation(stampingOriginDeviceId: HandoffTestData.watchDeviceID)
+        )
+        _ = try harness.captureStore.record(entry)
+        server.forcedPostResponse = (
+            pathContains: "/abandon",
+            status: 400,
+            body: Data(#"{"error":"invalid abandon","code":"validation_failed"}"#.utf8)
+        )
+
+        await harness.launch()
+        let queued = try XCTUnwrap(harness.model.pendingOfflineOperations.first)
+        XCTAssertEqual(queued.kind, .abandon)
+        XCTAssertEqual(queued.state, .conflict)
+        XCTAssertNotNil(harness.model.offlineSyncError)
+        XCTAssertNil(harness.model.activeWorkout)
+
+        let discarded = await harness.model.discardOfflineOperation(abandon.operationId)
+        XCTAssertTrue(discarded)
+        XCTAssertTrue(harness.model.pendingOfflineOperations.isEmpty)
+        XCTAssertNil(harness.model.offlineSyncError)
+        XCTAssertNil(harness.model.activeWorkout)
     }
 }

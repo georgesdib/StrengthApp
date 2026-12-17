@@ -5842,9 +5842,19 @@ final class AppModel: ObservableObject {
                 return try await holdHandoffFinish(
                     operation, body: finish, deviceID: deviceID
                 )
-            case .updateSet, .removeSet, .executionChange:
-                // The watch ledger never hands over phone-authored corrections, removals or plan
-                // changes; an unexpected one is malformed and must not be appended.
+            case .updateSet(let update):
+                return try holdHandoffUpdateSet(
+                    operation, body: update, deviceID: deviceID
+                )
+            case .removeSet(let removal):
+                return try holdHandoffRemoveSet(
+                    operation, body: removal, deviceID: deviceID
+                )
+            case .abandon:
+                return try await holdHandoffAbandon(operation, deviceID: deviceID)
+            case .executionChange:
+                // The watch ledger never hands over phone-authored plan changes; an unexpected
+                // one is malformed and must not be appended.
                 return .declined
             }
         } catch {
@@ -6077,29 +6087,105 @@ final class AppModel: ObservableObject {
         return .held(nil)
     }
 
+    /// Holds a watch correction, applying the corrected values to the matching phone row so the
+    /// wrist's view stays visible while the phone owns the replay. A correction for a row this
+    /// phone does not show is still owned durably and appended in FIFO order.
+    private func holdHandoffUpdateSet(
+        _ operation: WatchHandoffOperation,
+        body: UpdateSetRequest,
+        deviceID: String
+    ) throws -> WatchPairingCoordinator.HeldReply {
+        guard let entry = handoffEntry(operation, deviceID: deviceID) else { return .declined }
+        guard let workout = activeWorkout, workout.workoutId == operation.workoutId else {
+            offlineCapture = try offlineStore.record(entry)
+            isOffline = true
+            return .held(nil)
+        }
+        guard let sets = workout.sets,
+              let index = sets.firstIndex(where: { $0.setId == body.setId }) else {
+            offlineCapture = try offlineStore.record(entry)
+            isOffline = true
+            return .held(workout)
+        }
+        var corrected = sets
+        corrected[index] = sets[index].corrected(
+            loadKg: body.loadKg,
+            reps: body.reps,
+            rir: body.rir,
+            velocity: body.velocityMps
+        )
+        let updated = handoffWorkout(workout, sets: corrected)
+        offlineCapture = try offlineStore.record(entry, activeWorkout: updated)
+        activeWorkout = updated
+        // Match the phone's own queued correction so the row shows it as pending.
+        pendingSetCorrections.insert(body.setId)
+        isOffline = true
+        return .held(updated)
+    }
+
+    /// Holds a watch removal, dropping the row from the phone view at once.
+    ///
+    /// The removed server id is deliberately not recorded until the replay is acknowledged, so an
+    /// uncommitted removal never tells the watch to drop a row the server still holds.
+    private func holdHandoffRemoveSet(
+        _ operation: WatchHandoffOperation,
+        body: RemoveSetRequest,
+        deviceID: String
+    ) throws -> WatchPairingCoordinator.HeldReply {
+        guard let entry = handoffEntry(operation, deviceID: deviceID) else { return .declined }
+        guard let workout = activeWorkout, workout.workoutId == operation.workoutId else {
+            offlineCapture = try offlineStore.record(entry)
+            isOffline = true
+            return .held(nil)
+        }
+        let sets = (workout.sets ?? []).filter { $0.setId != body.setId }
+        let updated = handoffWorkout(workout, sets: sets)
+        offlineCapture = try offlineStore.record(entry, activeWorkout: updated)
+        activeWorkout = updated
+        pendingSetCorrections.remove(body.setId)
+        isOffline = true
+        return .held(updated)
+    }
+
+    /// Holds a watch abandon, clearing the ended session from the phone view while keeping every
+    /// earlier queued operation in FIFO order. The wrist owns the Health record for a session it
+    /// ended, so the phone writes none (D11), and the abandon settles only when the replay reaches
+    /// the server or finds the session already gone.
+    private func holdHandoffAbandon(
+        _ operation: WatchHandoffOperation,
+        deviceID: String
+    ) async throws -> WatchPairingCoordinator.HeldReply {
+        guard let entry = handoffEntry(operation, deviceID: deviceID) else { return .declined }
+        let activeBefore = activeWorkout
+        let endsCurrentSession = activeBefore == nil
+            || activeBefore?.workoutId == operation.workoutId
+        offlineCapture = try offlineStore.appendHandoffOperation(
+            entry, clearingActiveWorkoutFor: operation.workoutId
+        )
+        WorkoutLiveActivityController.shared.endWorkout(operation.workoutId)
+        if endsCurrentSession {
+            activeWorkout = nil
+            pendingSetCorrections = []
+            clearConsumedPlanState()
+            restTimer.dismiss()
+            activeExercises = []
+            persistActiveExercises()
+            recoveryIssue = nil
+            workoutRefreshGrace = false
+            await automation.handle(.ended, sessionID: operation.workoutId)
+        }
+        isOffline = true
+        return .held(nil)
+    }
+
     /// A copy of an optimistic workout with replaced sets or forms, keeping the watch provenance
-    /// (`ownerDeviceId`, `planRevision`) that `WorkoutDetail.replacing` drops.
+    /// (`ownerDeviceId`, `planRevision`, `lastActivityAt`) that `WorkoutDetail.replacing` drops.
     private func handoffWorkout(
         _ workout: WorkoutDetail,
         sets: [WorkoutSet]? = nil,
         forms: [WorkoutForm]? = nil
     ) -> WorkoutDetail {
-        WorkoutDetail(
-            workoutId: workout.workoutId,
-            prescriptionId: workout.prescriptionId,
-            forDate: workout.forDate,
-            sessionType: workout.sessionType,
-            status: workout.status,
-            plan: workout.plan,
-            sets: sets ?? workout.sets,
-            forms: forms ?? workout.forms,
-            elapsedSeconds: workout.elapsedSeconds,
-            sessionRpe: workout.sessionRpe,
-            startedAt: workout.startedAt,
-            ownerDeviceId: workout.ownerDeviceId,
-            planRevision: workout.planRevision,
-            lastActivityAt: workout.lastActivityAt
-        )
+        handoffWorkoutPreservingProvenance(workout, sets: sets, forms: forms)
     }
 
     /// The phone's outbox as the shared capture currently stores it. The background handoff inbox
@@ -6187,6 +6273,7 @@ final class AppModel: ObservableObject {
             // Snapshot once, as before; the position lets an add-set see the earlier queued sets
             // that will be committed ahead of it when it decides its index.
             let replaySnapshot = pendingOfflineOperations
+            var settledSatisfiedAbandon = false
             for (position, operation) in replaySnapshot.enumerated() {
                 // Only pending entries replay. A failed or conflicting entry is surfaced for the
                 // athlete to retry or discard; a legacy non-pending state is skipped, never allowed
@@ -6203,6 +6290,13 @@ final class AppModel: ObservableObject {
                         error: "The workout is no longer active on the server, so this finish was not needed."
                     )
                     continue
+                }
+                if sessionCompletedElsewhere, operation.kind == .abandon {
+                    // The pre-check already sees no active session, so the discard is satisfied:
+                    // settle it locally instead of sending a request that can only fail.
+                    try await settleAbandonedOperation(operation)
+                    settledSatisfiedAbandon = true
+                    break
                 }
                 // A never-attempted add-set may collide with a set the phone already knows (for
                 // example one written by the background inbox while the watch's view was stale).
@@ -6250,6 +6344,11 @@ final class AppModel: ObservableObject {
                 }
             }
             finishOfflineSync()
+            if settledSatisfiedAbandon {
+                await refresh()
+                await loadHistory(reset: true)
+                return
+            }
         } catch {
             isOffline = true
             offlineSyncError = message(for: error)
@@ -6454,29 +6553,43 @@ final class AppModel: ObservableObject {
             pushExecutionToWatch()
             return false
         case .updateSet(let body):
-            let updated = try await client.updateSet(
-                workoutId: operation.workoutId,
-                body: body,
-                session: session,
-                idempotencyKey: operation.operationId
-            )
-            pendingSetCorrections.remove(body.setId)
-            try acknowledgeOperation(operation.operationId, with: updated)
-            return false
+            // The outbox owns this retry, not the phone's mutation journal; a leftover journal
+            // entry with the same key could conflict on byte-different JSON and strand the entry.
+            client.discardPendingOperation(operation.operationId)
+            do {
+                let updated = try await client.updateSet(
+                    workoutId: operation.workoutId,
+                    body: body,
+                    session: session,
+                    idempotencyKey: operation.operationId
+                )
+                pendingSetCorrections.remove(body.setId)
+                try acknowledgeOperation(operation.operationId, with: updated)
+                return false
+            } catch {
+                client.discardPendingOperation(operation.operationId)
+                throw error
+            }
         case .removeSet(let body):
-            let updated = try await client.removeSet(
-                workoutId: operation.workoutId,
-                body: body,
-                session: session,
-                idempotencyKey: operation.operationId
-            )
-            pendingSetCorrections.remove(body.setId)
-            try acknowledgeOperation(
-                operation.operationId, with: updated, notingRemovedSetId: body.setId
-            )
-            // A union cannot express the deletion: the wrist drops the row only when told.
-            _ = pushExecutionToWatch(addingRemovedSetIds: [body.setId])
-            return false
+            client.discardPendingOperation(operation.operationId)
+            do {
+                let updated = try await client.removeSet(
+                    workoutId: operation.workoutId,
+                    body: body,
+                    session: session,
+                    idempotencyKey: operation.operationId
+                )
+                pendingSetCorrections.remove(body.setId)
+                try acknowledgeOperation(
+                    operation.operationId, with: updated, notingRemovedSetId: body.setId
+                )
+                // A union cannot express the deletion: the wrist drops the row only when told.
+                _ = pushExecutionToWatch(addingRemovedSetIds: [body.setId])
+                return false
+            } catch {
+                client.discardPendingOperation(operation.operationId)
+                throw error
+            }
         case .executionEvents(let events):
             _ = try await client.submitExecutionEvents(
                 workoutId: operation.workoutId,
@@ -6521,7 +6634,62 @@ final class AppModel: ObservableObject {
                 offlineSyncError = "The workout finished on the server, but some local operations still need attention."
             }
             return !onlyOwedTelemetry
+        case .abandon:
+            // The outbox owns this retry, not the phone's mutation journal.
+            client.discardPendingOperation(operation.operationId)
+            do {
+                _ = try await client.abandonWorkout(
+                    workoutId: operation.workoutId,
+                    session: session,
+                    idempotencyKey: operation.operationId
+                )
+            } catch {
+                client.discardPendingOperation(operation.operationId)
+                // A discard of a session the server has already ended or no longer knows is
+                // already satisfied; settling it avoids stranding a conflict the athlete can
+                // never resolve.
+                let alreadySatisfied: Bool
+                if let api = error as? APIError {
+                    alreadySatisfied = ["workout_not_active", "workout_not_found"]
+                        .contains(api.code ?? "")
+                } else {
+                    alreadySatisfied = false
+                }
+                guard alreadySatisfied else { throw error }
+            }
+            try await settleAbandonedOperation(operation)
+            return true
         }
+    }
+
+    /// Applies the local aftermath of an abandon the server accepted or no longer needs.
+    ///
+    /// The abandon entry and the ended session snapshot leave the capture while every earlier
+    /// pending operation stays queued; only the ended workout clears. The Live Activity, consumed
+    /// plan state, pending correction marks and rest timer follow the session out, and the watch
+    /// owns the Health record for a session it ended (D11).
+    private func settleAbandonedOperation(_ operation: OfflineOperation) async throws {
+        let activeBefore = activeWorkout
+        let endsCurrentSession = activeBefore == nil
+            || activeBefore?.workoutId == operation.workoutId
+        offlineCapture = try offlineStore.perform { capture in
+            capture.operations.removeAll { $0.operationId == operation.operationId }
+            if capture.activeWorkout?.workoutId == operation.workoutId {
+                capture.activeWorkout = nil
+                capture.removedServerSetIds = nil
+            }
+        }
+        WorkoutLiveActivityController.shared.endWorkout(operation.workoutId)
+        guard endsCurrentSession else { return }
+        activeWorkout = nil
+        pendingSetCorrections = []
+        clearConsumedPlanState()
+        restTimer.dismiss()
+        activeExercises = []
+        persistActiveExercises()
+        recoveryIssue = nil
+        workoutRefreshGrace = false
+        await automation.handle(.ended, sessionID: operation.workoutId)
     }
 
     /// Apply the replay policy for one failed operation. Returns true when replay must stop.
@@ -6730,6 +6898,13 @@ final class AppModel: ObservableObject {
             $0.operationId == operationId
         }), operation.isCancellable else {
             mutationError = "Only unsent offline work can be cancelled."
+            return false
+        }
+        if operation.kind == .abandon {
+            // The watch already ended its session and dropped its own copy when it accepted the
+            // held acknowledgement; cancelling the phone's queued discard would leave the server
+            // session open with no device left to close it.
+            mutationError = "The watch already ended this workout. The iPhone must finish discarding it."
             return false
         }
         do {

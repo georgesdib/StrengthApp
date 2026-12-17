@@ -125,6 +125,29 @@ final class WatchSessionController: NSObject, ObservableObject {
         return try? JSONDecoder().decode(WatchPlanCache.self, from: data)
     }
 
+    /// Writes a full plan snapshot to the cache file in the same JSON shape `cachedPlan()` reads.
+    /// Used when the watch reads a ready plan from its own server session, so a later launch (or
+    /// the execution engine in this launch) can start locally from that plan. Best effort: a
+    /// failed write only means the next refresh or phone push has to store it again.
+    nonisolated static func storeCachedPlan(_ cache: WatchPlanCache) {
+        guard let data = try? JSONEncoder().encode(cache) else { return }
+        let url = planCacheURL
+        do {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try data.write(to: url, options: .atomic)
+        } catch {
+            // Best effort: the next refresh or phone push can store the snapshot again.
+        }
+    }
+
+    /// Removes the plan cache file when the server definitively says there is no usable plan.
+    nonisolated static func clearCachedPlan() {
+        try? FileManager.default.removeItem(at: planCacheURL)
+    }
+
     var isPhoneReachable: Bool { session?.isReachable ?? false }
 
     /// The last status sent, so an unchanged one is not queued again. The exercise visits are
@@ -340,7 +363,13 @@ final class WatchSessionController: NSObject, ObservableObject {
     /// when support changes. A revoked or missing pairing is never told to advertise support.
     private func applyHandoffCapability(_ capability: WatchHandoffCapability) {
         guard let stored = store.stored, !stored.revoked else { return }
-        let changed = handoffCapability?.supported != capability.supported
+        let previous = handoffCapability
+        // Either the support flag or the advertised operation set gaining or losing a kind must
+        // notify the execution controller: a phone update from the baseline set to the full set
+        // keeps `supported` true but newly enables corrections, removals and handoff abandons.
+        let changed = previous?.supported != capability.supported
+            || WatchHandoffOperationSupport.operations(in: previous)
+                != WatchHandoffOperationSupport.operations(in: capability)
         handoffCapability = capability
         if let data = try? JSONEncoder().encode(capability) {
             UserDefaults.standard.set(data, forKey: Self.handoffCapabilityKey)
@@ -482,6 +511,13 @@ extension WatchSessionController: WatchHandoffTransport {
     var supportsDurableHandoff: Bool {
         guard let stored = store.stored, !stored.revoked, store.hasToken else { return false }
         return handoffCapability?.supported == true
+    }
+
+    /// The handoff operations this watch may send for the persisted phone capability. A phone
+    /// build from before WP4 advertises no operation list and gets the baseline set, so a mixed
+    /// pair keeps the v1 durable handoff and never sends a body the older receiver would reject.
+    var supportedHandoffOperations: Set<WatchRelayOperation> {
+        WatchHandoffOperationSupport.operations(in: handoffCapability)
     }
 
     /// Queues one operation as a user-info transfer, or holds it until activation completes.

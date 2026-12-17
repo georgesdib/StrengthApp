@@ -24,6 +24,7 @@ struct WatchTodayView: View {
                 Text(dateLabel)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                pendingStatus
                 content
             }
         }
@@ -79,6 +80,35 @@ struct WatchTodayView: View {
     }
 
     // MARK: - What there is to start
+
+    /// Minimal ledger hint for a relaunched or discarded session: pending work (for example an
+    /// abandon waiting for the phone) stays visible and retryable from Today, with no new screen.
+    @ViewBuilder
+    private var pendingStatus: some View {
+        if execution.hasPendingOperations {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(execution.pendingCount > 0
+                    ? "\(execution.pendingCount) waiting to sync"
+                    : "Waiting to sync")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                Button("Retry") {
+                    Task { await execution.flushNow() }
+                }
+                .font(.footnote)
+                .accessibilityIdentifier("watch-today-retry")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("watch-today-pending")
+        }
+        if let error = execution.lastError, !error.isEmpty {
+            Text(error)
+                .font(.caption2)
+                .foregroundStyle(.red)
+                .multilineTextAlignment(.leading)
+                .accessibilityIdentifier("watch-today-error")
+        }
+    }
 
     @ViewBuilder
     private var content: some View {
@@ -187,11 +217,6 @@ struct WatchTodayView: View {
             .buttonStyle(.borderedProminent)
             .disabled(execution.isWorking || plan.issuedPlanID.isEmpty)
             .accessibilityIdentifier("watch-start")
-            if let error = execution.lastError {
-                Text(error)
-                    .font(.caption2)
-                    .foregroundStyle(.red)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

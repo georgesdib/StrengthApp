@@ -103,9 +103,9 @@ public struct WatchHandoffOperation: Codable, Equatable, Sendable, Identifiable 
 public extension WatchHandoffOperation {
     /// Builds the wire operation for a replayable watch ledger entry.
     ///
-    /// Returns nil when the entry has no watch-authored handoff representation (a correction,
-    /// removal, execution change or bootstrap). `enrichingEvents` lets the engine attach the
-    /// acknowledged server set id to completion events, exactly as its live flush does.
+    /// Returns nil when the entry has no watch-authored handoff representation (an execution
+    /// change or bootstrap). `enrichingEvents` lets the engine attach the acknowledged server set
+    /// id to completion events, exactly as its live flush does.
     static func make(
         from entry: OfflineOperation,
         fallbackDeviceId: String?,
@@ -122,6 +122,12 @@ public extension WatchHandoffOperation {
         case .addSet(let body):
             relayOperation = .addSet
             payload = WatchHandoffCoding.encodeSnakeCase(body)
+        case .updateSet(let body):
+            relayOperation = .updateSet
+            payload = WatchHandoffCoding.encodeSnakeCase(body)
+        case .removeSet(let body):
+            relayOperation = .removeSet
+            payload = WatchHandoffCoding.encodeSnakeCase(body)
         case .executionEvents(let events):
             relayOperation = .executionEvents
             let enriched = events.map { enrichingEvents?($0) ?? $0 }
@@ -134,7 +140,10 @@ public extension WatchHandoffOperation {
         case .completeWorkout(let body):
             relayOperation = .finish
             payload = WatchHandoffCoding.encodeSnakeCase(body)
-        case .updateSet, .removeSet, .executionChange:
+        case .abandon:
+            relayOperation = .abandon
+            payload = nil
+        case .executionChange:
             return nil
         }
         return WatchHandoffOperation(
@@ -159,6 +168,14 @@ public extension WatchHandoffOperation {
     /// `stampingOriginDeviceId` fills an add-set's origin when the watch ledger entry predates the
     /// origin stamp; the phone is the authenticated committer and validates provenance.
     func decodedBody(stampingOriginDeviceId: String? = nil) -> OfflineOperationBody? {
+        switch operation {
+        case .abandon:
+            return .abandon
+        case .bootstrap:
+            return nil
+        default:
+            break
+        }
         guard let payload else { return nil }
         switch operation {
         case .start:
@@ -172,6 +189,12 @@ public extension WatchHandoffOperation {
                 body = body.withOriginDeviceId(stampingOriginDeviceId)
             }
             return .addSet(body)
+        case .updateSet:
+            return WatchHandoffCoding.decodeSnakeCase(UpdateSetRequest.self, from: payload)
+                .map(OfflineOperationBody.updateSet)
+        case .removeSet:
+            return WatchHandoffCoding.decodeSnakeCase(RemoveSetRequest.self, from: payload)
+                .map(OfflineOperationBody.removeSet)
         case .executionEvents:
             guard let request = WatchHandoffCoding.decodeSnakeCase(
                 ExecutionEventsRequest.self, from: payload
@@ -366,15 +389,20 @@ public struct WatchHandoffCapability: Codable, Equatable, Sendable {
     public let version: Int
     public let supported: Bool
     public let deviceId: String?
+    /// The handoff operation kinds this phone can receive. Optional so a capability advertised by
+    /// a build before WP4 still decodes and falls back to the baseline v1 operation set.
+    public let operations: [String]?
 
     public init(
         supported: Bool = true,
         deviceId: String? = nil,
+        operations: [String]? = nil,
         version: Int = WatchHandoffCapability.currentVersion
     ) {
         self.version = version
         self.supported = supported
         self.deviceId = deviceId
+        self.operations = operations
     }
 
     public var message: [String: Any]? {
@@ -394,6 +422,35 @@ public struct WatchHandoffCapability: Codable, Equatable, Sendable {
             return nil
         }
         return capability
+    }
+}
+
+/// The handoff operation set the phone advertises. A phone build before WP4 supported the
+/// baseline set only; WP4 adds corrections, removals and abandon. A nil `operations` list in a
+/// capability is treated as the baseline, so a mixed pair keeps the v1 durable handoff and never
+/// sends an operation the older phone would reject.
+public enum WatchHandoffOperationSupport {
+    /// Operations the WP1/WP2 phone receiver understands.
+    public static let baseline: Set<WatchRelayOperation> = [
+        .start, .addSet, .executionEvents, .finish, .rateForm,
+    ]
+
+    /// Operations the WP4 phone receiver understands.
+    public static let full: Set<WatchRelayOperation> = baseline.union([
+        .abandon, .updateSet, .removeSet,
+    ])
+
+    /// The operation set a capability advertises; a missing list means the baseline set.
+    public static func operations(
+        in capability: WatchHandoffCapability?
+    ) -> Set<WatchRelayOperation> {
+        guard let names = capability?.operations else { return baseline }
+        return Set(names.compactMap(WatchRelayOperation.init(rawValue:)))
+    }
+
+    /// The stable wire names for an operation set.
+    public static func names(_ operations: Set<WatchRelayOperation>) -> [String] {
+        operations.map(\.rawValue).sorted()
     }
 }
 
@@ -472,9 +529,20 @@ public protocol WatchHandoffTransport: AnyObject {
     /// watch keeps the live relay as its only phone path.
     var supportsDurableHandoff: Bool { get }
 
+    /// The handoff operation kinds the phone advertised. A phone build with a capability but no
+    /// operation list supports the baseline set only.
+    var supportedHandoffOperations: Set<WatchRelayOperation> { get }
+
     /// Queues one user-info transfer. The system owns delivery while the phone is unreachable.
     func sendHandoffUserInfo(_ userInfo: [String: Any])
 
     /// Queues one file transfer holding an ordered envelope batch.
     func sendHandoffFile(_ data: Data, metadata: [String: Any])
+}
+
+public extension WatchHandoffTransport {
+    /// The baseline operation set, for transports and tests that do not model capability details.
+    var supportedHandoffOperations: Set<WatchRelayOperation> {
+        WatchHandoffOperationSupport.baseline
+    }
 }

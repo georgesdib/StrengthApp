@@ -3,10 +3,12 @@ import Foundation
 /// One watch operation relayed through the phone. The watch token and the watch's original
 /// operation id travel with the request so the server's ownership and idempotency checks see the
 /// watch as the execution device and a retry cannot duplicate a write.
-public enum WatchRelayOperation: String, Codable, Sendable {
+public enum WatchRelayOperation: String, Codable, Sendable, Hashable {
     case bootstrap
     case start
     case addSet
+    case updateSet
+    case removeSet
     case executionEvents
     case finish
     case abandon

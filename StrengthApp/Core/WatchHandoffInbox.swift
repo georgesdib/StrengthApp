@@ -119,7 +119,7 @@ enum WatchHandoffAckFactory {
     /// return an event acknowledgement, so it is never stuffed into the ack's result field.
     private static func carriesWorkoutDetail(_ operation: WatchRelayOperation) -> Bool {
         switch operation {
-        case .start, .addSet, .finish, .abandon, .rateForm:
+        case .start, .addSet, .updateSet, .removeSet, .finish, .abandon, .rateForm:
             return true
         case .bootstrap, .executionEvents:
             return false
@@ -154,6 +154,83 @@ private extension WatchHandoffAck {
             acknowledgedAt: acknowledgedAt,
             version: version
         )
+    }
+}
+
+// MARK: - Shared handoff ledger helpers
+
+/// A copy of an optimistic handoff workout with replaced sets or forms that keeps the watch
+/// provenance (`ownerDeviceId`, `planRevision`, `lastActivityAt`) that `WorkoutDetail.replacing`
+/// drops. Corrections and removals applied before the server confirms them must retain the
+/// provenance of the session the watch started.
+func handoffWorkoutPreservingProvenance(
+    _ workout: WorkoutDetail,
+    sets: [WorkoutSet]? = nil,
+    forms: [WorkoutForm]? = nil
+) -> WorkoutDetail {
+    WorkoutDetail(
+        workoutId: workout.workoutId,
+        prescriptionId: workout.prescriptionId,
+        forDate: workout.forDate,
+        sessionType: workout.sessionType,
+        status: workout.status,
+        plan: workout.plan,
+        sets: sets ?? workout.sets,
+        forms: forms ?? workout.forms,
+        elapsedSeconds: workout.elapsedSeconds,
+        sessionRpe: workout.sessionRpe,
+        startedAt: workout.startedAt,
+        ownerDeviceId: workout.ownerDeviceId,
+        planRevision: workout.planRevision,
+        lastActivityAt: workout.lastActivityAt
+    )
+}
+
+extension OfflineCaptureStore {
+    /// Atomically appends one handoff entry and clears the ended workout snapshot while keeping
+    /// every earlier queued operation.
+    ///
+    /// A watch abandon must end the phone's optimistic view the moment the phone takes ownership,
+    /// but `record(_:activeWorkout:)` cannot append and clear a snapshot in one write and the
+    /// private append also fills provenance and enforces the queue cap. This mirrors that append
+    /// for the one operation that also clears `activeWorkout`; a storage failure leaves the
+    /// capture untouched so the acknowledgement becomes `retry`.
+    func appendHandoffOperation(
+        _ operation: OfflineOperation,
+        clearingActiveWorkoutFor workoutId: String
+    ) throws -> OfflineCapture {
+        try perform { capture in
+            guard !capture.operations.contains(where: {
+                $0.operationId == operation.operationId
+            }) else {
+                throw OfflineCaptureStoreError.invalidOperation(
+                    "Operation \(operation.operationId) is already queued."
+                )
+            }
+            try OfflineCaptureStore.validateOperation(operation, against: capture)
+            guard capture.operations.count < OfflineCaptureStore.maxOperations else {
+                throw OfflineCaptureStoreError.full
+            }
+            var entry = operation
+            if entry.deviceSeq == nil {
+                entry.deviceSeq = (capture.operations.compactMap(\.deviceSeq).max() ?? -1) + 1
+            }
+            if entry.createdAtLocal == nil { entry.createdAtLocal = entry.createdAt }
+            if entry.ackState == nil { entry.ackState = .pending }
+            if entry.deviceId == nil { entry.deviceId = capture.session?.deviceId }
+            if entry.clockOffsetSeconds == nil {
+                entry.clockOffsetSeconds = capture.session?.clockOffsetSeconds
+            }
+            if entry.planWatermark == nil {
+                entry.planWatermark = capture.session?.execution?.watermark
+            }
+            if entry.kind == .abandon { capture.lastCompletedWorkoutId = nil }
+            capture.operations.append(entry)
+            if capture.activeWorkout?.workoutId == workoutId {
+                capture.activeWorkout = nil
+                capture.removedServerSetIds = nil
+            }
+        }
     }
 }
 
@@ -268,7 +345,6 @@ final class WatchHandoffInbox {
             }
             guard let entry = outboxEntry(for: operation, senderId: senderId, capture: capture) else {
                 let unsupported = operation.operation == .bootstrap
-                    || operation.operation == .abandon
                 sendAck(
                     WatchHandoffAckFactory.rejected(
                         operation.operationId,
@@ -284,7 +360,20 @@ final class WatchHandoffInbox {
                 continue
             }
             do {
-                capture = try captureStore.record(entry)
+                switch entry.body {
+                case .abandon:
+                    capture = try captureStore.appendHandoffOperation(
+                        entry, clearingActiveWorkoutFor: entry.workoutId
+                    )
+                case .updateSet, .removeSet:
+                    if let updated = optimisticWorkout(for: entry, in: capture) {
+                        capture = try captureStore.record(entry, activeWorkout: updated)
+                    } else {
+                        capture = try captureStore.record(entry)
+                    }
+                default:
+                    capture = try captureStore.record(entry)
+                }
                 sendAck(
                     WatchHandoffAckFactory.acceptedHeld(operation.operationId), link: link
                 )
@@ -320,7 +409,8 @@ final class WatchHandoffInbox {
             localSetId = nextLocalSetId(in: capture)
         case .rateForm:
             localFormId = nextLocalFormId(in: capture)
-        default:
+        case .start, .updateSet, .removeSet, .executionEvents, .completeWorkout, .abandon,
+             .executionChange:
             break
         }
         guard var entry = operation.outboxOperation(
@@ -334,6 +424,39 @@ final class WatchHandoffInbox {
             entry.body = .addSet(addSet.withOriginDeviceId(deviceID))
         }
         return entry
+    }
+
+    /// The capture's active workout with one correction or removal applied, keeping its watch
+    /// provenance. Nil leaves the snapshot alone (append-only) when no matching workout or set is
+    /// present, which is the same state the phone can honestly show before a replay.
+    private func optimisticWorkout(
+        for entry: OfflineOperation,
+        in capture: OfflineCapture
+    ) -> WorkoutDetail? {
+        guard let workout = capture.activeWorkout,
+              workout.workoutId == entry.workoutId else { return nil }
+        switch entry.body {
+        case .updateSet(let body):
+            guard var sets = workout.sets,
+                  let index = sets.firstIndex(where: { $0.setId == body.setId }) else {
+                return nil
+            }
+            sets[index] = sets[index].corrected(
+                loadKg: body.loadKg,
+                reps: body.reps,
+                rir: body.rir,
+                velocity: body.velocityMps
+            )
+            return handoffWorkoutPreservingProvenance(workout, sets: sets)
+        case .removeSet(let body):
+            guard let sets = workout.sets,
+                  sets.contains(where: { $0.setId == body.setId }) else { return nil }
+            return handoffWorkoutPreservingProvenance(
+                workout, sets: sets.filter { $0.setId != body.setId }
+            )
+        default:
+            return nil
+        }
     }
 
     /// The phone-local negative set id that does not collide with any queued operation.

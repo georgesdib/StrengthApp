@@ -592,7 +592,10 @@ final class WatchPairingCoordinator: ObservableObject {
         guard let connectivity = handoffConnectivity(),
               let message = WatchHandoffCapability(
                   supported: true,
-                  deviceId: link?.deviceID
+                  deviceId: link?.deviceID,
+                  operations: WatchHandoffOperationSupport.names(
+                      WatchHandoffOperationSupport.full
+                  )
               ).message else { return }
         connectivity.transferUserInfo(message)
     }
@@ -1335,7 +1338,6 @@ final class WatchPairingCoordinator: ObservableObject {
         let deviceID = operation.deviceId ?? senderId
         guard operation.decodedBody(stampingOriginDeviceId: deviceID) != nil else {
             let unsupported = operation.operation == .bootstrap
-                || operation.operation == .abandon
             return WatchHandoffAckFactory.rejected(
                 operation.operationId,
                 code: unsupported
@@ -1519,15 +1521,20 @@ final class WatchPairingCoordinator: ObservableObject {
     ///
     /// A handoff operation can be re-sent after a lost acknowledgement; the server answers with
     /// the stored receipt, which can be older than the phone's own later state. Adopting that
-    /// receipt for a start or set would drop newer sets or form ratings, so an older in-progress
-    /// receipt leaves the view alone.
+    /// receipt for a start, set or correction would drop newer sets or form ratings, so an older
+    /// in-progress receipt leaves the view alone. A removal is expected to shrink the set list, so
+    /// it is compared with the removed row taken out: a receipt that also lacks newer rows is
+    /// still rejected rather than replacing the view.
     private func shouldAdoptRelayedWorkout(
         _ receipt: WorkoutDetail,
-        operation: WatchRelayOperation
+        operation: WatchRelayOperation,
+        removedSetId: Int? = nil
     ) -> Bool {
         switch operation {
-        case .start, .addSet:
+        case .start, .addSet, .updateSet:
             break
+        case .removeSet:
+            guard removedSetId != nil else { return true }
         default:
             return true
         }
@@ -1543,11 +1550,11 @@ final class WatchPairingCoordinator: ObservableObject {
             return false
         }
         let receiptSetIds = Set((receipt.sets ?? []).compactMap(\.setId))
-        let currentSetIds = Set((current.sets ?? []).compactMap(\.setId))
+        var expectedCurrentSetIds = Set((current.sets ?? []).compactMap(\.setId))
+        if let removedSetId { expectedCurrentSetIds.remove(removedSetId) }
         let receiptFormIds = Set((receipt.forms ?? []).compactMap(\.formId))
         let currentFormIds = Set((current.forms ?? []).compactMap(\.formId))
-        let setsRegressed = (current.sets?.count ?? 0) > (receipt.sets?.count ?? 0)
-            && receiptSetIds.isSubset(of: currentSetIds)
+        let setsRegressed = !expectedCurrentSetIds.isSubset(of: receiptSetIds)
         let formsRegressed = (current.forms?.count ?? 0) > (receipt.forms?.count ?? 0)
             && receiptFormIds.isSubset(of: currentFormIds)
         return !(setsRegressed || formsRegressed)
@@ -1595,6 +1602,14 @@ final class WatchPairingCoordinator: ObservableObject {
                 )
             case .addSet:
                 return try await relayAddSet(
+                    request, session: commitSession, coders: coders, handoff: handoff
+                )
+            case .updateSet:
+                return try await relayUpdateSet(
+                    request, session: commitSession, coders: coders, handoff: handoff
+                )
+            case .removeSet:
+                return try await relayRemoveSet(
                     request, session: commitSession, coders: coders, handoff: handoff
                 )
             case .executionEvents:
@@ -1651,6 +1666,12 @@ final class WatchPairingCoordinator: ObservableObject {
             let senderId = handoffSenderId ?? handoff.deviceId ?? link?.deviceID ?? ""
             switch await hold(handoff, senderId) {
             case .held(let detail):
+                // The phone's outbox now owns the retry; a journal entry from the failed relay
+                // attempt would be a second owner and could replay with a differently encoded
+                // body, so drop it before acknowledging the watch.
+                if let key = request.idempotencyKey {
+                    client.discardPendingOperation(key)
+                }
                 onHandoffOperationAccepted?()
                 return relayHeld(request, payload: detail.flatMap { coders.encode($0) })
             case .declined:
@@ -1702,9 +1723,11 @@ final class WatchPairingCoordinator: ObservableObject {
             // The phone cannot build the completed workout — its totals are the server's — so the
             // acknowledgement says "owned" and the watch keeps its local finished state.
             return relayHeld(request, payload: nil)
-        case .start, .abandon:
-            // A start binds at first sync through the watch's own queue (D13), and an abandon is
-            // the safety valve that only means something once the server hears it.
+        case .start, .abandon, .updateSet, .removeSet:
+            // A start binds at first sync through the watch's own queue (D13), an abandon is the
+            // safety valve that only means something once the server hears it, and a correction
+            // or removal relayed live has no per-kind hold callback: the watch keeps its ledger
+            // entry and the durable handoff retries it with its original identity.
             return nil
         }
     }
@@ -1838,6 +1861,79 @@ final class WatchPairingCoordinator: ObservableObject {
             )
         }
         if handoff == nil || shouldAdoptRelayedWorkout(value, operation: .addSet) {
+            onRelayedWorkout?(value)
+        }
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays a correction to a server-confirmed set. The watch keeps the set's server identity
+    /// and the phone commits with its own credential and the watch's original idempotency key.
+    private func relayUpdateSet(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders,
+        handoff: WatchHandoffOperation? = nil
+    ) async throws -> WatchRelayResponse {
+        guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
+            throw APIError.http(
+                status: 400, message: "update-set relay is incomplete", fields: [:]
+            )
+        }
+        let body = try coders.payload(UpdateSetRequest.self, from: request)
+        // The watch operation's retry is owned by the handoff or the outbox, never the phone's
+        // mutation journal; dropping any journal entry for this key keeps one owner and avoids a
+        // journal conflict if the outbox later re-encodes the same body.
+        client.discardPendingOperation(key)
+        let value: WorkoutDetail
+        do {
+            value = try await client.updateSet(
+                workoutId: workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: key
+            )
+        } catch {
+            client.discardPendingOperation(key)
+            throw error
+        }
+        if handoff == nil || shouldAdoptRelayedWorkout(value, operation: .updateSet) {
+            onRelayedWorkout?(value)
+        }
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays a removal of a server-confirmed set. The watch keeps the operation identity and the
+    /// phone commits with its own credential; a removal the phone adopts is already absent from
+    /// the server snapshot it returns.
+    private func relayRemoveSet(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders,
+        handoff: WatchHandoffOperation? = nil
+    ) async throws -> WatchRelayResponse {
+        guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
+            throw APIError.http(
+                status: 400, message: "remove-set relay is incomplete", fields: [:]
+            )
+        }
+        let body = try coders.payload(RemoveSetRequest.self, from: request)
+        client.discardPendingOperation(key)
+        let value: WorkoutDetail
+        do {
+            value = try await client.removeSet(
+                workoutId: workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: key
+            )
+        } catch {
+            client.discardPendingOperation(key)
+            throw error
+        }
+        if handoff == nil
+            || shouldAdoptRelayedWorkout(
+                value, operation: .removeSet, removedSetId: body.setId
+            ) {
             onRelayedWorkout?(value)
         }
         return relaySuccess(request, payload: coders.encode(value))

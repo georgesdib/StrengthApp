@@ -141,6 +141,91 @@ final class WatchHandoffRoundTripTests: XCTestCase {
                        "the second request replayed the stored receipt")
     }
 
+    func testWatchCorrectionRemovalAndAbandonRoundTripThroughThePhone() async throws {
+        let server = RoundTripServer(baseURL: baseURL)
+        let (engine, coordinator, _, _) = makeStack(server: server)
+        defer { coordinator.stop() }
+        let session = watchSession()
+
+        let started = await engine.start(issuedPlanID: "plan-1", session: session)
+        XCTAssertTrue(started)
+        await waitFor("the start acknowledgement") {
+            engine.pending.isEmpty && engine.pendingCount == 0
+        }
+        try engine.selectItem(0)
+        try engine.beginSet(loadKg: 140, reps: 3)
+        _ = engine.recordSet(WatchExecutionEngine.SetEntry(
+            exerciseId: "competition_squat",
+            planItemIndex: 0,
+            setIndex: 1,
+            loadKg: 140,
+            reps: 3,
+            rir: 2,
+            velocityMps: 0.62
+        ))
+        await waitFor("the set acknowledgement") {
+            engine.pending.isEmpty && engine.pendingCount == 0
+        }
+        XCTAssertEqual(engine.lastConfirmedSetID, 42)
+
+        // A correction is queued in the watch ledger and committed by the phone, not by the wrist.
+        let correction = await engine.correctLastSet(
+            loadKg: 145,
+            reps: 3,
+            rir: 1,
+            velocityMps: 0.55,
+            session: session
+        )
+        XCTAssertNotEqual(correction, .credentialsMissing)
+        await waitFor("the correction acknowledgement") {
+            server.committedRoutes.contains { $0.path.hasSuffix("/update-set") }
+                && engine.pending.isEmpty
+        }
+        XCTAssertEqual(server.activeWorkout?.sets?.first { $0.setId == 42 }?.loadKg, 145)
+        XCTAssertEqual(server.activeWorkout?.sets?.first { $0.setId == 42 }?.rir, 1)
+        XCTAssertEqual(engine.workout?.sets?.first { $0.setId == 42 }?.loadKg, 145)
+        XCTAssertEqual(engine.lastConfirmedSetID, 42)
+
+        // A removal drops the row optimistically and the phone commits the tombstone.
+        let removal = await engine.removeLastSet(session: session)
+        XCTAssertNotEqual(removal, .credentialsMissing)
+        await waitFor("the removal acknowledgement") {
+            server.committedRoutes.contains { $0.path.hasSuffix("/remove-set") }
+                && engine.pending.isEmpty
+        }
+        XCTAssertEqual(server.activeWorkout?.sets?.count, 0)
+        XCTAssertEqual(engine.workout?.sets?.count, 0)
+        XCTAssertNil(engine.lastConfirmedSetID)
+
+        // Abandon is durable on the watch first and the phone closes the server session.
+        _ = await engine.discard(session: session)
+        await waitFor("the abandon acknowledgement") {
+            server.committedRoutes.contains { $0.path.hasSuffix("/abandon") }
+                && engine.pending.isEmpty
+        }
+        XCTAssertEqual(engine.phase, .abandoned)
+        XCTAssertNil(engine.workout)
+        XCTAssertNil(engine.sessionRecord)
+        XCTAssertEqual(server.activeWorkout?.status, "abandoned")
+
+        let routes = server.committedRoutes.map(\.path)
+        let correctionIndex = try XCTUnwrap(routes.firstIndex {
+            $0.hasSuffix("/update-set")
+        })
+        let removalIndex = try XCTUnwrap(routes.firstIndex {
+            $0.hasSuffix("/remove-set")
+        })
+        let abandonIndex = try XCTUnwrap(routes.firstIndex {
+            $0.hasSuffix("/abandon")
+        })
+        XCTAssertLessThan(correctionIndex, removalIndex)
+        XCTAssertLessThan(removalIndex, abandonIndex)
+        XCTAssertEqual(
+            server.committedRoutes.filter { $0.path.hasSuffix("/abandon") }.count, 1,
+            "abandon commits exactly once"
+        )
+    }
+
     // MARK: - Stack
 
     private func makeStack(
@@ -313,6 +398,7 @@ private final class RoundTripConnectivity: WatchConnectivitySession {
 private final class RoundTripBridge: WatchHandoffTransport {
     weak var coordinator: WatchPairingCoordinator?
     var supportsDurableHandoff = true
+    var supportedHandoffOperations: Set<WatchRelayOperation> = WatchHandoffOperationSupport.full
     private(set) var envelopes: [WatchHandoffEnvelope] = []
 
     func sendHandoffUserInfo(_ userInfo: [String: Any]) {
@@ -355,7 +441,7 @@ private final class RoundTripServer: HTTPTransport {
     private(set) var committed: [Committed] = []
     private(set) var receipts: [String: Receipt] = [:]
     private(set) var postKeys: [String] = []
-    private var activeWorkout: WorkoutDetail?
+    private(set) var activeWorkout: WorkoutDetail?
     private var nextSetId = 42
     private let plan: PrescriptionPlan
     private let encoder: JSONEncoder
@@ -503,6 +589,54 @@ private final class RoundTripServer: HTTPTransport {
             )
             activeWorkout = completed
             return (200, try encode(completed))
+        case "/api/ios/v1/workouts/workout-1/update-set":
+            let request = try decoder.decode(UpdateSetRequest.self, from: body)
+            guard let current = activeWorkout else {
+                return (409, Data(#"{"error":"no active workout","code":"workout_not_active"}"#.utf8))
+            }
+            let sets = (current.sets ?? []).map { set -> WorkoutSet in
+                guard set.setId == request.setId else { return set }
+                return set.corrected(
+                    loadKg: request.loadKg,
+                    reps: request.reps,
+                    rir: request.rir,
+                    velocity: request.velocityMps
+                )
+            }
+            let updated = current.replacing(sets: sets)
+            activeWorkout = updated
+            return (200, try encode(updated))
+        case "/api/ios/v1/workouts/workout-1/remove-set":
+            let request = try decoder.decode(RemoveSetRequest.self, from: body)
+            guard let current = activeWorkout else {
+                return (409, Data(#"{"error":"no active workout","code":"workout_not_active"}"#.utf8))
+            }
+            let updated = current.replacing(sets: (current.sets ?? []).filter {
+                $0.setId != request.setId
+            })
+            activeWorkout = updated
+            return (200, try encode(updated))
+        case "/api/ios/v1/workouts/workout-1/abandon":
+            guard let current = activeWorkout else {
+                return (409, Data(#"{"error":"no active workout","code":"workout_not_active"}"#.utf8))
+            }
+            let abandoned = WorkoutDetail(
+                workoutId: current.workoutId,
+                prescriptionId: current.prescriptionId,
+                forDate: current.forDate,
+                sessionType: current.sessionType,
+                status: "abandoned",
+                plan: current.plan,
+                sets: current.sets,
+                forms: current.forms,
+                elapsedSeconds: current.elapsedSeconds,
+                sessionRpe: current.sessionRpe,
+                startedAt: current.startedAt,
+                ownerDeviceId: current.ownerDeviceId,
+                planRevision: current.planRevision
+            )
+            activeWorkout = abandoned
+            return (200, try encode(abandoned))
         default:
             return (404, Data(#"{"error":"not found"}"#.utf8))
         }

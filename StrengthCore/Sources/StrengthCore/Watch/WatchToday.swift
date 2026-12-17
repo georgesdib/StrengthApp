@@ -186,15 +186,61 @@ public enum WatchTodayMapper {
             .map { $0.prefix(1).uppercased() + $0.dropFirst() }
             .joined(separator: " ")
     }
+
+    /// Builds the full offline start snapshot from a ready plan read, when the server supplied the
+    /// plan body and both identities the watch's durable start needs. Nothing is invented: a plan
+    /// without its issued id, execution id or expiry, or a non-ready answer, yields nil and the
+    /// watch keeps its narrow network-first fallback instead of starting under a guessed identity.
+    ///
+    /// - Parameter state: The authoritative plan-state read.
+    /// - Returns: A cache covering the plan, catalogue, warnings and execution identity, or nil.
+    public static func planCache(from state: PlansStateResponse) -> WatchPlanCache? {
+        guard state.status == "ready",
+              let plan = state.plan,
+              let issuedPlanId = state.issuedPlanId, !issuedPlanId.isEmpty,
+              let executionId = state.executionId, !executionId.isEmpty,
+              let expiresAt = state.planExpiresAt, !expiresAt.isEmpty else {
+            return nil
+        }
+        return WatchPlanCache(
+            issuedPlanId: issuedPlanId,
+            executionId: executionId,
+            forDate: state.forDate ?? plan.forDate ?? "",
+            sessionType: state.sessionType ?? plan.sessionType ?? "Workout",
+            expiresAt: expiresAt,
+            plan: plan,
+            loadCatalogue: state.loadCatalogue,
+            warnings: state.warnings ?? plan.warnings ?? []
+        )
+    }
 }
 
 public struct WatchTodaySnapshot: Equatable, Sendable {
     public let state: WatchTodayState
     public let serverDate: String?
+    /// The offline start snapshot built from this read when the server answered with a ready plan
+    /// carrying its issued and execution ids. Nil for every other answer, including a plan without
+    /// an execution identity.
+    public let planCache: WatchPlanCache?
 
-    public init(state: WatchTodayState, serverDate: String?) {
+    public init(
+        state: WatchTodayState,
+        serverDate: String?,
+        planCache: WatchPlanCache? = nil
+    ) {
         self.state = state
         self.serverDate = serverDate
+        self.planCache = planCache
+    }
+
+    /// `WatchPlanCache` is a transport value without `Equatable`; snapshots compare the visible
+    /// state and the cache's start identity rather than the full plan body.
+    public static func == (lhs: WatchTodaySnapshot, rhs: WatchTodaySnapshot) -> Bool {
+        lhs.state == rhs.state
+            && lhs.serverDate == rhs.serverDate
+            && lhs.planCache?.issuedPlanId == rhs.planCache?.issuedPlanId
+            && lhs.planCache?.executionId == rhs.planCache?.executionId
+            && lhs.planCache?.expiresAt == rhs.planCache?.expiresAt
     }
 }
 
@@ -214,7 +260,8 @@ public final class WatchTodayService {
         let (server, planState) = try await (bootstrap, plan)
         return WatchTodaySnapshot(
             state: WatchTodayMapper.map(planState),
-            serverDate: server.serverDate
+            serverDate: server.serverDate,
+            planCache: WatchTodayMapper.planCache(from: planState)
         )
     }
 }

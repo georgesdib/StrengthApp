@@ -450,12 +450,44 @@ and set identity are unchanged; the phone remains the only server committer.
   operation set; an older phone keeps the baseline set, so corrections/removals stay unsent rather
   than lost and abandon falls back to the live relay. The capture schema is version 3 with an
   in-place migration.
-- **Not yet covered.** The fault-injection harness and physical-device acceptance are WP5/WP6. On a mixed pair whose phone
+- **Not yet covered.** Physical-device acceptance is WP6; the fault-injection harness and automated
+  matrix are recorded under WP5 below. On a mixed pair whose phone
   predates WP4, corrections and removals remain queued until the phone is updated; a rejected
   correction/removal keeps its optimistic row until a later authoritative snapshot; a later server
   refusal of a held write remains the phone's to surface; and a late add-set for a completed
- session with no server-active workout can still be preserved as `set_index_conflict` instead of
- renumbered.
+  session with no server-active workout can still be preserved as `set_index_conflict` instead of
+  renumbered.
+
+## Fault-injection harness and automated matrix (2026-12-17, WP5)
+
+WP5 makes the §7 matrix executable on an iPhone simulator with no Apple devices. It adds shared
+test doubles only; the app's production behaviour is unchanged except for one replay fix the matrix
+uncovered.
+
+- **Shared seams.** `StrengthAppTests/FaultInjectionSupport.swift` provides `TestClock` (injected
+  through the existing `now:` seams), `FaultWatchConnectivity` (the phone
+  `WatchConnectivitySession` plus watch `WatchHandoffTransport`: queued and later delivery,
+  duplication, reachability and capability flags, lost acknowledgements, continuation-driven
+  waits), `FaultHTTPTransport` (scheduled transport errors, forced 4xx/5xx and forward-then-lost
+  responses), the in-memory `FaultServerTransport` and `FaultTestData` promoted from the receiver
+  suite (idempotent receipts, conflicts, gates and an injected-clock seven-day late window), and
+  `CaptureStoreHarness` (temporary capture store with clock, queue saturation and deterministic
+  write-failure injection). The receiver suite now uses the same shared server, connectivity and
+  data doubles.
+- **Automated matrix.** `OfflineFaultMatrixTransportTests`, `OfflineFaultMatrixLifecycleTests` and
+  `OfflineFaultMatrixServerStateTests` cover every §7 row: delayed handoff, duplicate delivery, lost
+  acknowledgement, oversize file fallback, watch/phone kills at each boundary, week-long absence
+  with open/closed late windows, transport/5xx/4xx/idempotency/late-window server faults, phone and
+  watch logging the same exercise (phone finishing first), queue-full and storage-write refusals for
+  both devices. Expectations are event-driven, not sleeps or polling; the only timeout is a failure
+  guard.
+- **Replay fix uncovered by the matrix.** A watch add-set held after a commit attempt whose response
+  was lost was stored as never-attempted. Replay then renumbered it against the server's already
+  committed set, changing the body under the same idempotency key and turning an idempotent replay
+  into `idempotency_conflict`. `WatchPairingCoordinator.onHandoffOperationAttempted` now tells the
+  phone the operation was already sent, so `AppModel` records `attemptedAt` before the outbox
+  replays it; the retry keeps its exact body and the server's stored receipt absorbs it. The
+  capture schema remains version 3, the handoff protocol version 1 and the server unchanged.
 
 ## Phone local-first write path (2026-12-17, WP3)
 
@@ -510,6 +542,12 @@ the physical-device scenarios and the outstanding §22 device acceptance remain 
 ledger-first through one store entry point; the MacBook client gate is green at 918 tests (4 known
 simulator skips, 0 failures) with zero compiler warnings and both schemes built. Automated evidence
 only: the physical-device scenarios and the outstanding §22 device acceptance remain WP6.
+
+**WP5 fault-injection harness and automated matrix (2026-12-17).** The shared seams and the §7
+matrix above are implemented in `StrengthApp` `280f3ca`; the MacBook client gate is green there at
+939 tests (4 known simulator skips, 0 failures) with zero compiler warnings and both schemes built.
+Automated evidence only: the physical-device scenarios (WP6) and the outstanding §22 device
+acceptance remain open.
 
 Accepted limitations:
 

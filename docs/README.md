@@ -39,7 +39,8 @@ A new document goes in its shelf directory. [`scripts/check-docs-taxonomy.sh`](.
   today, the exactly-once workout save rule and the privacy limits (denied read is indistinguishable
   from no data) that constrain every future import. Read it before changing any HealthKit code.
 - [OFFLINE-EXECUTION.md](technical/OFFLINE-EXECUTION.md) — what C1/C2 changed in the app, the
-  plan-only watch cache, the ledger, merge rules and the follow-up findings.
+  plan-only watch cache, the ledger, merge rules, the follow-up findings and the WP5
+  fault-injection harness.
 - [WATCH-GATEWAY.md](technical/WATCH-GATEWAY.md) — WP8 relay envelope, direct-first fallback,
   identity, idempotency and waiting states.
 - [SIRI-EVALUATIONS.md](technical/SIRI-EVALUATIONS.md) — the INT-9 case matrix: read-only, write,

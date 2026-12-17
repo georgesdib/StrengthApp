@@ -440,11 +440,25 @@ and set identity are unchanged; the phone remains the only server committer.
   held — never accepted on a storage failure. The next `AppModel` launch replays them, renumbering
   never-attempted add-sets against the fresh server snapshot, the optimistic rows and earlier
   queued sets before their first send.
-- **Not yet covered.** Watch corrections and removals still make direct relay calls (WP4); phone
-  mutations beyond the held handlers are still network-first (WP3); the fault-injection harness
-  and physical-device acceptance are WP5/WP6. A later server refusal of a held write remains the
-  phone's to surface, and a late add-set for a completed session with no server-active workout can
-  still be preserved as `set_index_conflict` instead of renumbered.
+- **Full watch ledger coverage (WP4, D-R8).** Corrections and removals are watch ledger operations
+  (`.updateSet`/`.removeSet`) applied optimistically and committed by the phone, which also fixes
+  the old direct-to-server correction path that a read-only watch credential could not commit. The
+  wrist UI keeps its last-confirmed-set-only scope: no fallback to older sets, and pending sets
+  stay undo-only. Online start persists a full plan snapshot from the phone push or a ready
+  `plans/current` read and starts locally first whenever a matching snapshot exists, creating the
+  session and start operation before any network write; a refused start clears the optimistic
+  session. Abandon queues a durable `.abandon` operation before clearing the local session,
+  preserves earlier unsent work and drains on relaunch. The capability advertises the full handoff
+  operation set; an older phone keeps the baseline set, so corrections/removals stay unsent rather
+  than lost and abandon falls back to the live relay. The capture schema is version 3 with an
+  in-place migration.
+- **Not yet covered.** Phone mutations beyond the held handlers are still network-first (WP3); the
+  fault-injection harness and physical-device acceptance are WP5/WP6. On a mixed pair whose phone
+  predates WP4, corrections and removals remain queued until the phone is updated; a rejected
+  correction/removal keeps its optimistic row until a later authoritative snapshot; a later server
+  refusal of a held write remains the phone's to surface; and a late add-set for a completed
+  session with no server-active workout can still be preserved as `set_index_conflict` instead of
+  renumbered.
 
 ## Status and accepted limitations
 
@@ -459,6 +473,11 @@ both schemes built with zero compiler warnings, `scripts/ci.sh` ran 850 tests (4
 skips, 0 failures). That is automated evidence only: the physical-device scenarios in the shared
 plan (§7/WP6) and the outstanding §22 device acceptance are not closed by it.
 
+**WP4 full watch ledger coverage (2026-12-17, D-R8).** Corrections, removals, online start and
+abandon are ledger-first in `StrengthApp` `442ea59`; the MacBook client gate is green there at 914
+tests (4 known simulator skips, 0 failures) with zero compiler warnings. Automated evidence only:
+the physical-device scenarios and the outstanding §22 device acceptance remain WP6.
+
 Accepted limitations:
 
 - Watch-authored **new exercise additions** remain phone-only; the watch can log extra sets and
@@ -471,8 +490,9 @@ Accepted limitations:
 - The phone HealthKit save asks for workout write when the grant is undetermined. A denied or
   failed save leaves the server record intact and is shown in the session report and Settings.
 - The live relay still requires both apps active; it remains the fast path and the fallback when
-  the phone has not advertised durable handoff. Watch corrections and removals still use it and
-  are not yet part of the durable ledger (WP4); phone mutations are still network-first outside
-  the held handlers (WP3).
+  the phone has not advertised durable handoff or when an older phone lacks the WP4 handoff
+  operations. On such a mixed pair, watch corrections and removals stay queued until the phone is
+  updated, and abandon uses the live relay. Phone mutations are still network-first outside the
+  held handlers (WP3).
 - Phone-recorded sets reach the watch on the push that follows each save; a payload dropped while
   the watch is unreachable costs one stale view until its next foreground refresh.

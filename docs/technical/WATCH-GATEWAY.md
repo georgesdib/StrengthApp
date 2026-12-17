@@ -10,6 +10,10 @@
 > [offline execution reliability plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/OFFLINE-EXECUTION-RELIABILITY.md)).
 > The live relay documented here remains the fast path and the mixed-pair fallback; the durable path
 > is described in [OFFLINE-EXECUTION.md](OFFLINE-EXECUTION.md#durable-watch-handoff-and-phone-receiver-2026-12-17-wp1wp2).
+> WP4 extends the same path to watch corrections, removals, online start and abandon (D-R8); the
+> relay also carries update-set and remove-set for a new phone whose capability advertisement has
+> not arrived yet. An older phone that cannot receive those handoff operations leaves them queued
+> on the watch until it is updated.
 
 The watch normally talks to the Home Server directly for reads. When an execution write is made on
 the watch, an active, reachable iPhone commits it over WatchConnectivity; the watch token is not

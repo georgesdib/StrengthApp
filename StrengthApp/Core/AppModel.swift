@@ -1151,6 +1151,9 @@ final class AppModel: ObservableObject {
                 operation, watchDeviceID: watchDeviceID
             )
         }
+        watchPairing.onHandoffOperationAttempted = { [weak self] operationId in
+            self?.markHandedOffOperationAttempted(operationId)
+        }
         watchPairing.outboxHoldsOperation = { [weak self] operationId in
             guard let self else { return false }
             return self.currentOutboxOperations().contains {
@@ -5265,6 +5268,20 @@ final class AppModel: ObservableObject {
         ) else { return nil }
         if entry.deviceId == nil { entry.deviceId = deviceID }
         return entry
+    }
+
+    /// Records that a held watch operation was already sent in a failed relay attempt.
+    ///
+    /// The server may have committed that request before its response was lost. Keeping the
+    /// outbox entry attempted prevents replay from renumbering a colliding add-set, which would
+    /// change the body under the same idempotency key and turn an idempotent replay into a
+    /// conflict instead of the stored receipt.
+    private func markHandedOffOperationAttempted(_ operationId: String) {
+        do {
+            offlineCapture = try offlineStore.markAttempted(operationId)
+        } catch {
+            // The operation may already have been acknowledged or removed.
+        }
     }
 
     /// Holds a watch start, showing the cached or issued plan when this phone has the same one.

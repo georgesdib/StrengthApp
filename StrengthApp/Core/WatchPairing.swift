@@ -271,6 +271,10 @@ final class WatchPairingCoordinator: ObservableObject {
     /// timestamps and provenance. The second argument is the authenticated watch device id from
     /// the envelope, used when the operation itself omits its device id.
     var holdHandoffOperation: ((WatchHandoffOperation, String) async -> HeldReply)?
+    /// Called after a relay attempt failed holdably and the phone took ownership of the handoff
+    /// operation. The outbox entry is already attempted, so its replay must keep the exact request
+    /// body the server may have stored a receipt for rather than renumbering an add-set.
+    var onHandoffOperationAttempted: ((String) -> Void)?
     /// True when the phone's outbox already holds this operation id, so a re-delivery is
     /// acknowledged as accepted without appending or committing a second copy.
     var outboxHoldsOperation: ((String) -> Bool)?
@@ -1672,6 +1676,7 @@ final class WatchPairingCoordinator: ObservableObject {
                 if let key = request.idempotencyKey {
                     client.discardPendingOperation(key)
                 }
+                onHandoffOperationAttempted?(handoff.operationId)
                 onHandoffOperationAccepted?()
                 return relayHeld(request, payload: detail.flatMap { coders.encode($0) })
             case .declined:

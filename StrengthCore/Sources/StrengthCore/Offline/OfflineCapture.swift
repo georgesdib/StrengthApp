@@ -520,6 +520,264 @@ public final class OfflineCaptureStore {
         return try loadUnlocked()
     }
 
+    /// Appends a watch handoff operation verbatim, keeping its identity and provenance.
+    ///
+    /// Handoff operations are not coalesced with the phone's own work: they replay in the order
+    /// the watch captured them. The caller may also end the phone's optimistic session in the
+    /// same write (a watch abandon), which `record` cannot express.
+    public func appendHandoffOperation(
+        _ operation: OfflineOperation,
+        clearingActiveWorkoutFor workoutId: String
+    ) throws -> OfflineCapture {
+        lock.lock()
+        defer { lock.unlock() }
+        var capture = try loadUnlocked()
+        try Self.append(operation, to: &capture)
+        if capture.activeWorkout?.workoutId == workoutId {
+            capture.activeWorkout = nil
+            capture.removedServerSetIds = nil
+        }
+        try saveUnlocked(capture)
+        return try loadUnlocked()
+    }
+
+    /// The phone's one durable execution-mutation entry point (OFFLINE-EXECUTION-RELIABILITY
+    /// D-R1, WP3).
+    ///
+    /// One atomic save validates the request, fills the operation envelope and provenance,
+    /// mints phone-local ids, applies the kind's coalescing rule, and writes the optimistic
+    /// workout or execution-change overlay beside the operation. Callers apply the same result
+    /// to their published state and only then schedule a network drain, so no mutation depends
+    /// on a network attempt to become durable.
+    public func recordMutation(_ mutation: OfflineMutation) throws -> OfflineCapture {
+        if case .executionEvents(let events) = mutation.body, events.isEmpty {
+            return try load()
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        var capture = try loadUnlocked()
+        switch mutation.body {
+        case .start:
+            guard let workout = mutation.optimisticWorkout else {
+                throw OfflineCaptureStoreError.invalidOperation(
+                    "A local start requires the optimistic workout it creates."
+                )
+            }
+            let operation = try Self.makeOperation(mutation, body: mutation.body)
+            try applyActiveWorkout(workout, to: &capture)
+            try Self.append(operation, to: &capture)
+        case .addSet(let body):
+            guard let current = capture.activeWorkout,
+                  current.workoutId == mutation.workoutId else {
+                throw OfflineCaptureStoreError.invalidOperation(
+                    "An add-set needs its workout to be active on this phone."
+                )
+            }
+            let request: AddSetRequest
+            if body.performedAt == nil {
+                request = AddSetRequest(
+                    exerciseId: body.exerciseId,
+                    loadKg: body.loadKg,
+                    reps: body.reps,
+                    rir: body.rir,
+                    velocityMps: body.velocityMps,
+                    setIndex: body.setIndex,
+                    planItemIndex: body.planItemIndex,
+                    substitutesPlanItemIndex: body.substitutesPlanItemIndex,
+                    repVelocities: body.repVelocities,
+                    performedAt: ServerClock.encodedISO(now()),
+                    originDeviceId: body.originDeviceId
+                )
+            } else {
+                request = body
+            }
+            let localSetId = Self.nextLocalSetId(in: capture)
+            let operation = try Self.makeOperation(
+                mutation, body: .addSet(request), localSetId: localSetId
+            )
+            let updated = OfflineWorkoutProjection.applying(operation, to: current)
+            try applyActiveWorkout(updated, to: &capture)
+            try Self.append(operation, to: &capture)
+        case .updateSet(let body):
+            guard let current = capture.activeWorkout,
+                  current.workoutId == mutation.workoutId else {
+                throw OfflineCaptureStoreError.invalidOperation(
+                    "A correction needs its workout to be active on this phone."
+                )
+            }
+            if body.setId < 0 {
+                guard let index = capture.operations.firstIndex(where: {
+                    $0.localSetId == body.setId && $0.state == .pending
+                        && $0.kind == .addSet
+                }), case .addSet(let add) = capture.operations[index].body else {
+                    throw OfflineCaptureStoreError.invalidOperation(
+                        "The pending set is not queued on this phone."
+                    )
+                }
+                let replacement = AddSetRequest(
+                    exerciseId: add.exerciseId,
+                    loadKg: body.loadKg ?? add.loadKg,
+                    reps: body.reps ?? add.reps,
+                    rir: body.rir ?? add.rir,
+                    velocityMps: body.velocityMps ?? add.velocityMps,
+                    setIndex: add.setIndex,
+                    planItemIndex: add.planItemIndex,
+                    substitutesPlanItemIndex: add.substitutesPlanItemIndex,
+                    repVelocities: add.repVelocities,
+                    performedAt: add.performedAt,
+                    originDeviceId: add.originDeviceId
+                )
+                capture.operations[index].body = .addSet(replacement)
+                let updated: WorkoutDetail
+                if var sets = current.sets,
+                   let setIndex = sets.firstIndex(where: { $0.setId == body.setId }) {
+                    sets[setIndex] = sets[setIndex].corrected(
+                        loadKg: replacement.loadKg,
+                        reps: replacement.reps,
+                        rir: replacement.rir,
+                        velocity: replacement.velocityMps
+                    )
+                    updated = current.replacingPreservingProvenance(sets: sets)
+                } else {
+                    updated = current
+                }
+                try applyActiveWorkout(updated, to: &capture)
+            } else {
+                capture.operations.removeAll {
+                    Self.isPendingCorrection($0, for: body.setId)
+                }
+                let operation = try Self.makeOperation(mutation, body: mutation.body)
+                let updated = OfflineWorkoutProjection.applying(operation, to: current)
+                try applyActiveWorkout(updated, to: &capture)
+                try Self.append(operation, to: &capture)
+            }
+        case .removeSet(let body):
+            guard let current = capture.activeWorkout,
+                  current.workoutId == mutation.workoutId else {
+                throw OfflineCaptureStoreError.invalidOperation(
+                    "A removal needs its workout to be active on this phone."
+                )
+            }
+            capture.operations.removeAll {
+                Self.isPendingCorrection($0, for: body.setId)
+            }
+            let operation = try Self.makeOperation(mutation, body: mutation.body)
+            let updated = OfflineWorkoutProjection.applying(operation, to: current)
+            try applyActiveWorkout(updated, to: &capture)
+            try Self.append(operation, to: &capture)
+        case .rateForm(let body):
+            guard let current = capture.activeWorkout,
+                  current.workoutId == mutation.workoutId else {
+                throw OfflineCaptureStoreError.invalidOperation(
+                    "A form rating needs its workout to be active on this phone."
+                )
+            }
+            let localFormId = Self.nextLocalFormId(in: capture)
+            let operation = try Self.makeOperation(
+                mutation, body: .rateForm(body), localFormId: localFormId
+            )
+            let updated = OfflineWorkoutProjection.applying(operation, to: current)
+            try applyActiveWorkout(updated, to: &capture)
+            try Self.append(operation, to: &capture)
+        case .executionChange(let body):
+            if body.change == "substitution" {
+                capture.operations.removeAll {
+                    Self.isPendingSubstitution($0, planItemIndex: body.planItemIndex)
+                }
+            }
+            let operation = try Self.makeOperation(mutation, body: mutation.body)
+            try Self.append(operation, to: &capture)
+            Self.dropOrphanedLocalExecutionChanges(&capture)
+            if let change = mutation.optimisticChange {
+                var changes = capture.localExecutionChanges ?? []
+                changes.removeAll { $0.localOperationId == change.localOperationId }
+                changes.append(change)
+                capture.localExecutionChanges = changes
+            }
+        case .executionEvents(let events):
+            if let optimisticWorkout = mutation.optimisticWorkout {
+                try applyActiveWorkout(optimisticWorkout, to: &capture)
+            }
+            try Self.mergeExecutionEvents(
+                events, workoutId: mutation.workoutId, into: &capture, now: now()
+            )
+        case .completeWorkout:
+            let operation = try Self.makeOperation(mutation, body: mutation.body)
+            try Self.append(operation, to: &capture)
+        case .abandon:
+            let operation = try Self.makeOperation(mutation, body: mutation.body)
+            try Self.append(operation, to: &capture)
+            if capture.activeWorkout?.workoutId == mutation.workoutId {
+                capture.activeWorkout = nil
+                capture.removedServerSetIds = nil
+            }
+        }
+        try saveUnlocked(capture)
+        return try loadUnlocked()
+    }
+
+    /// Builds the ledger entry for one mutation, refusing one without an operation id.
+    private static func makeOperation(
+        _ mutation: OfflineMutation,
+        body: OfflineOperationBody,
+        localSetId: Int? = nil,
+        localFormId: Int? = nil
+    ) throws -> OfflineOperation {
+        guard let operationId = mutation.operationId, !operationId.isEmpty else {
+            throw OfflineCaptureStoreError.invalidOperation(
+                "This mutation requires an operation id."
+            )
+        }
+        return OfflineOperation(
+            operationId: operationId,
+            workoutId: mutation.workoutId,
+            body: body,
+            createdAt: mutation.createdAt,
+            localSetId: localSetId,
+            localFormId: localFormId,
+            deviceId: mutation.deviceId,
+            planWatermark: mutation.planWatermark
+        )
+    }
+
+    /// The next phone-local negative set id, unique in the queued ledger.
+    private static func nextLocalSetId(in capture: OfflineCapture) -> Int {
+        let used = Set(capture.operations.compactMap(\.localSetId))
+        var candidate = -1
+        while used.contains(candidate) { candidate -= 1 }
+        return candidate
+    }
+
+    /// The next phone-local negative form id, unique in the view and the queued ledger.
+    private static func nextLocalFormId(in capture: OfflineCapture) -> Int {
+        var used = Set((capture.activeWorkout?.forms ?? []).compactMap(\.formId).filter { $0 < 0 })
+        used.formUnion(capture.operations.compactMap(\.localFormId).filter { $0 < 0 })
+        var candidate = -1
+        while used.contains(candidate) { candidate -= 1 }
+        return candidate
+    }
+
+    /// Whether an entry is an unattempted correction for this set, so a newer one replaces it.
+    private static func isPendingCorrection(
+        _ operation: OfflineOperation,
+        for setId: Int
+    ) -> Bool {
+        guard operation.state == .pending, operation.attemptedAt == nil,
+              case .updateSet(let queued) = operation.body else { return false }
+        return queued.setId == setId
+    }
+
+    /// Whether an entry is an unattempted substitution for this plan slot.
+    private static func isPendingSubstitution(
+        _ operation: OfflineOperation,
+        planItemIndex: Int?
+    ) -> Bool {
+        guard operation.state == .pending, operation.attemptedAt == nil,
+              case .executionChange(let queued) = operation.body,
+              queued.change == "substitution" else { return false }
+        return queued.planItemIndex == planItemIndex
+    }
+
     /// Records server set ids this phone removed from the active workout, so every later push can
     /// tell the watch to drop them (review P2: a union cannot express a removal).
     public func noteRemovedServerSetIds(

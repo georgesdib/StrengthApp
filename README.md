@@ -151,9 +151,9 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
 HealthKit sync is one opt-in switch, off by default, and runs at most once per server day when the
 app opens; Sync now in Settings forces a run. It reads bodyweight plus workouts, workout heart
 rate, active energy, VO₂max estimates, steps per day and sitting time (derived from Apple Watch
-stand time) for the last completed calendar week. There is no sleep import, review/rubric or Apple Intelligence/PCC UI. Execution
-telemetry is queued through the offline capture path; substitutions and additions are queued
-optimistically with catalogue prefill, while other plan editing remains server-side.
+stand time) for the last completed calendar week. There is no sleep import, review/rubric or Apple Intelligence/PCC UI. All phone
+execution mutations go through one local-first capture path; substitutions and additions are
+queued optimistically with catalogue prefill, while other plan editing remains server-side.
 
 ## Storage and networking
 
@@ -174,6 +174,13 @@ optimistically with catalogue prefill, while other plan editing remains server-s
   It is not an offline queue: only attempted mutations are recorded, and new mutations are blocked
   while an unresolved one exists. R1 is closed 2026-11-07; verification is unit/simulator based
   and a separate physical R1 pass was not performed.
+- **One local-first execution write path (WP3, 2026-12-17).** Start, add/correct/remove set, form
+  rating, telemetry, phone-authored execution change, finish and abandon are appended to the
+  durable `OfflineCapture` ledger, with their optimistic session view, before any network
+  attempt. A serialized drain is the only code that calls the server; `knownOffline` now only
+  short-circuits UI/read work. Server refusals stay in the outbox with their message instead of
+  being discarded, and the capture schema remains version 3. Watch handoff operations share the
+  same store append path.
 - 401/403 clears the local pairing and returns to the pairing screen. Other 4xx show the server
   message/code; 5xx shows a generic failure.
 - The watch has its own server device/token. The phone holds that token in memory only until the

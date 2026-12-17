@@ -282,6 +282,7 @@ enum Fixtures {
         let payload: [String: Any] = [
             "status": "ready",
             "issued_plan_id": "plan-1",
+            "execution_id": "workout-1",
             "for_date": "2026-11-07",
             "elapsed_seconds": 3,
             "request_expires_at": "2026-11-07T16:15:00+00:00",

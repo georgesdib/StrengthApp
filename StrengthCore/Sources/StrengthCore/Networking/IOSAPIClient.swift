@@ -807,7 +807,8 @@ public final class IOSAPIClient {
         executionId: String? = nil,
         startedAt: String? = nil,
         session: IOSSession,
-        idempotencyKey: String
+        idempotencyKey: String,
+        journaling: Bool = true
     ) async throws -> WorkoutDetail {
         let body = StartWorkoutRequest(
             issuedPlanId: issuedPlanId,
@@ -830,7 +831,8 @@ public final class IOSAPIClient {
                 kind: .startWorkout,
                 targetId: issuedPlanId,
                 session: session,
-                idempotencyKey: idempotencyKey
+                idempotencyKey: idempotencyKey,
+                journaling: journaling
             )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }
@@ -952,7 +954,8 @@ public final class IOSAPIClient {
         workoutId: String,
         body: UpdateSetRequest,
         session: IOSSession,
-        idempotencyKey: String
+        idempotencyKey: String,
+        journaling: Bool = true
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
             return try await relayed(
@@ -969,7 +972,8 @@ public final class IOSAPIClient {
             kind: .updateSet,
             targetId: workoutId,
             session: session,
-            idempotencyKey: idempotencyKey
+            idempotencyKey: idempotencyKey,
+            journaling: journaling
         )
         return value
     }
@@ -978,7 +982,8 @@ public final class IOSAPIClient {
         workoutId: String,
         body: RemoveSetRequest,
         session: IOSSession,
-        idempotencyKey: String
+        idempotencyKey: String,
+        journaling: Bool = true
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
             return try await relayed(
@@ -995,7 +1000,8 @@ public final class IOSAPIClient {
             kind: .removeSet,
             targetId: workoutId,
             session: session,
-            idempotencyKey: idempotencyKey
+            idempotencyKey: idempotencyKey,
+            journaling: journaling
         )
         return value
     }
@@ -1255,7 +1261,8 @@ public final class IOSAPIClient {
     public func abandonWorkout(
         workoutId: String,
         session: IOSSession,
-        idempotencyKey: String
+        idempotencyKey: String,
+        journaling: Bool = true
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
             return try await relayed(
@@ -1272,7 +1279,8 @@ public final class IOSAPIClient {
                 kind: .abandonWorkout,
                 targetId: workoutId,
                 session: session,
-                idempotencyKey: idempotencyKey
+                idempotencyKey: idempotencyKey,
+                journaling: journaling
             )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }

@@ -223,24 +223,22 @@ exercise history screen.
   not recorded: the server answered, so the network is working and the next request deserves a
   real attempt.
 - `AppModel.knownOffline` is queued work, or a read that never reached the server, or that
-  hint. Start, add-set, form rating, finish, exercise history and exercise detail consult it before
-  the request.
-- A reachable server that answers 5xx does **not** put the app on the local-first path. `isOffline`
-  still reports the failed read to the banner, but queueing work a working server could accept
-  would only delay it, so the write is still attempted.
-- A known-offline start queues the plan's `execution_id` and the athlete's `started_at`
-  immediately, exactly as a failed start does, so the first sync binds by the athlete's start.
+  hint. Exercise history and exercise detail still consult it before a read. **Since WP3
+  (2026-12-17) no execution mutation consults it:** start, add-set, form rating, corrections,
+  removals, execution changes, telemetry, finish and abandon are appended locally first and the
+  drain is their only network path.
+- A reachable server that answers 5xx no longer selects a different write path. `isOffline` still
+  reports a failed read to the banner; the mutation is durable locally and the 5xx is treated as
+  transient, preserved for retry.
+- Every start queues the plan's `execution_id` and the athlete's `started_at` immediately, so the
+  first sync binds by the athlete's start.
 - History and detail answer from what is already on screen and say the server is needed, instead
-  of waiting. A durable cache for both is P0, not this change.
-- Add-set, form and finish already queued; they now take that path immediately instead of after a
-  timeout. What is recorded, where it is stored and how it is replayed are unchanged.
-- `forceNetwork` bypasses the hint for one action. The manual refresh (P0) is the only caller
-  that passes it: a refresh the athlete asked for must always try the network, because they
-  usually know the network came back before the app does.
+  of waiting when a read is known offline.
+- `forceNetwork` bypasses the hint for a read refresh. It no longer exists on `startWorkout`: a
+  start is always local-first, and its drain always attempts the server.
 
-Not yet covered: **substitution and add-exercise** still await the POST. The journal that holds
-them is not an offline queue, so their short-circuit arrives with the `.executionChange` ledger
-entry in P2. Until then their optimistic row keeps the change; only the stall remains.
+Superseded: execution changes (P2) and every other phone mutation now follow the same local-first
+path, documented under WP3 below.
 
 ## Offline reference data (2026-12-13, P0)
 
@@ -452,13 +450,43 @@ and set identity are unchanged; the phone remains the only server committer.
   operation set; an older phone keeps the baseline set, so corrections/removals stay unsent rather
   than lost and abandon falls back to the live relay. The capture schema is version 3 with an
   in-place migration.
-- **Not yet covered.** Phone mutations beyond the held handlers are still network-first (WP3); the
-  fault-injection harness and physical-device acceptance are WP5/WP6. On a mixed pair whose phone
+- **Not yet covered.** The fault-injection harness and physical-device acceptance are WP5/WP6. On a mixed pair whose phone
   predates WP4, corrections and removals remain queued until the phone is updated; a rejected
   correction/removal keeps its optimistic row until a later authoritative snapshot; a later server
   refusal of a held write remains the phone's to surface; and a late add-set for a completed
-  session with no server-active workout can still be preserved as `set_index_conflict` instead of
-  renumbered.
+ session with no server-active workout can still be preserved as `set_index_conflict` instead of
+ renumbered.
+
+## Phone local-first write path (2026-12-17, WP3)
+
+Every phone execution mutation now takes one durable path (OFFLINE-EXECUTION-RELIABILITY D-R1):
+
+- **One entry point.** `StrengthCore/Offline/OfflineMutation.swift` defines `OfflineMutation` and
+  `OfflineWorkoutProjection`; `OfflineCaptureStore.recordMutation(_:)` validates and appends one
+  operation in a single atomic capture write covering start, add-set, correction, removal, form
+  rating, execution change, telemetry, finish and abandon. The same write mints local ids, fills
+  provenance, applies the kind's coalescing rule and writes the optimistic workout or
+  execution-change overlay. The capture schema stays version 3.
+- **Mutations return after the local write.** `AppModel` converts every network-first call site
+  to the entry point and schedules one serialized drain; the drain is the only code that talks
+  to the server. `knownOffline` remains for UI and read shortcuts only. Start always records the
+  plan's `execution_id` and the athlete's `started_at`; the local session is the acknowledgement.
+  A finish returns as durably queued and the server confirmation/report arrives from the drain.
+- **Refusals stay visible.** A transport or 5xx failure leaves an operation pending with a retry.
+  A definitive 4xx marks it conflict/failed with its message, keeps the optimistic row or change
+  visible and never deletes the entry; an execution change is marked rejected for discard, and a
+  refused start applies the existing plan recovery states. Replaying an acknowledgement merges
+  still-pending operations onto the authoritative snapshot so unacknowledged rows stay visible.
+- **Shared drain and handoff.** `syncOfflineCapture()` joins a running drain and requests one more
+  pass for work appended while it ran; replay calls disable the legacy mutation journal for
+  execution writes. `appendHandoffOperation` moved from the app target into `StrengthCore`, and
+  handoff operations keep the watch's keys, timestamps and provenance.
+- **Tests.** `Phase2ClientTests` adds a transport-blackholed test for start, one that records every
+  non-terminal kind (add, correction, removal, form, execution change, telemetry, finish) and
+  commits them on recovery, one for abandon, and one for preserved definitive rejections.
+  Existing tests that asserted the old `knownOffline` network skip now assert local durability
+  and drain behaviour.
+
 
 ## Status and accepted limitations
 
@@ -478,6 +506,11 @@ abandon are ledger-first in `StrengthApp` `442ea59`; the MacBook client gate is 
 tests (4 known simulator skips, 0 failures) with zero compiler warnings. Automated evidence only:
 the physical-device scenarios and the outstanding §22 device acceptance remain WP6.
 
+**WP3 phone local-first write path (2026-12-17).** Every phone execution mutation above is
+ledger-first through one store entry point; the MacBook client gate is green at 918 tests (4 known
+simulator skips, 0 failures) with zero compiler warnings and both schemes built. Automated evidence
+only: the physical-device scenarios and the outstanding §22 device acceptance remain WP6.
+
 Accepted limitations:
 
 - Watch-authored **new exercise additions** remain phone-only; the watch can log extra sets and
@@ -492,7 +525,7 @@ Accepted limitations:
 - The live relay still requires both apps active; it remains the fast path and the fallback when
   the phone has not advertised durable handoff or when an older phone lacks the WP4 handoff
   operations. On such a mixed pair, watch corrections and removals stay queued until the phone is
-  updated, and abandon uses the live relay. Phone mutations are still network-first outside the
-  held handlers (WP3).
+  updated, and abandon uses the live relay. Phone execution mutations are local-first through the
+  WP3 ledger path.
 - Phone-recorded sets reach the watch on the push that follows each save; a payload dropped while
   the watch is unreachable costs one stale view until its next foreground refresh.

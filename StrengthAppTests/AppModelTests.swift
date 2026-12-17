@@ -393,7 +393,8 @@ final class AppModelTests: XCTestCase {
             idempotencyKey: "change-rejected"
         )
 
-        XCTAssertFalse(recorded)
+        XCTAssertTrue(recorded, "the change is durable before the drain asks the server")
+        await model.syncOfflineCapture()
         XCTAssertEqual(model.effectiveExecutionView.substitutions.first?.localState, "rejected")
         XCTAssertTrue(model.executionRows.contains { $0.change?.localState == "rejected" })
         XCTAssertNotNil(model.mutationError)
@@ -459,6 +460,7 @@ final class AppModelTests: XCTestCase {
             exerciseId: "bench_press",
             idempotencyKey: "change-discard-rejected"
         )
+        await model.syncOfflineCapture()
         XCTAssertEqual(model.rejectedExecutionChanges.count, 1)
 
         await model.discardRejectedExecutionChanges()
@@ -586,6 +588,7 @@ final class AppModelTests: XCTestCase {
             idempotencyKey: "set-7"
         )
         XCTAssertTrue(saved)
+        await model.syncOfflineCapture()
 
         // The wrist mirrors the session: a phone set must reach it without waiting for its next
         // foreground refresh.
@@ -624,6 +627,7 @@ final class AppModelTests: XCTestCase {
             workoutId: "workout-1", setId: setId, idempotencyKey: "remove-1"
         )
         XCTAssertTrue(removed)
+        await model.syncOfflineCapture()
         XCTAssertEqual(model.offlineCapture?.removedServerSetIds, [setId])
 
         let pushed = try XCTUnwrap(
@@ -865,6 +869,7 @@ final class AppModelTests: XCTestCase {
         )
 
         XCTAssertTrue(saved)
+        await model.syncOfflineCapture()
         XCTAssertEqual(rateFormPosts, 1)
         XCTAssertEqual(model.formRating(forExerciseId: "competition_squat")?.rating, 3)
         XCTAssertEqual(model.formRating(forExerciseId: "competition_squat")?.source, .phone)

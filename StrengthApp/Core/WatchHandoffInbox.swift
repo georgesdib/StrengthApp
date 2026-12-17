@@ -186,54 +186,6 @@ func handoffWorkoutPreservingProvenance(
     )
 }
 
-extension OfflineCaptureStore {
-    /// Atomically appends one handoff entry and clears the ended workout snapshot while keeping
-    /// every earlier queued operation.
-    ///
-    /// A watch abandon must end the phone's optimistic view the moment the phone takes ownership,
-    /// but `record(_:activeWorkout:)` cannot append and clear a snapshot in one write and the
-    /// private append also fills provenance and enforces the queue cap. This mirrors that append
-    /// for the one operation that also clears `activeWorkout`; a storage failure leaves the
-    /// capture untouched so the acknowledgement becomes `retry`.
-    func appendHandoffOperation(
-        _ operation: OfflineOperation,
-        clearingActiveWorkoutFor workoutId: String
-    ) throws -> OfflineCapture {
-        try perform { capture in
-            guard !capture.operations.contains(where: {
-                $0.operationId == operation.operationId
-            }) else {
-                throw OfflineCaptureStoreError.invalidOperation(
-                    "Operation \(operation.operationId) is already queued."
-                )
-            }
-            try OfflineCaptureStore.validateOperation(operation, against: capture)
-            guard capture.operations.count < OfflineCaptureStore.maxOperations else {
-                throw OfflineCaptureStoreError.full
-            }
-            var entry = operation
-            if entry.deviceSeq == nil {
-                entry.deviceSeq = (capture.operations.compactMap(\.deviceSeq).max() ?? -1) + 1
-            }
-            if entry.createdAtLocal == nil { entry.createdAtLocal = entry.createdAt }
-            if entry.ackState == nil { entry.ackState = .pending }
-            if entry.deviceId == nil { entry.deviceId = capture.session?.deviceId }
-            if entry.clockOffsetSeconds == nil {
-                entry.clockOffsetSeconds = capture.session?.clockOffsetSeconds
-            }
-            if entry.planWatermark == nil {
-                entry.planWatermark = capture.session?.execution?.watermark
-            }
-            if entry.kind == .abandon { capture.lastCompletedWorkoutId = nil }
-            capture.operations.append(entry)
-            if capture.activeWorkout?.workoutId == workoutId {
-                capture.activeWorkout = nil
-                capture.removedServerSetIds = nil
-            }
-        }
-    }
-}
-
 /// Boundary-safe durable receiver for watch handoff deliveries (OFFLINE-EXECUTION-RELIABILITY
 /// §5.2, D-R2/D-R4).
 ///

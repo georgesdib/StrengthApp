@@ -946,6 +946,7 @@ final class Phase2AppModelTests: XCTestCase {
         await model.issuePrescription(idempotencyKey: "issue-offline")
         let started = await model.startWorkout(idempotencyKey: "start-offline")
         XCTAssertTrue(started)
+        await model.syncOfflineCapture()
         let workoutId = try XCTUnwrap(model.activeWorkout?.workoutId)
 
         offline = true
@@ -1067,6 +1068,7 @@ final class Phase2AppModelTests: XCTestCase {
         await model.issuePrescription(idempotencyKey: "issue-sync")
         let started = await model.startWorkout(idempotencyKey: "start-sync")
         XCTAssertTrue(started)
+        await model.syncOfflineCapture()
 
         online = false
         let add = AddSetRequest(
@@ -1124,6 +1126,7 @@ final class Phase2AppModelTests: XCTestCase {
         await model.issuePrescription(idempotencyKey: "issue-owed")
         let started = await model.startWorkout(idempotencyKey: "start-owed")
         XCTAssertTrue(started)
+        await model.syncOfflineCapture()
 
         online = false
         let outcome = await model.completeWorkoutWithOutcome(
@@ -1204,6 +1207,7 @@ final class Phase2AppModelTests: XCTestCase {
         await model.issuePrescription(idempotencyKey: "issue-order")
         let started = await model.startWorkout(idempotencyKey: "start-order")
         XCTAssertTrue(started)
+        await model.syncOfflineCapture()
 
         online = false
         let changed = await model.recordExecutionChange(
@@ -1267,6 +1271,7 @@ final class Phase2AppModelTests: XCTestCase {
         await model.issuePrescription(idempotencyKey: "issue-conflict")
         let started = await model.startWorkout(idempotencyKey: "start-conflict")
         XCTAssertTrue(started)
+        await model.syncOfflineCapture()
 
         online = false
         let add = AddSetRequest(
@@ -1321,6 +1326,7 @@ final class Phase2AppModelTests: XCTestCase {
         await model.issuePrescription(idempotencyKey: "issue-form")
         let started = await model.startWorkout(idempotencyKey: "start-form")
         XCTAssertTrue(started)
+        await model.syncOfflineCapture()
 
         online = false
         let add = AddSetRequest(
@@ -1862,6 +1868,7 @@ final class Phase2AppModelTests: XCTestCase {
         let result = await model.abandonWorkout(idempotencyKey: "abandon-mirror")
 
         XCTAssertTrue(result, "abandonment is allowed from any device, not just the owner")
+        await model.syncOfflineCapture()
         XCTAssertNil(model.mutationError)
         XCTAssertNil(model.activeWorkout)
         XCTAssertTrue(transport.requests.contains {
@@ -1993,6 +2000,7 @@ final class Phase2AppModelTests: XCTestCase {
         let started = await model.startWorkout(idempotencyKey: "start-retry")
 
         XCTAssertTrue(started, "a transport failure queues the start")
+        await model.syncOfflineCapture()
         XCTAssertTrue(posted, "the first attempt must have reached the transport")
         guard case .start(let queued)? = model.pendingOfflineOperations.first?.body else {
             return XCTFail("the start should be queued")
@@ -2122,7 +2130,7 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(queued.reps, 4)
     }
 
-    func testOfflineStartSkipsARequestThatCannotLand() async throws {
+    func testStartIsLocalFirstEvenWhenKnownOffline() async throws {
         var failure = StubFailure.none
         let transport = offlineSwitchableTransport(failure: { failure })
         let (model, defaults, suite, _) = pairedModel(transport: transport)
@@ -2131,44 +2139,26 @@ final class Phase2AppModelTests: XCTestCase {
         model.applyPlanState(try readyPlanState(executionId: "exec-offline-1"))
         failure = .unreachable
         _ = await model.refresh()
-        let startsBefore = transport.requests.filter {
-            $0.httpMethod == "POST" && $0.url?.path == "/api/ios/v1/workouts"
-        }.count
 
         let started = await model.startWorkout(idempotencyKey: "start-known-offline")
 
         XCTAssertTrue(started)
-        XCTAssertEqual(
-            transport.requests.filter {
-                $0.httpMethod == "POST" && $0.url?.path == "/api/ios/v1/workouts"
-            }.count,
-            startsBefore,
-            "a start while the server is known to be unreachable must not wait for the request"
-        )
         XCTAssertEqual(model.activeWorkout?.workoutId, "exec-offline-1")
         XCTAssertEqual(model.activeWorkout?.status, "in_progress")
-    }
-
-    func testForcedStartStillAsksTheServerWhileKnownOffline() async throws {
-        var failure = StubFailure.none
-        let transport = offlineSwitchableTransport(failure: { failure })
-        let (model, defaults, suite, _) = pairedModel(transport: transport)
-        defer { defaults.removePersistentDomain(forName: suite) }
-        await model.onLaunch()
-        model.applyPlanState(try readyPlanState(executionId: "exec-offline-1"))
-        failure = .unreachable
-        _ = await model.refresh()
-
-        let started = await model.startWorkout(
-            idempotencyKey: "start-manual-refresh",
-            forceNetwork: true
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind),
+            [.start],
+            "the start is durable before any network attempt"
         )
-
-        XCTAssertTrue(started, "the forced attempt falls back to the queued start")
+        await model.syncOfflineCapture()
         XCTAssertTrue(transport.requests.contains {
             $0.httpMethod == "POST" && $0.url?.path == "/api/ios/v1/workouts"
-        }, "an explicit refresh asks the server even when the app believes it is offline")
-        XCTAssertEqual(model.activeWorkout?.workoutId, "exec-offline-1")
+        }, "the drain attempts the server even when the app believed it was offline")
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind),
+            [.start],
+            "a transport failure preserves the queued start"
+        )
     }
 
     func testHistoryAnswersImmediatelyWhileKnownOffline() async throws {
@@ -2212,7 +2202,7 @@ final class Phase2AppModelTests: XCTestCase {
         )
     }
 
-    func testServerErrorDoesNotMakeTheAppActOffline() async throws {
+    func testServerErrorKeepsTheLocalStartQueued() async throws {
         var failure = StubFailure.none
         let transport = offlineSwitchableTransport(failure: { failure })
         let (model, defaults, suite, _) = pairedModel(transport: transport)
@@ -2225,17 +2215,24 @@ final class Phase2AppModelTests: XCTestCase {
 
         let started = await model.startWorkout(idempotencyKey: "start-server-error")
 
-        XCTAssertFalse(started)
+        XCTAssertTrue(started, "the start is recorded before any server attempt")
+        XCTAssertEqual(model.activeWorkout?.workoutId, "exec-offline-1")
+        await model.syncOfflineCapture()
         XCTAssertTrue(
             transport.requests.contains {
                 $0.httpMethod == "POST" && $0.url?.path == "/api/ios/v1/workouts"
             },
             "a server that answered 5xx is reachable, so the start is still asked of it"
         )
-        XCTAssertNotEqual(
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind),
+            [.start],
+            "a 5xx is transient, so the queued start is preserved for retry"
+        )
+        XCTAssertEqual(
             model.activeWorkout?.workoutId,
             "exec-offline-1",
-            "a reachable server that refuses a start must not produce a local session"
+            "the optimistic local session stays visible until the server accepts or refuses the start"
         )
     }
 
@@ -3035,6 +3032,7 @@ final class Phase2AppModelTests: XCTestCase {
             idempotencyKey: "finish-online"
         )
         XCTAssertNotNil(outcome)
+        await model.syncOfflineCapture()
         XCTAssertNil(model.activeWorkout)
 
         offline = true
@@ -3103,6 +3101,7 @@ final class Phase2AppModelTests: XCTestCase {
             ),
             idempotencyKey: "finish-form"
         )
+        await model.syncOfflineCapture()
         offline = true
         _ = await model.refresh()
 
@@ -3175,12 +3174,14 @@ final class Phase2AppModelTests: XCTestCase {
     func testIssueStartSetAndCompleteFlow() async {
         var originDeviceID: String?
         var completionEndedAt: String?
+        var completed = false
+        let activeToday = #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutInProgress + "}"
         let transport = StubTransport { request in
             switch request.url?.path {
             case "/api/ios/v1/bootstrap":
                 return (200, Data(Fixtures.bootstrapPhase2.utf8))
             case "/api/ios/v1/today":
-                return (200, Data(Fixtures.today.utf8))
+                return (200, Data((completed ? Fixtures.today : activeToday).utf8))
             case "/api/ios/v1/prescriptions":
                 return (202, Data(Fixtures.planAck.utf8))
             case "/api/ios/v1/plans/current":
@@ -3196,6 +3197,7 @@ final class Phase2AppModelTests: XCTestCase {
                     try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
                 }
                 completionEndedAt = object?["ended_at"] as? String
+                completed = true
                 return (200, Data(Fixtures.workoutCompleted.utf8))
             case "/api/ios/v1/history":
                 return (200, Data(Fixtures.history.utf8))
@@ -3223,6 +3225,7 @@ final class Phase2AppModelTests: XCTestCase {
 
         let started = await model.startWorkout(idempotencyKey: "start-1")
         XCTAssertTrue(started)
+        await model.syncOfflineCapture()
         XCTAssertEqual(model.activeWorkout?.workoutId, "workout-1")
         XCTAssertEqual(model.activeWorkout?.status, "in_progress")
         if case .issued = model.prescriptionState {
@@ -3237,6 +3240,7 @@ final class Phase2AppModelTests: XCTestCase {
             idempotencyKey: "set-1"
         )
         XCTAssertTrue(added)
+        await model.syncOfflineCapture()
         XCTAssertEqual(originDeviceID, "device-1")
         XCTAssertEqual(model.activeWorkout?.sets?.count, 1)
         XCTAssertEqual(model.activeWorkout?.sets?.first?.velocity, 0.62)
@@ -3247,11 +3251,11 @@ final class Phase2AppModelTests: XCTestCase {
             ),
             idempotencyKey: "complete-1"
         )
-        guard case .serverAcknowledged(let serverCompletion)? = completionOutcome else {
-            return XCTFail("online completion must return the server response")
+        guard case .durablyQueued? = completionOutcome else {
+            return XCTFail("a local-first finish is durably queued before the drain")
         }
-        XCTAssertEqual(serverCompletion.status, "completed")
-        XCTAssertEqual(serverCompletion.sessionRpe, 7)
+        await model.syncOfflineCapture()
+        XCTAssertFalse(model.offlineFinishPending)
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         XCTAssertNotNil(completionEndedAt.flatMap(formatter.date(from:)))
@@ -3291,6 +3295,7 @@ final class Phase2AppModelTests: XCTestCase {
         )
         let started = await model.startWorkout(idempotencyKey: "start-duplicate")
         XCTAssertTrue(started)
+        await model.syncOfflineCapture()
 
         let body = AddSetRequest(
             exerciseId: "competition_squat", loadKg: 140, reps: 3,
@@ -3300,6 +3305,7 @@ final class Phase2AppModelTests: XCTestCase {
         async let second = model.addSet(body, idempotencyKey: "set-duplicate")
         let results = await [first, second]
         XCTAssertEqual(results.filter { $0 }.count, 1)
+        await model.syncOfflineCapture()
         let setRequests = transport.requests.filter {
             $0.url?.path == "/api/ios/v1/workouts/workout-1/sets"
         }
@@ -3335,6 +3341,7 @@ final class Phase2AppModelTests: XCTestCase {
         )
         let started = await model.startWorkout(idempotencyKey: "start-ambiguous")
         XCTAssertTrue(started)
+        await model.syncOfflineCapture()
         let body = AddSetRequest(
             exerciseId: "competition_squat", loadKg: 140, reps: 3,
             rir: 2, velocityMps: nil, setIndex: 1, planItemIndex: 0
@@ -3505,6 +3512,7 @@ final class Phase2AppModelTests: XCTestCase {
         )
         let started = await model.startWorkout(idempotencyKey: "start-ended")
         XCTAssertTrue(started)
+        await model.syncOfflineCapture()
         XCTAssertEqual(model.activeWorkout?.workoutId, "workout-1")
 
         await model.refresh()
@@ -3546,7 +3554,8 @@ final class Phase2AppModelTests: XCTestCase {
             idempotencyKey: "issue-consumed"
         )
         let started = await model.startWorkout(idempotencyKey: "start-consumed")
-        XCTAssertFalse(started)
+        XCTAssertTrue(started, "the start is durable before the drain reads the server's refusal")
+        await model.syncOfflineCapture()
         guard case .prescriptionUnavailable = model.recoveryIssue else {
             return XCTFail("expected a prescription recovery state")
         }
@@ -3579,7 +3588,8 @@ final class Phase2AppModelTests: XCTestCase {
             idempotencyKey: "issue-unbindable"
         )
         let started = await model.startWorkout(idempotencyKey: "start-unbindable")
-        XCTAssertFalse(started)
+        XCTAssertTrue(started, "the start is durable before the drain reads the server's refusal")
+        await model.syncOfflineCapture()
         guard case .prescriptionUnavailable = model.recoveryIssue else {
             return XCTFail("expected a prescription recovery state")
         }
@@ -3719,5 +3729,328 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(model.progress?.coverage.sessions, 2)
         XCTAssertEqual(model.progress?.volume.first?.pattern, "squat")
         XCTAssertNil(model.progressError)
+    }
+
+    /// A start captured while every request fails is durable immediately, keeps the optimistic
+    /// session, and commits when the transport returns.
+    func testBlackholedTransportRecordsStartLocallyAndLaterCommits() async throws {
+        var blackhole = false
+        var startedOnServer = false
+        let transport = StubTransport { request in
+            if blackhole { throw URLError(.notConnectedToInternet) }
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            case "/api/ios/v1/workouts":
+                startedOnServer = true
+                return (200, Data(Fixtures.workoutInProgress.utf8))
+            case "/api/ios/v1/history":
+                return (200, Data(Fixtures.history.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        model.applyPlanState(try readyPlanState(executionId: "workout-1"))
+        blackhole = true
+
+        let started = await model.startWorkout(idempotencyKey: "blackhole-start")
+
+        XCTAssertTrue(started)
+        XCTAssertEqual(model.activeWorkout?.workoutId, "workout-1")
+        XCTAssertEqual(model.activeWorkout?.status, "in_progress")
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.start])
+        XCTAssertFalse(startedOnServer, "the local write does not wait for the network")
+
+        blackhole = false
+        await model.syncOfflineCapture()
+
+        XCTAssertTrue(startedOnServer)
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertEqual(model.activeWorkout?.workoutId, "workout-1")
+    }
+
+    /// Every non-terminal phone mutation is recorded locally with the transport blackholed and
+    /// then replayed in order once it recovers. Finish is the terminal part of the same pass.
+    func testBlackholedTransportRecordsEveryMutationKindAndLaterCommits() async throws {
+        var blackhole = false
+        var finished = false
+        var requestedPaths: [String] = []
+        let twoSetsWorkout = Fixtures.workoutInProgress.replacingOccurrences(
+            of: #""sets": [],"#,
+            with: #""sets": [{"set_id": 1, "exercise_id": "competition_squat", "set_index": 1, "plan_item_index": 0, "load_kg": 140.0, "reps": 3, "rir": 2, "velocity": 0.62, "source": "manual"}, {"set_id": 2, "exercise_id": "competition_squat", "set_index": 2, "plan_item_index": 0, "load_kg": 145.0, "reps": 3, "rir": 2, "velocity": 0.60, "source": "manual"}],"#
+        )
+        let activeToday = #"{"date":"2026-11-07","active_workout":"# + twoSetsWorkout + "}"
+        let transport = StubTransport { request in
+            if blackhole { throw URLError(.notConnectedToInternet) }
+            let path = request.url?.path ?? ""
+            requestedPaths.append(path)
+            switch path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data((finished ? Fixtures.today : activeToday).utf8))
+            case "/api/ios/v1/workouts/workout-1/sets",
+                 "/api/ios/v1/workouts/workout-1/update-set",
+                 "/api/ios/v1/workouts/workout-1/remove-set",
+                 "/api/ios/v1/workouts/workout-1/form":
+                return (200, Data(twoSetsWorkout.utf8))
+            case "/api/ios/v1/workouts/workout-1/execution":
+                return (200, Data(#"{"execution":{"workout_id":"workout-1","watermark":1,"substitutions":[],"additions":[]}}"#.utf8))
+            case "/api/ios/v1/workouts/workout-1/execution-events":
+                return (200, Data(#"{"workout_id":"workout-1","accepted":[],"duplicates":[],"received_at":"2026-11-07T11:00:00Z"}"#.utf8))
+            case "/api/ios/v1/workouts/workout-1/complete":
+                finished = true
+                return (200, Data(Fixtures.workoutCompleted.utf8))
+            case "/api/ios/v1/history":
+                return (200, Data(Fixtures.history.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        XCTAssertEqual(model.activeWorkout?.sets?.count, 2)
+        blackhole = true
+        let pathsBeforeMutations = requestedPaths.count
+
+        let added = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat", loadKg: 150, reps: 3, rir: 1,
+                velocityMps: nil, setIndex: 3, planItemIndex: 0
+            ),
+            idempotencyKey: "blackhole-add"
+        )
+        let corrected = await model.updateSet(
+            workoutId: "workout-1",
+            body: UpdateSetRequest(setId: 1, loadKg: 150, reps: 3, rir: 1),
+            idempotencyKey: "blackhole-update"
+        )
+        let removed = await model.removeSet(
+            workoutId: "workout-1", setId: 2, idempotencyKey: "blackhole-remove"
+        )
+        let rated = await model.rateForm(
+            FormRatingRequest(exerciseId: "competition_squat", rating: 4, note: nil),
+            idempotencyKey: "blackhole-form"
+        )
+        let changed = await model.recordExecutionChange(
+            workoutId: "workout-1", planItemIndex: 0, exerciseId: "front_squat",
+            idempotencyKey: "blackhole-change"
+        )
+        let telemetry = model.recordExecutionEvent(ExecutionEvent(
+            eventType: .exerciseStarted,
+            occurredAt: "2026-11-07T10:15:00Z",
+            planItemIndex: 0,
+            payload: ["exercise_id": .string("competition_squat")]
+        ))
+        let finishedOutcome = await model.completeWorkoutWithOutcome(
+            CompleteWorkoutRequest(
+                sessionRpe: 7, notRecorded: false, durationMin: 45, notes: nil
+            ),
+            idempotencyKey: "blackhole-finish"
+        )
+
+        XCTAssertTrue(added)
+        XCTAssertTrue(corrected)
+        XCTAssertTrue(removed)
+        XCTAssertTrue(rated)
+        XCTAssertTrue(changed)
+        XCTAssertTrue(telemetry)
+        guard case .durablyQueued? = finishedOutcome else {
+            return XCTFail("finish is durably queued before the drain")
+        }
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind),
+            [.addSet, .updateSet, .removeSet, .rateForm, .executionChange,
+             .executionEvents, .completeWorkout]
+        )
+        XCTAssertEqual(model.activeWorkout?.sets?.first { $0.setId == 1 }?.loadKg, 150)
+        XCTAssertNil(model.activeWorkout?.sets?.first { $0.setId == 2 })
+        XCTAssertEqual(model.formRating(forExerciseId: "competition_squat")?.rating, 4)
+        XCTAssertTrue(model.effectiveExecutionView.substitutions.contains {
+            $0.localState == "pending"
+        })
+        XCTAssertEqual(
+            requestedPaths.count, pathsBeforeMutations,
+            "no mutation waits for a blackholed network"
+        )
+
+        blackhole = false
+        await model.syncOfflineCapture()
+
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertNil(model.activeWorkout)
+        for suffix in ["/sets", "/update-set", "/remove-set", "/form",
+                       "/execution", "/execution-events", "/complete"] {
+            XCTAssertTrue(requestedPaths.contains { $0.hasSuffix(suffix) },
+                          "expected replay of \(suffix)")
+        }
+    }
+
+    /// Abandon is queued locally before the session clears and committed on recovery.
+    func testBlackholedTransportRecordsAbandonLocallyAndLaterCommits() async throws {
+        var blackhole = false
+        var abandoned = false
+        var abandonRequests = 0
+        let activeToday = #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutInProgress + "}"
+        let transport = StubTransport { request in
+            if blackhole { throw URLError(.notConnectedToInternet) }
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data((abandoned ? Fixtures.today : activeToday).utf8))
+            case "/api/ios/v1/workouts/workout-1/abandon":
+                abandonRequests += 1
+                abandoned = true
+                return (200, Data(Fixtures.workoutInProgress.utf8))
+            case "/api/ios/v1/history":
+                return (200, Data(Fixtures.history.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        blackhole = true
+
+        let result = await model.abandonWorkout(idempotencyKey: "blackhole-abandon")
+
+        XCTAssertTrue(result)
+        XCTAssertNil(model.activeWorkout)
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.abandon])
+        XCTAssertEqual(abandonRequests, 0)
+
+        blackhole = false
+        await model.syncOfflineCapture()
+
+        XCTAssertEqual(abandonRequests, 1)
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertNil(model.activeWorkout)
+    }
+
+    /// Abandon keeps every earlier queued operation and the session stays ended while those
+    /// operations and the abandon itself replay.
+    func testAbandonWaitsBehindEarlierQueuedWorkAndKeepsTheSessionEnded() async throws {
+        var blackhole = false
+        var abandoned = false
+        var paths: [String] = []
+        let activeToday = #"{"date":"2026-11-07","active_workout":"# + Fixtures.workoutInProgress + "}"
+        let transport = StubTransport { request in
+            if blackhole { throw URLError(.notConnectedToInternet) }
+            let path = request.url?.path ?? ""
+            paths.append(path)
+            switch path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data((abandoned ? Fixtures.today : activeToday).utf8))
+            case "/api/ios/v1/workouts/workout-1/sets":
+                return (200, Data(Fixtures.workoutWithSet.utf8))
+            case "/api/ios/v1/workouts/workout-1/abandon":
+                abandoned = true
+                return (200, Data(Fixtures.workoutInProgress.utf8))
+            case "/api/ios/v1/history":
+                return (200, Data(Fixtures.history.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        blackhole = true
+
+        let added = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat", loadKg: 140, reps: 3, rir: 2,
+                velocityMps: nil, setIndex: 1, planItemIndex: 0
+            ),
+            idempotencyKey: "abandon-earlier-set"
+        )
+        let abandonedLocally = await model.abandonWorkout(idempotencyKey: "abandon-after-set")
+
+        XCTAssertTrue(added)
+        XCTAssertTrue(abandonedLocally)
+        XCTAssertNil(model.activeWorkout)
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.addSet, .abandon])
+        XCTAssertNil(model.offlineCapture?.activeWorkout)
+
+        blackhole = false
+        await model.syncOfflineCapture()
+
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertNil(model.activeWorkout)
+        XCTAssertNil(model.offlineCapture?.activeWorkout)
+        let setPosition = paths.firstIndex(of: "/api/ios/v1/workouts/workout-1/sets")
+        let abandonPosition = paths.firstIndex(of: "/api/ios/v1/workouts/workout-1/abandon")
+        XCTAssertNotNil(setPosition)
+        XCTAssertNotNil(abandonPosition)
+        if let setPosition, let abandonPosition {
+            XCTAssertLessThan(setPosition, abandonPosition)
+        }
+    }
+
+    /// Definitive server refusals preserve the phone's queued corrections and removals with their
+    /// messages instead of silently dropping them.
+    func testDefinitiveRejectionsArePreservedWithTheirMessages() async throws {
+        let twoSetsWorkout = Fixtures.workoutInProgress.replacingOccurrences(
+            of: #""sets": [],"#,
+            with: #""sets": [{"set_id": 1, "exercise_id": "competition_squat", "set_index": 1, "plan_item_index": 0, "load_kg": 140.0, "reps": 3, "rir": 2, "velocity": 0.62, "source": "manual"}, {"set_id": 2, "exercise_id": "competition_squat", "set_index": 2, "plan_item_index": 0, "load_kg": 145.0, "reps": 3, "rir": 2, "velocity": 0.60, "source": "manual"}],"#
+        )
+        let activeToday = #"{"date":"2026-11-07","active_workout":"# + twoSetsWorkout + "}"
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(activeToday.utf8))
+            case "/api/ios/v1/workouts/workout-1/update-set":
+                return (409, Data(#"{"error":"This set was removed.","code":"late_event_rejected"}"#.utf8))
+            case "/api/ios/v1/workouts/workout-1/remove-set":
+                return (409, Data(#"{"error":"The reconciliation window has closed.","code":"reconciliation_window_closed"}"#.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(transport: transport)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        XCTAssertEqual(model.activeWorkout?.sets?.count, 2)
+
+        let corrected = await model.updateSet(
+            workoutId: "workout-1",
+            body: UpdateSetRequest(setId: 1, loadKg: 150, reps: 3, rir: 1),
+            idempotencyKey: "reject-update"
+        )
+        let removed = await model.removeSet(
+            workoutId: "workout-1", setId: 2, idempotencyKey: "reject-remove"
+        )
+        XCTAssertTrue(corrected)
+        XCTAssertTrue(removed)
+        XCTAssertEqual(model.activeWorkout?.sets?.first { $0.setId == 1 }?.loadKg, 150)
+        XCTAssertNil(model.activeWorkout?.sets?.first { $0.setId == 2 })
+
+        await model.syncOfflineCapture()
+
+        XCTAssertEqual(
+            model.pendingOfflineOperations.map(\.kind), [.updateSet, .removeSet]
+        )
+        XCTAssertEqual(
+            model.pendingOfflineOperations.first { $0.operationId == "reject-update" }?.state,
+            .conflict
+        )
+        XCTAssertEqual(
+            model.pendingOfflineOperations.first { $0.operationId == "reject-remove" }?.state,
+            .conflict
+        )
+        XCTAssertTrue(model.offlineSyncError?.contains("removal") == true)
+        XCTAssertTrue(model.mutationError?.contains("removal") == true)
     }
 }

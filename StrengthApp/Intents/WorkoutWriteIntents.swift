@@ -926,14 +926,6 @@ struct FinishWorkoutIntent: AppIntent {
         switch outcome {
         case .durablyQueued:
             return "The finish is saved on this iPhone and queued to sync. The server has not yet confirmed completion."
-        case .serverAcknowledged(let completed):
-            guard completed.status == "completed" else {
-                return "The server returned workout status \(completed.status); I can't report that it is complete yet."
-            }
-            if let recordedRpe = completed.sessionRpe {
-                return "The server confirmed the workout is complete and recorded session RPE \(recordedRpe.formatted())."
-            }
-            return "The server confirmed the workout is complete with session RPE not recorded."
         }
     }
 }

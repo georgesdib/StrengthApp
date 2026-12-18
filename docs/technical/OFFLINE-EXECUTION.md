@@ -5,6 +5,461 @@ This is the client-owned implementation note for the cross-repository plan
 (C1 and C2 of its MacBook handout). The plan and the iOS/watch contract stay canonical in the
 portfolio repository; this file records only what the app does.
 
+## How offline execution works — a newcomer's guide
+
+Read this section first. Everything below it is a dated implementation history; the
+sections are still useful for the reason behind a specific rule, but they assume the
+reader already knows the model described here.
+
+### The one-sentence model
+
+The server is still the only authority for plans, loads, sets and training decisions.
+Each device writes every execution action to its own durable JSON ledger first and
+shows an optimistic view immediately. The iPhone is the only device that sends
+execution writes to the server: the Apple Watch records locally, then hands its
+operations to the iPhone through a system-queued WatchConnectivity transfer. When the
+server is reachable the iPhone replays its ledger in the order the operations were
+captured, using each operation's id as the server idempotency key.
+
+In practice this means:
+
+- Nothing the athlete logs is lost just because the network or the other device is
+  unavailable.
+- The phone and watch can keep logging independently; operations are reconciled
+  later, not merged on the fly.
+- A retry re-sends the same operation id and body, so the server can recognise and
+  deduplicate a request whose response was lost.
+- The watch never needs the phone to be reachable at the moment of capture. The OS
+  queues the handoff and delivers it when it can; the ledger entry stays on the
+  watch until the phone acknowledges it.
+
+### What is stored, and where
+
+Both devices use the same `OfflineCapture` model and `OfflineCaptureStore`
+(`StrengthCore/Offline/OfflineCapture.swift`), written as one atomic JSON file.
+The capture schema is version 3. Files are written with
+`NSFileProtectionCompleteUntilFirstUserAuthentication` and excluded from backups;
+a locked-device read is reported as `deviceLocked`, never as corruption, and is
+retried after the next unlock.
+
+| Device | File (inside the app's Application Support directory) | What it holds |
+|---|---|---|
+| iPhone | `StrengthApp/offline-capture.json` | The active workout snapshot, the ordered operation ledger, the cached issued plan, the active load catalogue, optimistic plan changes, and a few session pointers (see below). |
+| Apple Watch | `StrengthWatch/execution.json` | The watch's session record, active workout snapshot and its own operation ledger. Same schema and store as the phone. |
+| Apple Watch | `StrengthWatch/plan-cache.json` | A `WatchPlanCache`: the issued plan, execution id, expiry, warnings and load catalogue, enough to show and start a workout without the server. |
+
+The phone also has display caches that keep pickers usable offline:
+`StrengthApp/exercise-catalogue.json` (the exercise picker list) and
+`StrengthApp/exercise-references.json` (the exercise library/reference bundle).
+They are display and selection aids, not training authority, and are scoped to one
+server identity. A plan's load catalogue comes from the issued plan itself and is
+stored in the capture.
+
+The phone capture file itself contains:
+
+| Field | What it is |
+|---|---|
+| `activeWorkout` | The optimistic `WorkoutDetail` for the session in progress: the plan frozen at start, plus sets and form ratings applied from local work that is not acknowledged yet. |
+| `operations` | The durable ledger of queued actions. One active workout at a time, at most 256 entries; entries do not expire and are removed only on acknowledgement or deliberate discard. |
+| `session` | A watch-side session record (device id, start, plan revision, clock offset); normally nil on the phone. |
+| `cachedPlan` | The issued plan downloaded before start: plan body, execution id, warnings and load catalogue. Cleared once the start is accepted or the plan is consumed, expired or superseded. |
+| `activeCatalogue` | The catalogue the active workout started with, kept after `cachedPlan` is cleared so an offline substitution can still be prefilled. |
+| `localExecutionChanges` | Optimistic substitution and addition rows shown over the server's execution view. Each carries a local state (`pending` or `rejected`) and the id of the queued operation that authored it. |
+| `removedServerSetIds` | Server set ids the phone removed, repeated on pushes so the watch can drop them (the set union cannot express a deletion). |
+| `lastCompletedWorkoutId` | The session this phone finished most recently, so late watch work can still be queued against it inside the reconciliation window. |
+| `updatedAt` | Last successful write time. |
+
+### What one ledger entry contains
+
+Every queued action is an `OfflineOperation`. The important fields are:
+
+- `operationId` — the operation identity and the server `Idempotency-Key`. It is
+  minted once and never changed, so a retry is the same request.
+- `workoutId` — the session's execution id. It is the server workout id once the
+  start binds.
+- `body` — the tagged request: `start`, `addSet`, `updateSet`, `removeSet`,
+  `executionChange`, `executionEvents`, `rateForm`, `completeWorkout` or
+  `abandon`.
+- `localSetId` / `localFormId` — negative local ids for a set or form the server
+  has not assigned an id to yet. Positive ids are server ids.
+- `state` — `pending` is replayable; `failed`, `conflict` and `expired`
+  are kept and surfaced rather than silently dropped (expired work is not
+  replayable).
+- `attemptedAt` — set before the first network attempt. An attempted operation
+  keeps its exact body, because the server may already hold its receipt; only an
+  entry that has not been attempted may be coalesced or rewritten.
+- Provenance — `deviceId`, `deviceSeq`, `createdAtLocal`, `clockOffsetSeconds`
+  and `planWatermark`. In particular, an operation handed over by the watch keeps
+  the watch's device id and original timestamps.
+
+The ledger is a queue of intent, not a second plan. The plan stays frozen at
+start; the execution view (substitutions and additions) is a separate overlay
+described below.
+
+### The phone's local-first write path
+
+Every phone execution mutation goes through one entrance:
+`OfflineCaptureStore.recordMutation(_:)`. It does not touch the network.
+
+1. The UI describes the action as an `OfflineMutation`: an operation id, the
+   target workout, the request body, the capturing device and plan watermark, and
+   for a start the optimistic workout (or for a plan change the optimistic
+   execution-change row).
+2. `recordMutation` validates the request, fills the operation envelope and
+   provenance, mints a negative set/form id where needed, applies the kind's
+   coalescing rule, and writes the operation and its optimistic view to
+   `offline-capture.json` in one atomic save.
+3. The model publishes the returned capture, so the screen updates immediately
+   (the local session is the acknowledgement of a start; a finish is reported as
+   durably queued).
+4. The model schedules the **drain**. The drain is the only code that talks to the
+   server for execution writes. Mutations return after the local write and never
+   wait on a network timeout.
+
+The optimistic view is the server snapshot with still-queued work applied.
+`OfflineWorkoutProjection` is shared by the store (when it writes) and the model
+(when it merges an authoritative snapshot), so the local-first path and the replay
+path cannot disagree. A queued add-set is visible with a negative id until the
+server assigns the real one.
+
+Not all operations are rewritten when another one arrives:
+
+- A correction of an unsynced set (negative id) rewrites the queued add instead of
+  producing an update for an id the server has never seen.
+- A newer unattempted correction for the same server set replaces the earlier one;
+  a removal drops a pending correction for that set.
+- A newer unattempted substitution for the same plan slot replaces the earlier one.
+  Additions never coalesce: two extra exercises are two pieces of work.
+- Telemetry batches merge only into the newest unattempted batch at the tail of
+  the queue; once attempted, a batch is frozen so a later event cannot change a
+  body already sent under that idempotency key.
+
+### What the drain does, step by step
+
+The drain is a single serialized task, triggered on launch, on foreground, after
+every local mutation, on network recovery and by bounded retries. If work arrives
+while a pass is running, the loop takes one more pass after the current one.
+
+1. If the legacy `pending-mutations.json` journal has entries (older requests
+   whose outcome was not acknowledged), replay those first, before the execution
+   ledger.
+2. Re-read `offline-capture.json`. A background watch-handoff receiver can append
+   to the same file while no `AppModel` exists; the drain must not decide from a
+   stale in-memory copy.
+3. If the first queued work is a start, bind it with `POST /workouts`, sending the
+   plan's `execution_id` and the athlete's recorded `started_at`. Every later
+   operation references that id, so the start must succeed first.
+4. Read the server's current state (`GET /today`) once. This tells the drain
+   whether the session is still active elsewhere. A completed-elsewhere session
+   still accepts late work inside its reconciliation window; the server's answer —
+   not the app — decides that.
+5. Walk the ledger snapshot in creation order. For each pending entry:
+   - A never-attempted add-set is renumbered against the server's sets and the
+     earlier queued add-sets that will commit ahead of it. A tried entry keeps its
+     body unchanged.
+   - Mark the entry attempted, then send it with its original operation id as the
+     idempotency key.
+   - On success, remove the entry and apply the server's authoritative workout or
+     execution view. Still-pending operations are re-applied over the snapshot so
+     unacknowledged rows stay visible. The phone pushes the updated state to the
+     watch.
+   - A definitive 4xx is kept as `conflict` (a form rating as `failed`), with its
+     message. It is surfaced and not retried automatically; the rest of the queue
+     keeps draining because one refused entry must not freeze the others. An
+     execution change is additionally marked rejected on its overlay row.
+     A closed reconciliation window or a late-event refusal keeps the payload
+     visible as unsent and never retries it.
+   - A transport failure or 5xx leaves the entry pending with its error, stops
+     the pass and schedules a bounded backoff retry (2, 5, 10, 30 seconds).
+
+An entry's state stays until an acknowledgement or a deliberate discard. The
+absence of a network never ages work out of the queue.
+
+If the queue is at its 256-entry guard, the app makes one flush attempt to free
+room; if it is still full, the new write is refused with a clear message rather
+than silently dropping earlier work.
+
+### Starting a workout offline
+
+**On the iPhone**
+
+1. The issued plan was cached in `cachedPlan` with its execution id, plan body,
+   warnings and load catalogue. The request also arrives with an exercise
+   catalogue/reference cache already prepared on a previous connection.
+2. Start builds the optimistic workout using the plan's execution id as its
+   workout id and records a `.start` operation (with `issuedPlanId`,
+   `executionId` and, when starting from the cached plan, the athlete's
+   `started_at`). A live start omits `started_at`.
+3. The local session becomes active, the plan cache is consumed (its catalogue is
+   saved as `activeCatalogue`), and the phone pushes the started workout to the
+   watch locally. Both devices can now continue even if the server has never heard
+   of the session.
+4. The drain binds the start at first sync. The same execution id makes the start
+   idempotent and lets sets queued before that sync target the right session.
+
+**On the Apple Watch**
+
+1. The phone sends a `WatchPlanCache` file with `transferFile`
+   (`kind: plan_cache`); the watch stores it at
+   `StrengthWatch/plan-cache.json`. The watch may also store a plan it read from
+   the server itself. An expired cache is not used for an offline start.
+2. A matching, unexpired plan snapshot is always the first path: start writes the
+   session record, the optimistic workout and a `.start` operation in one ledger
+   write, then drains. No server or relay write happens before that write is
+   durable. The operation id is derived from the issued plan id, so retrying the
+   same start reuses it.
+3. The start is handed to the phone by the handoff below (or relayed live when the
+   phone has not advertised durable handoff). A definitive refusal clears the
+   optimistic session; a transport failure leaves it active with the start queued.
+4. Only with no usable plan snapshot does the watch fall back to a network-first
+   server start.
+
+### Logging a set, correcting, removing, rating and finishing
+
+The same ledger mechanism is used for all of these; only the body and its
+optimistic projection differ.
+
+- **Add set.** A set is appended with its exercise, load, reps, RIR, velocity, set
+  index, plan slot (or substitution slot), start-of-set `performed_at` and origin
+  device id. The optimistic row gets a negative id. On the watch, recording a set
+  also closes its rest and records its visit telemetry in the same write.
+- **Correction.** A full snapshot (load, reps, RIR, velocity) replays under the
+  same set identity; the newest correction wins, and both edits remain in the
+  server's append-only event stream. A correction of a pending set rewrites the
+  queued add (see coalescing above).
+- **Removal.** The row disappears locally at once; the removal replays with the
+  set id. The phone records confirmed removals in `removedServerSetIds` and
+  repeats them in pushes until the workout ends, because the watch merges sets by
+  union and cannot observe an absence.
+- **Form rating.** First rating of an exercise wins across the two devices; only
+  the device that rated it can revise it. Like other work, it is queued and replayed.
+- **Telemetry.** Execution events (exercise start/end, rest, set timing) batch up
+  and replay before/after the work they describe in capture order. A completion
+  owed at finish is queued against the finished workout if it could not be written
+  while the session was active.
+- **Finish.** A finish is queued durably and the server produces the report. When
+  the watch may still hold sets, the phone names it in `pending_devices`, the
+  report shows "Apple Watch data pending", and it refreshes while the server's
+  reconciliation state is open. A finish queued for a session the server already
+  closed is settled locally rather than re-sent.
+- **Abandon.** The abandon is written to the ledger and the local session is
+  cleared. On the watch it is written as a durable operation before clearing and
+  replays on relaunch, preserving earlier unsent work.
+
+### How the watch hands work to the phone
+
+This is the durable path (capture schema 3, handoff protocol version 1). The
+server API, schemas, authentication and set identity are unchanged; the phone
+remains the only committer.
+
+1. **Watch records.** The watch appends the operation (and any merged telemetry
+   batch) to `StrengthWatch/execution.json` and updates its optimistic view. The
+   wrist UI never waits for the phone to save a set.
+2. **Watch selects work.** After each append or finish, and on launch, activation,
+   reachability or capability changes, the watch selects pending operations the
+   phone says it supports. Operations are marked attempted in one ledger write
+   *before* the transport is called, so later telemetry cannot grow a batch already
+   on the wire.
+3. **Watch sends.** Each `WatchHandoffOperation` carries the watch's original
+   operation id (the idempotency key), workout id, body in the same snake_case JSON
+   as the live relay, timestamps, device id, device sequence, clock offset and plan
+   watermark. Small messages travel as per-operation `transferUserInfo`
+   (`watch_handoff_operation`). If any pending operation exceeds the user-info
+   size bound, the whole ordered batch travels as one `transferFile`
+   (`watch_handoff_file`), so nothing is truncated and a file cannot overtake an
+   earlier operation. WatchConnectivity queues delivery while the phone is
+   unreachable or asleep; the watch ledger remains the source of truth until an
+   acknowledgement.
+4. **Phone receives.** If the app is warm, the pairing coordinator validates the
+   sender against the current non-revoked pair, drains envelopes serially,
+   deduplicates by operation id, and either:
+   - commits through the existing relay path when the phone has no queued work and
+     can reach the server, returning `accepted` with the committed workout when it
+     fits, `retry` for a transient failure, or `rejected` for a definitive
+     refusal; or
+   - **holds** the operation in `offline-capture.json` with the watch's original
+     id, timestamps and provenance, returning `accepted` (held) before any server
+     round trip. The phone drains it later, whether or not the watch is awake. A
+     held add-set is renumbered by the shared merge rule, and the chosen index is
+     remembered so a lost-ack resend sends the identical body.
+   If the app is woken in the background before `AppModel` exists,
+   `WatchHandoffInbox` performs the same validation and append directly to the
+   capture and acknowledges **held** — accepted is sent only after the durable
+   write succeeds; a storage failure returns retry. The next app launch drains the
+   appended work.
+5. **Watch applies the acknowledgement.** `accepted` removes the ledger entry
+   (the phone owns it, held or committed). If the phone only held it, the watch
+   keeps a negative-id optimistic row and a pending count until an authoritative
+   snapshot replaces it. `retry` keeps the entry pending and clears the in-process
+   sent mark so it is resent with the same identity. `rejected` keeps it as unsent
+   with the phone's code and message; it is not retried automatically. A duplicate
+   or unknown acknowledgement is ignored.
+6. **Capability and mixed pairs.** The phone advertises durable handoff support
+   and the operation kinds it can receive over WatchConnectivity; the watch sends
+   only those. Until a watch hears that advertisement (mixed pair or a rollback),
+   it uses the existing live relay, which needs both apps active. An older phone
+   that advertises only the baseline handoff set (start, add-set, telemetry,
+   finish, form) leaves the watch's corrections, removals and abandon queued
+   until the phone is updated. A revoked or missing pairing clears the cached
+   capability.
+
+The watch never signs execution writes with its own credential: its token is
+read-only for execution. It records, hands over and reads; the phone commits.
+
+### Substitutions and added exercises, step by step
+
+The issued plan is frozen at start. A substitution replaces what a plan slot
+displays and prescribes for the rest of the session; an addition inserts extra work
+after a plan item. Neither edits the frozen plan on the server. Both are
+`ExecutionChange` rows in the server's execution view, ordered by a watermark, and
+the phone can author them while offline. The watch cannot author either (it has no
+catalogue picker); it consumes them once the phone pushes the server-accepted view.
+
+**On the iPhone**
+
+1. **Choose the exercise.** The substitution/add picker reads the cached exercise
+   catalogue, so it opens offline. A substitution targets an existing plan slot
+   (`planItemIndex`); an addition targets an anchor item (`afterItemIndex`) and
+   asks the athlete for reps and RIR (defaults 8 / RIR 2) because extra work is the
+   athlete's, not the plan's.
+2. **Build the request.** The phone creates an `ExecutionChangeRequest` with a new
+   event id / idempotency key, the change kind, the target slot, the exercise id,
+   and — when a load catalogue is held — a catalogue prefill:
+   `prefill_load_kg`, `prefill_catalogue_version` and `prefill_as_of`.
+   The prefill is deterministic client-side arithmetic over the server-shipped
+   catalogue: an essential slot uses
+   `round_down(base / (1 + (reps + rir) / 30), increment)` (missing RIR uses plain
+   Epley, i.e. RIR 0); an addition or non-essential slot uses the accessory working
+   load; bodyweight/power and a live erector dose have their own rules; rounding is
+   decimal, not binary floating point. A catalogue miss sends the version with no
+   value, and no catalogue sends neither so the server solves it.
+3. **Write an optimistic row.** The phone builds a local `ExecutionChange`
+   (`localState: "pending"`, linked to the operation id) with the replacement's own
+   load, reason, set count, set groups, VBT target and top-set status
+   (`not_applicable · substituted` — a substitute never inherits top-set
+   eligibility). For an addition these are drawn from the catalogue for the extra
+   work. `recordMutation` appends the `.executionChange` operation and stores the
+   row in `localExecutionChanges` in the same atomic capture write.
+4. **Show it immediately.** The effective execution view is the server execution
+   view merged with `localExecutionChanges`: a local substitution replaces the row
+   for its slot, and local additions stay visible until acknowledged.
+   `ExecutionView.rows(plan:)` turns that into display rows — a planned row mirrors
+   the plan, a substituted row keeps the slot for attribution but shows the
+   substitute's fields, and an added row follows its anchor. When a second,
+   unattempted substitution for the same slot replaces the first, the store removes
+   both the old operation and its overlay row in the same save; orphaned overlay
+   rows are pruned on load too.
+5. **Drain in authored order.** The ledger preserves capture order, so a change
+   authored before the sets logged against it is sent first. That ordering is the
+   whole guarantee: a change authored *after* a planned or differently-substituted
+   set already on that slot may arrive after it and be legitimately refused as
+   late. The server accepts a late change only when every set already on the slot
+   is an annotated substitution to the same exercise.
+6. **Handle the answer.**
+   - **Accepted:** the response's execution view (with its advanced watermark)
+     replaces the server view, the overlay row and the ledger entry are removed for
+     that operation, and the phone pushes the accepted plan change to the watch.
+     A prefill the server disagrees with is logged as a diagnostic; the value the
+     athlete saw is never silently replaced.
+   - **Transport failure or 5xx:** the operation stays pending and retries later;
+     the optimistic row stays visible as pending.
+   - **Definitive 4xx:** the operation is marked conflict, the overlay row is marked
+     `rejected` and stays visible with the server's message. It is not retried.
+     **Discard change** removes both the queued operation and its row (for a
+     pending change that never reached the server, nothing is left behind).
+7. **Log sets against the row.** A set logged on a substituted row is annotated
+   with `substitutes_plan_item_index` so the server credits the replacement to the
+   original slot without changing the set key. An added row has no plan slot and is
+   extra work. The performed set remains the durable record even if a plan change
+   is later refused.
+
+**On the Apple Watch**
+
+The watch has no exercise picker and never authors an `executionChange`; a watch
+operation of that kind has no handoff representation and is rejected by the phone
+if one ever arrives. Instead:
+
+1. The phone pushes the execution view (substitutions, additions, watermark) and
+   the frozen plan to the watch, together with the phone's server-confirmed set
+   rows, in the execution payload. The watch replaces its execution view only when
+   the payload watermark is at least as new, and takes a plan revision only when it
+   is newer.
+2. The watch shows the substituted or added rows from that payload and logs sets
+   against them: a substituted row carries `substitutesPlanItemIndex`, and an added
+   row can receive sets as extra work. It can also log extra working sets beyond the
+   planned groups.
+3. Pending phone changes are not pushed before the server accepts them, so a watch
+   in a split session shows only changes the server has confirmed. The watch's
+   recorded set is queued through the same handoff path as any other set and is
+   delivered when WatchConnectivity can carry it.
+4. Known limitation: watch-authored **new exercise additions** are not supported.
+   The watch consumes phone-authored additions and its extra sets are durable; the
+   addition itself is a phone-side view hint.
+
+### What the devices share, and what they do not
+
+- **Shared execution state travels as payloads.** The phone pushes the plan and
+  execution view, the server-confirmed set rows (local-only rows filtered out), the
+  removed server-set ids, the exercise-visit ledger and form ratings. Sets are
+  unioned by set identity, so a watch set never disappears because the phone has
+  not received it yet; a row both hold takes the payload's values.
+- **The visit ledger is shared.** The first device to start an exercise opens its
+  visit and the first to end it closes it; the other device's duplicate start/end
+  is not uploaded. A later start after a recorded end opens a new visit. Two
+  disconnected devices can still upload two completions; that is accepted.
+- **The watch's set visibility is limited by the union.** The watch sees phone
+  removals only because the phone names the removed server ids in the payload. A
+  payload dropped while the watch is unreachable costs one stale view until its next
+  foreground refresh.
+- **HealthKit ownership is separate.** The watch's per-session finaliser owns the
+  save when it recorded the session; the phone writes nothing then (and does not
+  delete, merge or correct records). Training data still comes from the server's
+  sets.
+- **Sync status is honest.** A watch that has only handed work off shows
+  "Waiting for iPhone · N queued" or "Offline · N queued"; it claims "Synced" only
+  after an authoritative confirmation. A phone-held write that the server later
+  refuses is surfaced on the phone; the watch is not told retroactively and the
+  server preserves the payload for audit.
+
+### Accepted limitations and current guards
+
+- The phone remains the only server committer; the watch token is read-only for
+  execution.
+- Watch-authored new exercise additions are phone-only.
+- Durable handoff delivery timing is controlled by WatchConnectivity/the OS and
+  does not require the phone to be reachable at capture time. Physical-device
+  acceptance of the handoff scenarios is still tracked separately from the green
+  automated matrix.
+- A queued operation is never aged out; only an acknowledgement or deliberate
+  discard removes it. A full queue (256) refuses a new write after one flush
+  attempt.
+- Diagnostic code must not replace the value the athlete saw with a
+  server-suggested prefill; a mismatch is a device-log diagnostic only.
+
+### Where to look in the code
+
+| File | Role |
+|---|---|
+| `StrengthCore/Offline/OfflineCapture.swift` | Capture schema, operation kinds, durable store, `recordMutation`, coalescing, handoff append and local id minting. |
+| `StrengthCore/Offline/OfflineMutation.swift` | The phone's single mutation request and the shared optimistic workout projection. |
+| `StrengthCore/Execution/ExecutionChangeModels.swift` | Execution view, its merge with local optimistic changes, display rows, request prefill fields. |
+| `StrengthCore/Models/LoadCatalogue.swift` | The shipped load catalogue, deterministic prefill rules, `CachedIssuedPlan` and `WatchPlanCache`. |
+| `StrengthCore/Execution/WatchExecutionEngine.swift` | Watch capture, local-first start, handoff selection/send, acknowledgement handling and live relay fallback. |
+| `StrengthCore/Execution/WatchHandoff.swift` | Versioned handoff wire protocol, operation support sets and envelopes. |
+| `StrengthApp/Core/WatchHandoffInbox.swift` | Cold background receive: pairing validation, durable append, held acknowledgement. |
+| `StrengthApp/Core/WatchPairing.swift` | Warm receiver/serial drain, capability advertisement, plan push and execution push. |
+| `StrengthWatch/WatchSessionController.swift` | Watch plan cache file, WatchConnectivity file/plan delivery and handoff staging. |
+| `StrengthApp/Core/AppModel.swift` | Local-first call sites, the serialized drain, outcome handling, execution change UI flow. |
+| `StrengthApp/Core/ExerciseCatalogueCache.swift`, `ExerciseReferenceCache.swift` | Offline picker/source caches keyed by server identity. |
+
+The dated sections below record each of these behaviours as it was introduced and
+the reviews/tests behind it. The automated coverage lives mainly in
+`OfflineCaptureTests`, `OfflineLedgerMergeTests`, `OfflineExecutionContractTests`,
+`OfflineRecoveryTests`, `WatchOfflineDetailTests`, `WatchExecutionCoreTests`,
+`Phase2ClientTests` and the `OfflineFaultMatrix*Tests` suites;
+physical-device acceptance is tracked in
+[`docs/acceptance/device/14-offline-execution.md`](../acceptance/device/14-offline-execution.md).
+
 ## C1 — S0 client
 
 - **Technique throttle.** The request sheet has a main-work-only toggle. It is sent as

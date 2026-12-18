@@ -278,23 +278,6 @@ public struct WeeklyReviewView: View {
                 Text("Policy state on the Sunday; it does not mean a deload was performed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                LabeledContent("Regime", value: (value["regime_review"]?.displayText ?? "—").replacingOccurrences(of: "_", with: " "))
-                if let findings = value["regime_findings_detail"]?.arrayValue, !findings.isEmpty {
-                    ForEach(Array(findings.enumerated()), id: \.offset) { _, row in
-                        if let finding = row.objectValue {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(finding["main_lift"]?.displayText ?? "—")
-                                Text(regimeLine(finding))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                } else {
-                    Text("No regime findings this week.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             }
         }
     }
@@ -386,22 +369,6 @@ public struct WeeklyReviewView: View {
         case "below_budget", "mixed", "under": return .yellow
         default: return .secondary
         }
-    }
-
-    private func regimeLine(_ finding: [String: JSONValue]) -> String {
-        var parts: [String] = []
-        if let kind = finding["kind"]?.displayText {
-            parts.append(kind)
-        }
-        if let drop = finding["drop_pct"]?.doubleValue {
-            parts.append("-\(drop.formatted(.number.precision(.fractionLength(1))))%")
-        }
-        if let substitutes = finding["substitutes"]?.arrayValue, let first = substitutes.first?.objectValue,
-           let lift = first["exercise_id"]?.displayText,
-           let increase = first["increase"]?.displayText {
-            parts.append("substitute \(lift) +\(increase)")
-        }
-        return parts.joined(separator: " · ")
     }
 
     /// One sentence explaining the envelope status and any `incomplete` quality flag.

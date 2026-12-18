@@ -8,8 +8,7 @@ final class WatchTodayTests: XCTestCase {
         status: String = "ready",
         target: String? = "watch",
         withPlan: Bool = true,
-        elapsed: Int? = nil,
-        readiness: [String: Any]? = nil
+        elapsed: Int? = nil
     ) throws -> PlansStateResponse {
         var object: [String: Any] = [
             "status": status,
@@ -22,9 +21,6 @@ final class WatchTodayTests: XCTestCase {
         ]
         if let elapsed {
             object["elapsed_seconds"] = elapsed
-        }
-        if let readiness {
-            object["readiness"] = readiness
         }
         if withPlan {
             object["plan"] = [
@@ -152,8 +148,6 @@ final class WatchTodayTests: XCTestCase {
                 return (200, Data(Fixtures.bootstrapPhase2.utf8))
             case "/api/ios/v1/plans/current":
                 return (200, Data(self.planJSON().utf8))
-            case "/api/ios/v1/today":
-                return (200, Data(#"{"date":"2026-11-10"}"#.utf8))
             default:
                 return (404, Data())
             }
@@ -169,10 +163,10 @@ final class WatchTodayTests: XCTestCase {
         }
         XCTAssertEqual(plan.issuedPlanID, "plan-1")
         XCTAssertNotNil(snapshot.serverDate)
-        XCTAssertEqual(transport.requests.count, 3)
+        XCTAssertEqual(transport.requests.count, 2)
         XCTAssertEqual(
             Set(transport.requests.compactMap { $0.url?.path }),
-            ["/api/ios/v1/bootstrap", "/api/ios/v1/plans/current", "/api/ios/v1/today"]
+            ["/api/ios/v1/bootstrap", "/api/ios/v1/plans/current"]
         )
     }
 
@@ -195,35 +189,7 @@ final class WatchTodayTests: XCTestCase {
         }
     }
 
-    // MARK: - Readiness and the empty state
-
-    func testReadinessSummaryCarriesTheServersScoreAndTwoDrivers() throws {
-        let state = try planState(readiness: [
-            "status": "ready",
-            "score": 0.82,
-            "components": [
-                ["field": "hrv_ms", "value": 62, "normalised": 0.8, "weight": 0.3],
-                ["field": "sleep_hours", "value": 7.4, "normalised": 0.9, "weight": 0.5],
-                ["field": "rhr_bpm", "value": 48, "normalised": 0.7, "weight": 0.2],
-            ],
-        ])
-        let summary = try XCTUnwrap(WatchReadinessSummary.make(state.readiness))
-        XCTAssertEqual(summary.statusWord, "Ready")
-        XCTAssertEqual(summary.scoreText, "82%")
-        XCTAssertEqual(summary.drivers, ["Sleep 7.4 h", "HRV 62 ms"])
-    }
-
-    func testInsufficientReadinessSaysNotScoredYet() throws {
-        let state = try planState(readiness: ["status": "insufficient"])
-        let summary = try XCTUnwrap(WatchReadinessSummary.make(state.readiness))
-        XCTAssertEqual(summary.statusWord, "Not scored yet")
-        XCTAssertNil(summary.scoreText)
-        XCTAssertTrue(summary.drivers.isEmpty)
-    }
-
-    func testReadinessSummaryIsAbsentWithoutAScore() {
-        XCTAssertNil(WatchReadinessSummary.make(nil))
-    }
+    // MARK: - Empty state
 
     func testEmptyCopyAnswersWhyAndWhatNext() throws {
         XCTAssertEqual(WatchTodayCopy.empty(for: .noPlan)?.identifier, "no-plan")
@@ -241,19 +207,15 @@ final class WatchTodayTests: XCTestCase {
         XCTAssertTrue(offline?.detail?.contains("home.local") == true)
     }
 
-    func testServiceCarriesReadinessFromTheSamePlanRead() async throws {
-        let body = """
-        {
-          "status": "none",
-          "readiness": { "status": "ready", "score": 0.64 }
-        }
-        """
+    // MARK: - WP4 plan snapshot
+
+    func testReadyPlanWithExecutionIdentityBuildsAFullStartSnapshot() async throws {
         let transport = StubTransport { request in
             switch request.url?.path {
             case "/api/ios/v1/bootstrap":
                 return (200, Data(Fixtures.bootstrapPhase2.utf8))
             case "/api/ios/v1/plans/current":
-                return (200, Data(body.utf8))
+                return (200, Data(Self.startablePlanJSON.utf8))
             default:
                 return (404, Data())
             }
@@ -264,24 +226,34 @@ final class WatchTodayTests: XCTestCase {
             token: "watch-token",
             deviceID: "watch-1"
         ))
-        XCTAssertEqual(snapshot.state, .noPlan)
-        XCTAssertEqual(snapshot.readiness?.scoreText, "64%")
-        XCTAssertEqual(transport.requests.count, 3)
+
+        guard case .ready(let plan) = snapshot.state else {
+            return XCTFail("Expected a ready plan")
+        }
+        XCTAssertEqual(plan.issuedPlanID, "plan-1")
+        XCTAssertEqual(plan.executionID, "exec-1")
+        let cache = try XCTUnwrap(snapshot.planCache)
+        XCTAssertEqual(cache.issuedPlanId, "plan-1")
+        XCTAssertEqual(cache.executionId, "exec-1")
+        XCTAssertEqual(cache.forDate, "2026-11-10")
+        XCTAssertEqual(cache.sessionType, "lower")
+        XCTAssertEqual(cache.expiresAt, "2099-01-01T00:00:00+00:00")
+        XCTAssertEqual(cache.warnings, ["Keep the bar path quiet."])
+        XCTAssertEqual(cache.plan.items.count, 1)
+        XCTAssertEqual(cache.plan.items.first?.exerciseId, "back_squat")
+        XCTAssertEqual(
+            cache.loadCatalogue?.entry(for: "back_squat")?.incrementKg,
+            Decimal(string: "0.5")
+        )
     }
 
-    func testServiceUsesTodayReadinessWhenThePlanDoesNotCarryIt() async throws {
-        let planBody = #"{"status":"none"}"#
-        let todayBody = """
-        {"date":"2026-11-23","readiness_score":{"status":"ready","score":0.73}}
-        """
+    func testReadyPlanWithoutExecutionIdentityHasNoStartSnapshot() async throws {
         let transport = StubTransport { request in
             switch request.url?.path {
             case "/api/ios/v1/bootstrap":
                 return (200, Data(Fixtures.bootstrapPhase2.utf8))
             case "/api/ios/v1/plans/current":
-                return (200, Data(planBody.utf8))
-            case "/api/ios/v1/today":
-                return (200, Data(todayBody.utf8))
+                return (200, Data(self.planJSON().utf8))
             default:
                 return (404, Data())
             }
@@ -292,9 +264,46 @@ final class WatchTodayTests: XCTestCase {
             token: "watch-token",
             deviceID: "watch-1"
         ))
-        XCTAssertEqual(snapshot.state, .noPlan)
-        XCTAssertEqual(snapshot.readiness?.statusWord, "Ready")
-        XCTAssertEqual(snapshot.readiness?.scoreText, "73%")
+
+        guard case .ready = snapshot.state else {
+            return XCTFail("Expected a ready plan")
+        }
+        XCTAssertNil(snapshot.planCache, "an older server without an execution id cannot start offline")
+    }
+
+    func testNonReadyAnswersDoNotBuildAStartSnapshot() throws {
+        XCTAssertNil(WatchTodayMapper.planCache(
+            from: try planState(status: "none", withPlan: false)
+        ))
+        XCTAssertNil(WatchTodayMapper.planCache(
+            from: try planState(status: "building", withPlan: false, elapsed: 3)
+        ))
+        XCTAssertNil(WatchTodayMapper.planCache(
+            from: try planState(status: "ready", withPlan: false)
+        ))
+    }
+
+    func testStartSnapshotRoundTripsThroughThePlanCacheFileFormat() throws {
+        let state = try planStateWithExecutionID()
+        let cache = try XCTUnwrap(WatchTodayMapper.planCache(from: state))
+        // The watch persists the snapshot with JSONEncoder and reads it back with JSONDecoder,
+        // matching WatchSessionController.storeCachedPlan/cachedPlan.
+        let data = try JSONEncoder().encode(cache)
+        let decoded = try JSONDecoder().decode(WatchPlanCache.self, from: data)
+        XCTAssertEqual(decoded.issuedPlanId, cache.issuedPlanId)
+        XCTAssertEqual(decoded.executionId, cache.executionId)
+        XCTAssertEqual(decoded.forDate, cache.forDate)
+        XCTAssertEqual(decoded.sessionType, cache.sessionType)
+        XCTAssertEqual(decoded.expiresAt, cache.expiresAt)
+        XCTAssertEqual(decoded.warnings, cache.warnings)
+        XCTAssertEqual(decoded.plan.items.count, cache.plan.items.count)
+        XCTAssertEqual(decoded.loadCatalogue, cache.loadCatalogue)
+    }
+
+    private func planStateWithExecutionID() throws -> PlansStateResponse {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(PlansStateResponse.self, from: Data(Self.startablePlanJSON.utf8))
     }
 
     private func planJSON() -> String {
@@ -318,4 +327,52 @@ final class WatchTodayTests: XCTestCase {
         }
         """
     }
+
+    private static let startablePlanJSON = """
+    {
+      "status": "ready",
+      "issued_plan_id": "plan-1",
+      "execution_id": "exec-1",
+      "for_date": "2026-11-10",
+      "plan_expires_at": "2099-01-01T00:00:00+00:00",
+      "execution_target": "watch",
+      "session_type": "lower",
+      "warnings": ["Keep the bar path quiet."],
+      "plan": {
+        "for_date": "2026-11-10",
+        "session_type": "lower",
+        "session_label": "Lower",
+        "items": [{
+          "order_index": 0,
+          "exercise_id": "back_squat",
+          "sets": 3,
+          "reps_low": 5,
+          "reps_high": 5,
+          "load_kg": 100.0,
+          "load_basis": "percent",
+          "rir_target": 2,
+          "effort_model": "rir",
+          "refs": [],
+          "rest_s": 180,
+          "essential": true
+        }],
+        "warnings": [],
+        "issues": []
+      },
+      "load_catalogue": {
+        "catalogue_version": "load-catalogue/v1",
+        "as_of": "2026-11-10",
+        "exercises": {
+          "back_squat": {
+            "load_source": "e1rm",
+            "base_load_kg": 163.3,
+            "accessory_load_kg": 140.0,
+            "increment_kg": 0.5,
+            "bodyweight": false,
+            "power": false
+          }
+        }
+      }
+    }
+    """
 }

@@ -71,6 +71,29 @@ public enum SetMerge {
     }
 }
 
+/// Merges the phone's server-confirmed set snapshot into the watch's copy of the workout.
+///
+/// Both devices read the same server rows, so the two snapshots differ only by delivery lag: a set
+/// the watch wrote may not have reached the phone yet, and a set the phone wrote may not have
+/// reached the watch. A union keyed by the set identity keeps the shape of both instead of letting
+/// a stale snapshot delete a set the other device knows about; for a row both hold, the payload
+/// wins because it is the newer server read. A removal made on the phone is the one case a union
+/// cannot see: the watch learns it only when one of its own writes returns a fresh workout detail.
+public enum RemoteSetMerge {
+    public static func merge(_ remote: [WorkoutSet], into current: [WorkoutSet]) -> [WorkoutSet] {
+        var byIdentity: [String: WorkoutSet] = [:]
+        for set in current { byIdentity[set.id] = set }
+        for set in remote { byIdentity[set.id] = set }
+        return byIdentity.values.sorted { lhs, rhs in
+            let left = lhs.setId ?? Int.max
+            let right = rhs.setId ?? Int.max
+            if left != right { return left < right }
+            if lhs.exerciseId != rhs.exerciseId { return lhs.exerciseId < rhs.exerciseId }
+            return (lhs.setIndex ?? 0) < (rhs.setIndex ?? 0)
+        }
+    }
+}
+
 /// The per-device translation from a local set id to the server's set id. An edit or removal
 /// never guesses: a missing entry stays local until the mapping is learned from an acknowledgement.
 public struct LocalSetMap: Codable, Equatable, Sendable {
@@ -105,6 +128,7 @@ public struct LocalSetMap: Codable, Equatable, Sendable {
     }
 }
 
+/// Whether a set is known to the server by id or exists only in the local ledger.
 public enum LocalSetReference: Equatable, Sendable {
     case server(setId: Int)
     case localLedger

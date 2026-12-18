@@ -11,6 +11,7 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
     static let startTimeout: TimeInterval = 8
 
     private let healthStore = HKHealthStore()
+    private let authorization: any WatchHealthKitAuthorizationCoordinating
     private var session: HKWorkoutSession?
     private var builder: HKLiveWorkoutBuilder?
     private var startContinuation: CheckedContinuation<Void, Error>?
@@ -22,39 +23,38 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
     /// Called with the current heart rate, or nil when it is unavailable.
     var onHeartRate: ((Int?) -> Void)?
 
-    // MARK: - Liveness
-
-    func authorizationStatus() async -> LivenessAuthorization {
-        guard HKHealthStore.isHealthDataAvailable() else { return .unavailable }
-        switch healthStore.authorizationStatus(for: HKObjectType.workoutType()) {
-        case .sharingAuthorized: return .authorized
-        case .sharingDenied: return .denied
-        case .notDetermined: return .notDetermined
-        @unknown default: return .notDetermined
-        }
+    init(authorization: (any WatchHealthKitAuthorizationCoordinating)? = nil) {
+        self.authorization = authorization ?? WatchHealthKitAuthorizationCoordinator()
+        super.init()
     }
 
+    // MARK: - Liveness
+
+    /// Workout write is the required grant. Effort write is optional and never gates a session.
+    var authorizationDetail: WatchHealthKitAuthorizationStatus {
+        authorization.status
+    }
+
+    func authorizationStatus() async -> LivenessAuthorization {
+        liveness(authorization.status.workout)
+    }
+
+    /// Delegates to the watch's one authorisation specification: heart rate and active energy
+    /// read, workout and effort write. The effort grant is reported but does not block a start.
     func requestAuthorization() async -> LivenessAuthorization {
-        guard HKHealthStore.isHealthDataAvailable() else { return .unavailable }
-        var share: Set<HKSampleType> = [HKObjectType.workoutType()]
-        if let effort = HKQuantityType.quantityType(forIdentifier: .workoutEffortScore) {
-            share.insert(effort)
+        let status = await authorization.requestFullAuthorization()
+        return liveness(status.workout)
+    }
+
+    private func liveness(
+        _ access: WatchHealthKitAuthorizationStatus.Access
+    ) -> LivenessAuthorization {
+        switch access {
+        case .authorized: return .authorized
+        case .denied: return .denied
+        case .notDetermined: return .notDetermined
+        case .unavailable: return .unavailable
         }
-        var read: Set<HKObjectType> = []
-        if let heartRate = HKQuantityType.quantityType(forIdentifier: .heartRate) {
-            read.insert(heartRate)
-        }
-        // The live data source only supplies active energy for the saved workout when the app
-        // may read it; without this the workout records duration and HR but no calories.
-        if let activeEnergy = HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned) {
-            read.insert(activeEnergy)
-        }
-        do {
-            try await healthStore.requestAuthorization(toShare: share, read: read)
-        } catch {
-            return .denied
-        }
-        return await authorizationStatus()
     }
 
     func begin(at date: Date) async throws {

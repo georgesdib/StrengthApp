@@ -5,35 +5,42 @@ import StrengthCore
 ///
 /// WatchConnectivity delivers user info on a queued channel that survives an unreachable phone
 /// and wakes this app in the background, which is exactly what a rest interval needs: the watch
-/// owns the session and the phone only renders it.
+/// owns the session and the phone only renders it. The presenter decides whether that becomes an
+/// update to an existing workout card, a foreground start, or a tap-able notification.
 @MainActor
-protocol RestActivityPresenting: AnyObject {
+protocol WatchRestPresenting: AnyObject {
+    /// True when a rest started on the phone owns the card, so a watch rest must not replace it.
     var isShowingPhoneRest: Bool { get }
+    /// True when this phone is already mirroring a watch rest.
     var isShowingWatchRest: Bool { get }
-    func showWatchRest(endDate: Date, exerciseLabel: String, workoutId: String)
+    /// Shows or refreshes the mirrored rest, falling back to a notification when no card can start.
+    func showWatchRest(_ snapshot: WatchRestSnapshot, endDate: Date, label: String)
+    /// Ends the mirrored resting state and returns the card to its between-rests state.
     func endWatchRest()
 }
 
+/// Mirrors a rest that the watch owns onto the phone, deduplicating queued deliveries by launch
+/// id and sequence so a background wake renders one interval exactly once.
 @MainActor
 final class WatchRestMirror {
     static let shared = WatchRestMirror()
 
-    private let presenter: RestActivityPresenting
+    private let presenter: WatchRestPresenting
     private var lastLaunchId: String?
     private var lastSequence = 0
-    /// The end of the interval currently mirrored, so the phone can close it when it wakes up
-    /// after the rest has already finished. The system renders the countdown; this only decides
-    /// when the card goes away.
+    /// The end of the interval currently mirrored, so the phone can move the card to its active
+    /// state when it wakes up after the rest has already finished. The system renders the
+    /// countdown; this only decides when the resting state stops applying.
     private var scheduledEnd: Date?
     private var endTask: Task<Void, Never>?
-    /// What the presenter was last asked for. `Activity.request` completes asynchronously, so a
-    /// rest that ends in that window must still close the card it just asked for.
+    /// What the presenter was last asked for. A start completes asynchronously, so a rest that
+    /// ends in that window must still update the card it just asked for.
     private var watchRestRequested = false
 
     /// The presenter is resolved inside the initialiser: a default argument naming a main-actor
     /// singleton would be evaluated outside the actor.
-    init(presenter: RestActivityPresenting? = nil) {
-        self.presenter = presenter ?? RestLiveActivityController.shared
+    init(presenter: WatchRestPresenting? = nil) {
+        self.presenter = presenter ?? WatchRestPresenter.shared
     }
 
     /// Handles one user-info message. Returns true when it was a rest delivery, so the caller can
@@ -45,6 +52,9 @@ final class WatchRestMirror {
         return true
     }
 
+    /// Applies one decoded rest delivery. `WatchRestMirrorPolicy` makes the decision so it can be
+    /// tested without a presenter; this type only records the accepted delivery and performs the
+    /// resulting state change on the card.
     func apply(_ snapshot: WatchRestSnapshot, now: Date = Date()) {
         let decision = WatchRestMirrorPolicy.decide(
             snapshot,
@@ -54,18 +64,32 @@ final class WatchRestMirror {
             watchActivityShowing: watchRestRequested || presenter.isShowingWatchRest,
             now: now
         )
-        if decision.recordSequence {
-            lastLaunchId = snapshot.launchId
-            lastSequence = snapshot.sequence
-        }
-        switch decision.action {
+        recordSequenceIfNeeded(decision, snapshot: snapshot)
+        perform(decision.action, snapshot: snapshot)
+    }
+
+    /// Remembers the delivery the policy accepted, so a re-delivered message is recognised on the
+    /// next wake. A delivery the policy did not accept leaves the watermark untouched.
+    private func recordSequenceIfNeeded(
+        _ decision: WatchRestMirrorPolicy.Decision,
+        snapshot: WatchRestSnapshot
+    ) {
+        guard decision.recordSequence else { return }
+        lastLaunchId = snapshot.launchId
+        lastSequence = snapshot.sequence
+    }
+
+    /// Carries out the policy's action: mirror the interval on the card, end the mirror, or do
+    /// nothing. `watchRestRequested` tracks a start that has not completed yet, so an end that
+    /// arrives in that window still updates the card that was just requested.
+    private func perform(
+        _ action: WatchRestMirrorPolicy.Action,
+        snapshot: WatchRestSnapshot
+    ) {
+        switch action {
         case .show(let endDate, let label):
             watchRestRequested = true
-            presenter.showWatchRest(
-                endDate: endDate,
-                exerciseLabel: label,
-                workoutId: snapshot.workoutId ?? snapshot.sessionId
-            )
+            presenter.showWatchRest(snapshot, endDate: endDate, label: label)
             scheduleEnd(at: endDate)
         case .dismiss:
             watchRestRequested = false
@@ -76,8 +100,9 @@ final class WatchRestMirror {
         }
     }
 
-    /// Closes the mirrored card once its interval is over. A phone that was suspended during the
-    /// rest does this on its next wake, so a finished rest never stays on the Lock Screen.
+    /// Ends the mirrored resting state once its interval is over. A phone that was suspended
+    /// during the rest does this on its next wake, so a finished rest never stays as a countdown
+    /// at zero; the workout card itself remains in its active state.
     func dismissIfElapsed(now: Date = Date()) {
         let showing = watchRestRequested || presenter.isShowingWatchRest
         guard let scheduledEnd, scheduledEnd <= now, showing else { return }
@@ -86,6 +111,8 @@ final class WatchRestMirror {
         presenter.endWatchRest()
     }
 
+    /// Schedules the mirror to end at the rest's end date on this device's clock. Replacing an
+    /// earlier task keeps one timer for one mirrored interval.
     private func scheduleEnd(at date: Date) {
         scheduledEnd = date
         endTask?.cancel()
@@ -97,6 +124,8 @@ final class WatchRestMirror {
         }
     }
 
+    /// Drops the scheduled end and its task. The presenter is not touched; callers decide whether
+    /// the resting state also needs to be ended.
     private func clearEnd() {
         scheduledEnd = nil
         endTask?.cancel()

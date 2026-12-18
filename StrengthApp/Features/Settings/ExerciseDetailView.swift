@@ -1,6 +1,7 @@
 import SwiftUI
 import StrengthCore
 
+/// One exercise's server-supplied history and progression detail.
 struct ExerciseDetailView: View {
     @ObservedObject var model: AppModel
     let exerciseId: String
@@ -82,6 +83,8 @@ struct ExerciseDetailView: View {
         "history_equivalent_of", "log_names",
     ]
 
+    /// The e1RM section: why the estimate does not apply, or the server's summary plus the
+    /// observations behind it.
     @ViewBuilder
     private func e1rmSection(_ detail: ExerciseDetailResponse) -> some View {
         Section("e1RM") {
@@ -89,64 +92,95 @@ struct ExerciseDetailView: View {
                 Text(detail.e1rmReason ?? "This exercise is not e1RM-applicable.")
                     .foregroundStyle(.secondary)
             } else if let e1rm = detail.e1rm {
-                if let latest = e1rm.summary.latest {
-                    LabeledContent("Latest", value: "\(format(latest.kg)) kg on \(latest.date)")
-                        .accessibilityIdentifier("exercise-e1rm-latest")
-                }
-                if let best = e1rm.summary.best {
-                    LabeledContent("Best eligible", value: "\(format(best.kg)) kg on \(best.date)")
-                }
-                if let median = e1rm.summary.recentMedianKg {
-                    LabeledContent("Recent median", value: "\(format(median)) kg")
-                }
-                LabeledContent("Eligible observations", value: "\(e1rm.summary.n) · \(e1rm.summary.status)")
-                Text("\(e1rm.from) to \(e1rm.to) · \(basisLabel(e1rm.basis)) · decay \(e1rm.decay), calibration \(e1rm.calibration).")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-
-                if e1rm.points.isEmpty {
-                    Text("No eligible e1RM observations in this range.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    DisclosureGroup("Eligible observations (\(e1rm.points.count))") {
-                        ForEach(e1rm.points.suffix(15)) { point in
-                            HStack {
-                                Text(point.date)
-                                Spacer()
-                                Text("\(format(point.kg)) kg")
-                                Text("median \(format(point.rollingMedianKg))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .font(.caption)
-                        }
-                    }
-                }
-                if !e1rm.degraded.isEmpty {
-                    DisclosureGroup("Degraded observations excluded (\(e1rm.degraded.count))") {
-                        ForEach(e1rm.degraded) { point in
-                            HStack {
-                                Text(point.date)
-                                Spacer()
-                                Text("\(format(point.kg)) kg · \(point.quality)")
-                                    .foregroundStyle(.secondary)
-                            }
-                            .font(.caption)
-                        }
-                    }
-                }
-                if !e1rm.breaks.isEmpty {
-                    DisclosureGroup("Series breaks (\(e1rm.breaks.count))") {
-                        ForEach(e1rm.breaks) { item in
-                            Text("\(item.date): \(item.reason)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                e1rmSummary(e1rm)
+                e1rmEvidence(e1rm)
             } else {
                 Text("No e1RM data available.")
                     .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// The latest and best eligible values, the recent median, the observation count and the
+    /// basis the server computed the series under. A missing value simply omits its row.
+    @ViewBuilder
+    private func e1rmSummary(_ e1rm: ExerciseE1RMResponse) -> some View {
+        if let latest = e1rm.summary.latest {
+            LabeledContent("Latest", value: "\(format(latest.kg)) kg on \(latest.date)")
+                .accessibilityIdentifier("exercise-e1rm-latest")
+        }
+        if let best = e1rm.summary.best {
+            LabeledContent("Best eligible", value: "\(format(best.kg)) kg on \(best.date)")
+        }
+        if let median = e1rm.summary.recentMedianKg {
+            LabeledContent("Recent median", value: "\(format(median)) kg")
+        }
+        LabeledContent("Eligible observations", value: "\(e1rm.summary.n) · \(e1rm.summary.status)")
+        Text("\(e1rm.from) to \(e1rm.to) · \(basisLabel(e1rm.basis)) · decay \(e1rm.decay), calibration \(e1rm.calibration).")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+    }
+
+    /// The collapsible evidence groups: eligible points, degraded points the server excluded and
+    /// series breaks. Each group appears only when it has rows.
+    @ViewBuilder
+    private func e1rmEvidence(_ e1rm: ExerciseE1RMResponse) -> some View {
+        e1rmEligiblePoints(e1rm)
+        e1rmDegradedPoints(e1rm)
+        e1rmSeriesBreaks(e1rm)
+    }
+
+    /// Eligible observations, capped at the most recent 15, or the empty-range note.
+    @ViewBuilder
+    private func e1rmEligiblePoints(_ e1rm: ExerciseE1RMResponse) -> some View {
+        if e1rm.points.isEmpty {
+            Text("No eligible e1RM observations in this range.")
+                .foregroundStyle(.secondary)
+        } else {
+            DisclosureGroup("Eligible observations (\(e1rm.points.count))") {
+                ForEach(e1rm.points.suffix(15)) { point in
+                    HStack {
+                        Text(point.date)
+                        Spacer()
+                        Text("\(format(point.kg)) kg")
+                        Text("median \(format(point.rollingMedianKg))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                }
+            }
+        }
+    }
+
+    /// Observations the server excluded, with the quality level that excluded them.
+    @ViewBuilder
+    private func e1rmDegradedPoints(_ e1rm: ExerciseE1RMResponse) -> some View {
+        if !e1rm.degraded.isEmpty {
+            DisclosureGroup("Degraded observations excluded (\(e1rm.degraded.count))") {
+                ForEach(e1rm.degraded) { point in
+                    HStack {
+                        Text(point.date)
+                        Spacer()
+                        Text("\(format(point.kg)) kg · \(point.quality)")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                }
+            }
+        }
+    }
+
+    /// Gaps in the series, each with the reason the server recorded.
+    @ViewBuilder
+    private func e1rmSeriesBreaks(_ e1rm: ExerciseE1RMResponse) -> some View {
+        if !e1rm.breaks.isEmpty {
+            DisclosureGroup("Series breaks (\(e1rm.breaks.count))") {
+                ForEach(e1rm.breaks) { item in
+                    Text("\(item.date): \(item.reason)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }

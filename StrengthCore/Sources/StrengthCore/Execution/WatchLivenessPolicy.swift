@@ -1,5 +1,6 @@
 import Foundation
 
+/// Whether the session holds a running HealthKit workout, and why not when it does not.
 public enum WatchLivenessStatus: Equatable, Sendable {
     case idle
     case running

@@ -1,5 +1,6 @@
 import XCTest
 import StrengthCore
+import StrengthIntelligence
 
 final class WeeklyReviewTests: XCTestCase {
     private let fixture = """
@@ -30,7 +31,7 @@ final class WeeklyReviewTests: XCTestCase {
       "evidence": [],
       "observations": [{"family": "rir", "text": "RIR was below band.", "gate": "signal",
                         "n": 2, "evidence_id": "ev:1", "limitations": ["Descriptive only."]}],
-      "coverage": {"sessions_considered": 2, "planned_sessions": "not_tracked"},
+      "coverage": {"sessions_considered": 2},
       "missing": ["no observation passed its evidence gate"],
       "limitations": ["Attendance is target-based."],
       "quality_flags": ["incomplete"],
@@ -112,7 +113,7 @@ extension WeeklyReviewTests {
         let old = """
         {"api_version":"1","server_date":"2026-11-15","server_time":"2026-11-15T09:00:00Z",
          "utc_offset_minutes":0,"server_timezone":"GMT",
-         "capabilities":{"readiness":true,"prescription":true,"workout_write":true,
+         "capabilities":{"prescription":true,"workout_write":true,
                          "healthkit":false,"offline":false}}
         """
         let decoded = try decoder.decode(BootstrapResponse.self, from: Data(old.utf8))

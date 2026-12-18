@@ -40,7 +40,7 @@ requesting a prescription, it is out of scope.
 ## Today and History
 
 - [ ] Today shows the **server-local** date, not a UTC slice.
-- [ ] Today shows the readiness status, score, basis, overrides and context flags returned by the
+- [ ] Today shows the readiness status, score, basis, override and context flags returned by the
       server; an unknown/insufficient day is not shown as a zero score.
 - [ ] Today shows "No active workout" when none is open; if one is open, its summary is shown.
 - [ ] Pull to refresh updates the screen; a server stop shows a clear error, not fabricated data.

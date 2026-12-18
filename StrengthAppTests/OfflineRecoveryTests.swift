@@ -18,6 +18,13 @@ final class OfflineRecoveryTests: XCTestCase {
         return (OfflineCaptureStore(fileURL: url), url)
     }
 
+    private func completionEvents(in store: OfflineCaptureStore) throws -> [ExecutionEvent] {
+        try store.load().operations.flatMap { operation -> [ExecutionEvent] in
+            guard case .executionEvents(let events) = operation.body else { return [] }
+            return events.filter { $0.eventType == .exerciseCompleted }
+        }
+    }
+
     private func workout(id: String = "workout-1") -> WorkoutDetail {
         WorkoutDetail(
             workoutId: id,
@@ -393,6 +400,141 @@ final class OfflineRecoveryTests: XCTestCase {
         XCTAssertNil(try captureStore.load().activeWorkout)
     }
 
+    func testEndingAnExerciseKeepsItOpenWhenTheCompletionCannotBePersisted() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("exercise-telemetry-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let captureURL = directory.appendingPathComponent("capture.json")
+        // A previous test may have left an open exercise session in the shared defaults; this
+        // test needs a clean ledger so its starts and ends are its own.
+        UserDefaults.standard.removeObject(forKey: "workout.activeExercises")
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: directory.path
+            )
+            try? FileManager.default.removeItem(at: directory)
+            UserDefaults.standard.removeObject(forKey: "workout.activeExercises")
+        }
+        let captureStore = OfflineCaptureStore(fileURL: captureURL)
+        _ = try captureStore.setActiveWorkout(workout())
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = makeModel(
+            captureStore: captureStore,
+            pairedStore: PairedStore(defaults: defaults)
+        )
+
+        model.startExercise(planItemIndex: 1, exerciseId: "competition_squat")
+        XCTAssertTrue(model.isExerciseActive(planItemIndex: 1, exerciseId: "competition_squat"))
+
+        // The capture directory becomes unwritable: the completion write fails while the visit
+        // and the active exercise are otherwise safe to commit.
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o555], ofItemAtPath: directory.path
+        )
+        XCTAssertFalse(model.endExercise(planItemIndex: 1, exerciseId: "competition_squat"))
+        XCTAssertTrue(
+            model.isExerciseActive(planItemIndex: 1, exerciseId: "competition_squat"),
+            "a completion that was not durably recorded must not close the exercise"
+        )
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: directory.path
+        )
+        XCTAssertTrue(model.endExercise(planItemIndex: 1, exerciseId: "competition_squat"))
+        XCTAssertFalse(model.isExerciseActive(planItemIndex: 1, exerciseId: "competition_squat"))
+        XCTAssertEqual(try completionEvents(in: captureStore).count, 1)
+    }
+
+    func testEndAllExercisesKeepsUnrecordedExercisesOpen() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("exercise-telemetry-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let captureURL = directory.appendingPathComponent("capture.json")
+        // A previous test may have left an open exercise session in the shared defaults; this
+        // test needs a clean ledger so its starts and ends are its own.
+        UserDefaults.standard.removeObject(forKey: "workout.activeExercises")
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: directory.path
+            )
+            try? FileManager.default.removeItem(at: directory)
+            UserDefaults.standard.removeObject(forKey: "workout.activeExercises")
+        }
+        let captureStore = OfflineCaptureStore(fileURL: captureURL)
+        _ = try captureStore.setActiveWorkout(workout())
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = makeModel(
+            captureStore: captureStore,
+            pairedStore: PairedStore(defaults: defaults)
+        )
+
+        model.startExercise(planItemIndex: 1, exerciseId: "competition_squat")
+        model.startExercise(planItemIndex: nil, exerciseId: "bench_press")
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o555], ofItemAtPath: directory.path
+        )
+        XCTAssertFalse(model.endAllExercises())
+        XCTAssertTrue(model.isExerciseActive(planItemIndex: 1, exerciseId: "competition_squat"))
+        XCTAssertTrue(model.isExerciseActive(planItemIndex: nil, exerciseId: "bench_press"))
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: directory.path
+        )
+        XCTAssertTrue(model.endAllExercises())
+        XCTAssertFalse(model.isExerciseActive(planItemIndex: 1, exerciseId: "competition_squat"))
+        XCTAssertFalse(model.isExerciseActive(planItemIndex: nil, exerciseId: "bench_press"))
+        XCTAssertEqual(try completionEvents(in: captureStore).count, 2)
+    }
+
+    /// A finish that cannot record its completions still ends the session, but it owes them and
+    /// queues them against the finished workout afterwards. The capture is cleared by the finish,
+    /// so the events must survive that clear and reach the outbox.
+    func testACompletionTheFinishCouldNotRecordIsQueuedAfterTheSessionEnds() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("exercise-telemetry-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let captureURL = directory.appendingPathComponent("capture.json")
+        UserDefaults.standard.removeObject(forKey: "workout.activeExercises")
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o755], ofItemAtPath: directory.path
+            )
+            try? FileManager.default.removeItem(at: directory)
+            UserDefaults.standard.removeObject(forKey: "workout.activeExercises")
+        }
+        let captureStore = OfflineCaptureStore(fileURL: captureURL)
+        _ = try captureStore.setActiveWorkout(workout())
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = makeModel(
+            captureStore: captureStore,
+            pairedStore: PairedStore(defaults: defaults)
+        )
+
+        model.startExercise(planItemIndex: 1, exerciseId: "competition_squat")
+        model.startExercise(planItemIndex: nil, exerciseId: "bench_press")
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o555], ofItemAtPath: directory.path
+        )
+        XCTAssertFalse(model.endAllExercises())
+        let owed = model.unrecordedCompletionEvents(at: Date())
+        XCTAssertEqual(owed.count, 2, "both open exercises still owe their completion")
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: directory.path
+        )
+        // The finish clears the capture before the owed batch is queued.
+        _ = try captureStore.clear(keepingExecutionEventsFor: "workout-1")
+        XCTAssertTrue(model.queueCompletionsAfterFinish(owed, workoutId: "workout-1"))
+        XCTAssertEqual(try completionEvents(in: captureStore).count, 2)
+
+        // A second finish cannot duplicate the batch: the ids are derived from the visit.
+        XCTAssertTrue(model.queueCompletionsAfterFinish(owed, workoutId: "workout-1"))
+        XCTAssertEqual(try completionEvents(in: captureStore).count, 2)
+    }
+
     func testStorageReadFailureIsSurfacedAndRetryRecovers() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("offline-recovery-dir-\(UUID().uuidString)")
@@ -418,5 +560,40 @@ final class OfflineRecoveryTests: XCTestCase {
         XCTAssertTrue(model.retryOfflineRecovery())
         XCTAssertNil(model.offlineRecoveryError)
         XCTAssertNotNil(model.offlineCapture)
+    }
+
+    func testALockedCaptureIsTemporaryNotCorruptAndRecoversAfterUnlock() throws {
+        let (captureStore, url) = makeStore()
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o600], ofItemAtPath: url.path
+            )
+            try? FileManager.default.removeItem(at: url)
+        }
+        _ = try captureStore.setActiveWorkout(workout())
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o000], ofItemAtPath: url.path
+        )
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = makeModel(
+            captureStore: captureStore,
+            pairedStore: PairedStore(defaults: defaults)
+        )
+
+        // A locked phone is not a corrupt file: no recovery error and no destructive discard
+        // prompt, and the in-memory model simply waits for the next unlock.
+        XCTAssertNil(model.offlineRecoveryError)
+        XCTAssertNil(model.offlineRecoveryMessage)
+        XCTAssertTrue(model.offlineStorageLocked)
+        XCTAssertNil(model.activeWorkout)
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600], ofItemAtPath: url.path
+        )
+        XCTAssertTrue(model.retryOfflineRecovery())
+        XCTAssertFalse(model.offlineStorageLocked)
+        XCTAssertEqual(model.activeWorkout?.workoutId, "workout-1")
     }
 }

@@ -10,6 +10,8 @@ public struct WorkoutSummaryEnvelope: Decodable {
     }
 }
 
+/// The completed-workout report for one session. Every value is displayed from the server payload;
+/// the client never derives a ratio or a judgement of its own.
 public struct WorkoutSummary: Decodable {
     public let workoutId: String?
     public let sessionId: String?
@@ -29,6 +31,8 @@ public struct WorkoutSummary: Decodable {
     public let reconciliation: WorkoutReconciliation?
 }
 
+/// Late-reconciliation state for a finished session. While `state` is `open` the totals are not
+/// final: another device's events are still expected and the session may still grow.
 public struct WorkoutReconciliation: Decodable, Equatable {
     public let state: String
     public let pendingDevices: [String]
@@ -61,6 +65,8 @@ public struct WorkoutReconciliation: Decodable, Equatable {
     }
 }
 
+/// At most one deterministic per-workout observation from the server. Its absence means nothing
+/// qualified; the report must not substitute an observation of its own.
 public struct WorkoutObservation: Decodable {
     public let family: String?
     public let text: String
@@ -71,6 +77,8 @@ public struct WorkoutObservation: Decodable {
     public let basis: String?
 }
 
+/// The server's adherence verdict for a completed workout, covering both the original plan and the
+/// plan as finally executed.
 public struct WorkoutAdherence: Decodable {
     /// The server sends a number here; declaring it String made every report undecodable.
     public let version: Int?
@@ -87,6 +95,8 @@ public struct WorkoutAdherence: Decodable {
     }
 }
 
+/// One adherence view, for either the original or the final plan: set completion plus rep, load and
+/// RIR attainment with the per-exercise rows.
 public struct AdherenceView: Decodable {
     public let view: String?
     public let status: String
@@ -105,12 +115,16 @@ public struct AdherenceView: Decodable {
     public let quality: AdherenceViewQuality?
 }
 
+/// A server-computed ratio with its numerator and denominator, so a reader never re-derives the
+/// fraction.
 public struct AdherenceRatio: Decodable {
     public let numerator: Int?
     public let denominator: Int?
     public let ratio: Double?
 }
 
+/// Attainment of one target, such as reps, load or RIR, with its deviation measures and the counts
+/// that could not be evaluated.
 public struct AdherenceAttainment: Decodable {
     public let attainment: AdherenceRatio?
     public let evaluatedSets: Int?
@@ -123,6 +137,7 @@ public struct AdherenceAttainment: Decodable {
     public let meanDeviation: Double?
 }
 
+/// One exercise's adherence row within an adherence view.
 public struct AdherenceExercise: Decodable, Identifiable {
     public let exerciseId: String
     public let exerciseName: String?
@@ -142,6 +157,7 @@ public struct AdherenceExercise: Decodable, Identifiable {
     public var id: String { exerciseId }
 }
 
+/// The plan changes the server detected between the original plan and the executed session.
 public struct AdherenceChanges: Decodable {
     public let swapped: [AdherenceChange]?
     public let added: [AdherenceChange]?
@@ -150,6 +166,8 @@ public struct AdherenceChanges: Decodable {
     public let targetsChanged: [AdherenceChange]?
 }
 
+/// One recorded plan change. Which fields are populated depends on the kind of change: swap, add,
+/// removal, set-count change or target change.
 public struct AdherenceChange: Decodable, Identifiable {
     public let planItemIndex: Int?
     public let exerciseId: String?
@@ -163,6 +181,8 @@ public struct AdherenceChange: Decodable, Identifiable {
     }
 }
 
+/// Quality flags for the adherence computation, such as a modified plan or sets that could not be
+/// attributed to a slot.
 public struct AdherenceQuality: Decodable {
     public let planModified: Bool?
     public let legacyPlanWithoutOrderIndex: Bool?
@@ -175,11 +195,13 @@ public struct AdherenceQuality: Decodable {
     public let unavailableMetrics: [String]?
 }
 
+/// A quality count broken out by original and final plan.
 public struct AdherenceQualityPair: Decodable {
     public let original: Int?
     public let finalPlan: Int?
 }
 
+/// Quality counts scoped to a single adherence view.
 public struct AdherenceViewQuality: Decodable {
     public let unmatchedSets: Int?
     public let ambiguousAttribution: Int?
@@ -191,6 +213,8 @@ public struct AdherenceViewQuality: Decodable {
     public let unavailableMetrics: [String]?
 }
 
+/// The server's velocity-based-training assessment for a workout, with its status, reason and the
+/// per-exercise detail when the assessment applies.
 public struct WorkoutVBT: Decodable {
     public let status: String
     public let reason: String?
@@ -198,6 +222,8 @@ public struct WorkoutVBT: Decodable {
     public let quality: VBTQuality?
 }
 
+/// One exercise's velocity adherence: signed deltas from the prescribed targets, within-band
+/// counts, and mean actual versus prescribed RIR.
 public struct VBTExercise: Decodable, Identifiable {
     public let exerciseId: String
     public let sets: Int?
@@ -216,6 +242,8 @@ public struct VBTExercise: Decodable, Identifiable {
     public var id: String { exerciseId }
 }
 
+/// Coverage counts for the VBT assessment, showing which sets had usable velocity and why the rest
+/// were excluded.
 public struct VBTQuality: Decodable {
     public let loggedSets: Int?
     public let workingSets: Int?
@@ -229,6 +257,7 @@ public struct VBTQuality: Decodable {
     public let reasons: [String: Int]?
 }
 
+/// The owner's post-session feedback and the server's derived session load.
 public struct WorkoutFeedback: Decodable {
     public let srpe: Double?
     public let durationMin: Double?
@@ -238,11 +267,14 @@ public struct WorkoutFeedback: Decodable {
     public let productivity: Int?
 }
 
+/// The report's quality flags and coverage percentages, so a reader can see how complete the data
+/// behind it was.
 public struct WorkoutSummaryQuality: Decodable {
     public let flags: [WorkoutQualityFlag]?
     public let coverage: WorkoutQualityCoverage?
 }
 
+/// One quality flag on a summary: a stable code with an optional human detail.
 public struct WorkoutQualityFlag: Decodable, Identifiable {
     public let code: String
     public let detail: String?
@@ -250,11 +282,13 @@ public struct WorkoutQualityFlag: Decodable, Identifiable {
     public var id: String { code }
 }
 
+/// The share of the session that carried RIR and e1RM data.
 public struct WorkoutQualityCoverage: Decodable {
     public let rir: Double?
     public let e1rm: Double?
 }
 
+/// One piece of server evidence cited by the report, with its window, sample size and limitations.
 public struct WorkoutEvidence: Decodable, Identifiable {
     public let evidenceId: String
     public let source: String
@@ -270,6 +304,7 @@ public struct WorkoutEvidence: Decodable, Identifiable {
     public var id: String { evidenceId }
 }
 
+/// The time window an evidence item was drawn from.
 public struct WorkoutEvidenceWindow: Decodable {
     public let start: String?
     public let end: String?

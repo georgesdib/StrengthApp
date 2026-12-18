@@ -1,7 +1,7 @@
 import XCTest
 
 @testable import StrengthApp
-import StrengthCore
+@testable import StrengthCore
 
 final class OfflineCaptureTests: XCTestCase {
     private var fileURL: URL!
@@ -211,12 +211,12 @@ final class OfflineCaptureTests: XCTestCase {
         let cleanupStore = OfflineCaptureStore(fileURL: cleanupURL, now: { now })
         _ = try cleanupStore.setActiveWorkout(workout())
         _ = try cleanupStore.record(old)
-        now = clock.addingTimeInterval(OfflineCaptureStore.retention + 1)
+        now = clock.addingTimeInterval(365 * 24 * 60 * 60)
         let retained = try cleanupStore.load().operations
         XCTAssertEqual(retained.count, 1)
         // Ledger semantics: unsent work is never aged out before acknowledgement.
         XCTAssertEqual(retained.first?.state, .pending)
-        XCTAssertEqual(try cleanupStore.replayable(now: now).count, 1)
+        XCTAssertEqual(try cleanupStore.replayable().count, 1)
     }
 
     func testUnsupportedVersionIsRejected() throws {
@@ -229,22 +229,140 @@ final class OfflineCaptureTests: XCTestCase {
         }
     }
 
-    func testReplayWindowAndStates() throws {
+    func testOldEntryStaysReplayableUntilAcknowledged() throws {
         _ = try store.setActiveWorkout(workout())
         var old = addOperation(id: "op-replay")
         old = OfflineOperation(
             operationId: old.operationId,
             workoutId: old.workoutId,
             body: old.body,
-            createdAt: clock.addingTimeInterval(-(OfflineCaptureStore.replayWindow + 1)),
+            createdAt: clock.addingTimeInterval(-(365 * 24 * 60 * 60)),
             localSetId: old.localSetId
         )
         _ = try store.record(old)
-        XCTAssertEqual(try store.replayable(now: clock).count, 1)
+        XCTAssertEqual(try store.replayable().count, 1)
 
         _ = try store.updateState(operationId: "op-replay", state: .conflict, error: "ended elsewhere")
         let operation = try store.load().operations.first
         XCTAssertEqual(operation?.state, .conflict)
         XCTAssertEqual(operation?.lastError, "ended elsewhere")
+    }
+
+    // MARK: - File protection while the phone is locked
+
+    func testStoreWritesWithTheBackgroundAccessibleProtectionOption() throws {
+        // The policy itself is platform-independent and is the part that regressed: the complete
+        // class is unreadable while the phone is locked, and a watch relay can wake the app then.
+        XCTAssertEqual(DurableFileProtection.type, .completeUntilFirstUserAuthentication)
+        XCTAssertTrue(
+            DurableFileProtection.writingOptions
+                .contains(.completeFileProtectionUntilFirstUserAuthentication)
+        )
+        XCTAssertFalse(
+            DurableFileProtection.writingOptions.contains(.completeFileProtection)
+        )
+
+        _ = try store.setActiveWorkout(workout())
+        guard let reported = DurableFileProtection.currentType(at: fileURL) else {
+            throw XCTSkip("the simulator does not apply file protection classes")
+        }
+        XCTAssertEqual(reported, .completeUntilFirstUserAuthentication)
+    }
+
+    func testALegacyCompleteProtectedFileIsMigratedOnTheNextRead() throws {
+        _ = try store.setActiveWorkout(workout())
+        let capture = try Data(contentsOf: fileURL)
+        try capture.write(to: fileURL, options: [.atomic, .completeFileProtection])
+        guard DurableFileProtection.currentType(at: fileURL) == .complete else {
+            throw XCTSkip("this platform does not report a file protection class")
+        }
+
+        let loaded = try store.load()
+
+        XCTAssertEqual(loaded.activeWorkout?.workoutId, "workout-1")
+        XCTAssertEqual(
+            DurableFileProtection.currentType(at: fileURL),
+            .completeUntilFirstUserAuthentication
+        )
+    }
+
+    func testAnUnreadableCaptureIsReportedAsLockedAndNeverOverwritten() throws {
+        _ = try store.setActiveWorkout(workout())
+        let original = try Data(contentsOf: fileURL)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o000], ofItemAtPath: fileURL.path
+        )
+        defer {
+            try? FileManager.default.setAttributes(
+                [.posixPermissions: 0o600], ofItemAtPath: fileURL.path
+            )
+        }
+
+        // A locked read must not look like a corrupt file: the error says it is temporary and
+        // the capture is left byte-for-byte intact for the next unlock.
+        XCTAssertThrowsError(try store.load()) { error in
+            XCTAssertEqual(error as? OfflineCaptureStoreError, .deviceLocked)
+        }
+        XCTAssertThrowsError(try store.setActiveWorkout(nil)) { error in
+            XCTAssertEqual(error as? OfflineCaptureStoreError, .deviceLocked)
+        }
+
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o600], ofItemAtPath: fileURL.path
+        )
+        XCTAssertEqual(try Data(contentsOf: fileURL), original)
+        XCTAssertEqual(try store.load().activeWorkout?.workoutId, "workout-1")
+    }
+    func testAFailedReplacementKeepsTheOriginalOperation() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("atomic-replace-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = OfflineCaptureStore(fileURL: url)
+        let body = AddSetRequest(
+            exerciseId: "competition_squat",
+            loadKg: 140,
+            reps: 3,
+            rir: 2,
+            velocityMps: nil,
+            setIndex: 1,
+            planItemIndex: 0
+        )
+        _ = try store.record(OfflineOperation(
+            operationId: "keep-me",
+            workoutId: "workout-1",
+            body: .addSet(body),
+            createdAt: Date(),
+            localSetId: -1
+        ))
+        _ = try store.record(OfflineOperation(
+            operationId: "to-replace",
+            workoutId: "workout-1",
+            body: .addSet(body),
+            createdAt: Date(),
+            localSetId: -2
+        ))
+        // The replacement reuses a local set id another queued operation still holds, so
+        // validation refuses it. The whole write must fail without removing "to-replace".
+        let invalid = OfflineOperation(
+            operationId: "replacement",
+            workoutId: "workout-1",
+            body: .addSet(body),
+            createdAt: Date(),
+            localSetId: -1
+        )
+
+        XCTAssertThrowsError(
+            try store.replace(
+                invalid,
+                removing: { $0.operationId == "to-replace" },
+                activeWorkout: nil
+            )
+        )
+
+        XCTAssertEqual(
+            try store.load().operations.map(\.operationId),
+            ["keep-me", "to-replace"],
+            "a failed replacement leaves the original operation exactly where it was"
+        )
     }
 }

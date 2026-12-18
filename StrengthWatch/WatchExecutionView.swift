@@ -1,6 +1,7 @@
 import StrengthCore
 import SwiftUI
 
+/// The watch's live workout: starting, set capture, rest and the finish states.
 struct WatchExecutionView: View {
     @ObservedObject var execution: WatchExecutionController
     @State private var showingSession = false
@@ -72,6 +73,7 @@ struct WatchExecutionView: View {
 
 // MARK: - Session sheet
 
+/// The session sheet for the running workout: set corrections, notes and the finish action.
 struct WatchSessionSheet: View {
     @ObservedObject var execution: WatchExecutionController
     @Environment(\.dismiss) private var dismiss
@@ -119,7 +121,11 @@ struct WatchSessionSheet: View {
                 Text(execution.isOffline ? "Offline — changes stay on the watch" : "Connected to home server")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                if execution.isWorking {
+                Text(execution.syncStatusText)
+                    .font(.caption2)
+                    .foregroundStyle(execution.pendingCount > 0 ? .orange : .secondary)
+                    .accessibilityIdentifier("watch-sync-status")
+                if execution.isWorking || execution.isSyncing {
                     ProgressView()
                         .controlSize(.mini)
                 }
@@ -241,6 +247,7 @@ struct WatchSceneNotice: View {
 
 // MARK: - Finish states
 
+/// Shown while the finished session is still being saved, including the discard escape hatch.
 struct WatchFinishProgressView: View {
     @ObservedObject var execution: WatchExecutionController
     @State private var confirmingDiscard = false
@@ -292,6 +299,7 @@ struct WatchFinishProgressView: View {
     }
 }
 
+/// The end state of a workout finished from the watch.
 struct WatchFinishedView: View {
     @ObservedObject var execution: WatchExecutionController
 
@@ -317,6 +325,7 @@ struct WatchFinishedView: View {
 
 // MARK: - Ownership and ended states
 
+/// Shown when logging moved to the phone: the session stays visible but cannot be added to.
 struct WatchReadOnlyView: View {
     @ObservedObject var execution: WatchExecutionController
     @State private var confirmingClear = false
@@ -353,6 +362,7 @@ struct WatchReadOnlyView: View {
     }
 }
 
+/// Shown when the session ended elsewhere, with the reason the server or phone reported.
 struct WatchEndedView: View {
     @ObservedObject var execution: WatchExecutionController
     var reason: WatchEndedReason
@@ -369,6 +379,7 @@ struct WatchEndedView: View {
                     .foregroundStyle(.secondary)
                 Text("\(execution.completedSetCount) sets were recorded on this watch.")
                     .font(.caption)
+                WatchHealthKitStatus(execution: execution)
                 Button("Clear record") { confirmingClear = true }
                     .font(.footnote)
             }
@@ -388,6 +399,7 @@ struct WatchEndedView: View {
 
 // MARK: - HealthKit save status
 
+/// The Health save status of the watch session, including when the phone saved the fallback.
 struct WatchHealthKitStatus: View {
     @ObservedObject var execution: WatchExecutionController
 
@@ -399,16 +411,26 @@ struct WatchHealthKitStatus: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             case .saved:
-                Text("Saved to Health")
-                    .font(.caption2)
-                    .foregroundStyle(.green)
+                if execution.healthKitSavedByPhone {
+                    Text("Saved on iPhone without heart rate")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Saved to Health")
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                }
                 if execution.effortState == .unavailable {
                     Text("Effort was not saved.")
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
             case .unsaved:
-                if !execution.healthKitNoticeDismissed {
+                if execution.healthFallbackPending {
+                    Text("Saving on iPhone without heart rate…")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else if !execution.healthKitNoticeDismissed {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("The HealthKit workout was not saved.")
                             .font(.caption2)

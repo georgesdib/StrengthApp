@@ -17,7 +17,7 @@ public enum WatchEndedReason: Equatable, Sendable {
 
     public var title: String {
         switch self {
-        case .completed: return "Workout completed elsewhere"
+        case .completed: return "Ended on your iPhone"
         case .abandoned: return "Workout abandoned elsewhere"
         case .unavailable: return "Workout ended elsewhere"
         }
@@ -26,7 +26,7 @@ public enum WatchEndedReason: Equatable, Sendable {
     public var message: String {
         switch self {
         case .completed:
-            return "This workout was completed on another device. The sets recorded on this watch are preserved locally."
+            return "This workout was completed on your iPhone. The sets recorded on this watch are kept locally."
         case .abandoned:
             return "This workout was abandoned on another device. The sets recorded on this watch are preserved locally."
         case .unavailable:
@@ -35,6 +35,7 @@ public enum WatchEndedReason: Equatable, Sendable {
     }
 }
 
+/// The watch's execution lifecycle; `readOnly` and `ended` accept no further writes.
 public enum WatchExecutionPhase: Equatable, Sendable {
     case ready
     case starting
@@ -52,6 +53,7 @@ public enum WatchExecutionPhase: Equatable, Sendable {
 /// schedules its own timer.
 /// One read-only row on the active-session Plan screen. It carries no action.
 public struct WatchPlanRow: Identifiable, Equatable, Sendable {
+    /// One plan row's position relative to the lifter's progress.
     public enum Status: Equatable, Sendable {
         case completed
         case current
@@ -81,6 +83,7 @@ public struct WatchPlanRow: Identifiable, Equatable, Sendable {
     public var id: Int { orderIndex }
 }
 
+/// The result of one flush pass; only `retry` asks the caller to try again later.
 public enum WatchFlushStop: Equatable, Sendable {
     case nothingToSend
     case allSent
@@ -117,6 +120,7 @@ extension WatchFlushStop: CustomStringConvertible {
 /// outside this type so the rules are testable on the iPhone simulator.
 @MainActor
 public final class WatchExecutionEngine {
+    /// One set captured on the watch, with the plan slot it fills.
     public struct SetEntry: Equatable, Sendable {
         public var exerciseId: String
         public var planItemIndex: Int?
@@ -187,6 +191,9 @@ public final class WatchExecutionEngine {
     /// True while the phone is reachable. A set committed over WatchConnectivity is provisional
     /// until the phone acknowledges it; after three seconds the watch proceeds as offline.
     public var phoneReachable: (() -> Bool)?
+    /// The durable handoff transport (WatchConnectivity on the watch). While nil, or while the
+    /// phone does not advertise durable-handoff support, the engine keeps its live relay path.
+    public var handoffTransport: (any WatchHandoffTransport)?
     /// Why the last HealthKit save attempt failed, if it did.
     public private(set) var healthKitFailure: String?
     /// The server considers this session idle (contract §16 idle warning); display only.
@@ -220,12 +227,82 @@ public final class WatchExecutionEngine {
         return acknowledged + queued
     }
 
+    /// Planned working sets across the plan, as each item states them. Descriptive only.
+    public var plannedSetCount: Int {
+        planItems.reduce(0) { total, item in total + (item.sets ?? 0) }
+    }
+
+    /// Mean RIR of acknowledged and queued working sets, excluding RIR 6 warm-ups and sets with
+    /// no rating. Descriptive only; nil when nothing carries a rating yet.
+    public var averageRir: Double? {
+        var total = 0
+        var count = 0
+        for set in workout?.sets ?? [] {
+            guard let rir = set.rir, rir != 6 else { continue }
+            total += rir
+            count += 1
+        }
+        for operation in pending {
+            guard case .addSet(let body) = operation.body,
+                  let rir = body.rir, rir != 6 else { continue }
+            total += rir
+            count += 1
+        }
+        return count > 0 ? Double(total) / Double(count) : nil
+    }
+
     private let client: IOSAPIClient
     private let store: OfflineCaptureStore
     private var ladder = RetryLadder()
     private var networkPolicy = HomeNetworkPolicy()
     private var deferredPlan: (revision: Int, plan: PrescriptionPlan)?
     private var flushTask: Task<WatchFlushStop, Never>?
+    /// Operations already handed to WatchConnectivity in this process, keyed by operation id.
+    /// The value is a semantic fingerprint of the wire operation that was sent, so a batch whose
+    /// body grew in place (new execution events merged into the same operation id) is recognised
+    /// as unsent again. Cleared by a retry acknowledgement, a forced resend, or when the
+    /// operation leaves the ledger.
+    private var handedOffOperations: [String: HandoffFingerprint] = [:]
+    /// Set by a manual retry so the next durable-handoff flush resends unacknowledged work.
+    private var forceHandoffOnNextFlush = false
+    /// Delay before the phone's `retry` acknowledgement is retried. The controller adds its own
+    /// bounded backoff; operations never expire.
+    private static let handoffRetryDelay: TimeInterval = 5
+
+    /// A stable semantic identity for one wire operation.
+    ///
+    /// JSON key order is not stable between encodes, so comparing raw payload bytes would treat an
+    /// unchanged operation as new on every trigger. Equality is decided on the decoded request
+    /// body and the envelope metadata instead.
+    private struct HandoffFingerprint: Equatable {
+        private let operation: WatchRelayOperation
+        private let workoutId: String
+        private let issuedPlanId: String?
+        private let createdAt: String
+        private let createdAtLocal: String?
+        private let deviceId: String?
+        private let deviceSeq: Int?
+        private let clockOffsetSeconds: Double?
+        private let planWatermark: Int?
+        private let localSetId: Int?
+        private let localFormId: Int?
+        private let body: OfflineOperationBody?
+
+        init(_ operation: WatchHandoffOperation) {
+            self.operation = operation.operation
+            self.workoutId = operation.workoutId
+            self.issuedPlanId = operation.issuedPlanId
+            self.createdAt = operation.createdAt
+            self.createdAtLocal = operation.createdAtLocal
+            self.deviceId = operation.deviceId
+            self.deviceSeq = operation.deviceSeq
+            self.clockOffsetSeconds = operation.clockOffsetSeconds
+            self.planWatermark = operation.planWatermark
+            self.localSetId = operation.localSetId
+            self.localFormId = operation.localFormId
+            self.body = operation.decodedBody()
+        }
+    }
     private let now: () -> Date
 
     public init(
@@ -244,9 +321,23 @@ public final class WatchExecutionEngine {
 
     // MARK: - Derived state
 
-    /// User-facing work only: telemetry batches are durable but are not "pending sets".
+    /// True when the phone advertised durable handoff support, so `flush` hands work to the
+    /// phone instead of calling the server or the live relay.
+    public var durableHandoffEnabled: Bool {
+        handoffTransport?.supportsDurableHandoff == true
+    }
+
+    /// User-facing work only: telemetry batches are durable but are not "pending sets". A set the
+    /// phone accepted-held is counted through its optimistic row until an authoritative snapshot
+    /// replaces it, so phone-owned work never reads as synced.
     public var pendingCount: Int {
-        pending.filter { $0.kind != .executionEvents }.count
+        pending.filter { $0.kind != .executionEvents }.count + pendingLocalSetCount
+    }
+
+    /// Held add-sets whose optimistic row is still waiting for an authoritative server snapshot.
+    /// Kept separate from `pendingSetCount` so `completedSetCount` never double-counts a row.
+    public var pendingLocalSetCount: Int {
+        (workout?.sets ?? []).filter(\.isPendingLocal).count
     }
 
     public var pendingEventCount: Int {
@@ -388,6 +479,21 @@ public final class WatchExecutionEngine {
         return acknowledged + queued
     }
 
+    /// Completed working sets for an exercise added without a plan slot, counting acknowledged
+    /// rows and queued or held captures together so the count stays stable when the phone accepts
+    /// the set.
+    public func additionSetsDone(exerciseId: String) -> Int {
+        let acknowledged = (workout?.sets ?? []).filter {
+            $0.exerciseId == exerciseId && $0.planItemIndex == nil && $0.rir != 6
+        }.count
+        let queued = pending.filter { operation in
+            guard case .addSet(let body) = operation.body else { return false }
+            return body.exerciseId == exerciseId
+                && body.planItemIndex == nil && body.rir != 6
+        }.count
+        return acknowledged + queued
+    }
+
     /// The index is decided when the set is logged, because RIR is what classifies it: a set
     /// started as a warm-up can be logged as a working set and vice versa. Warm-ups sit above
     /// the planned range so they never take a planned slot; the server classifies them by RIR 6.
@@ -439,14 +545,21 @@ public final class WatchExecutionEngine {
         sessionRecord?.restIsComplete(at: local) ?? false
     }
 
+    /// A set handed to WatchConnectivity may already be on its way to the phone, so it is no
+    /// longer cancellable locally even before the acknowledgement arrives.
     public var canUndoLastSet: Bool {
-        pending.contains { $0.kind == .addSet && $0.attemptedAt == nil }
+        pending.contains {
+            $0.kind == .addSet && $0.attemptedAt == nil
+                && handedOffOperations[$0.operationId] == nil
+        }
     }
 
     /// The server id of the newest acknowledged set, via the per-device local-set map.
     public var lastConfirmedSetID: Int? {
-        guard let local = sessionRecord?.lastConfirmedLocalSetID else { return nil }
-        return sessionRecord?.eventSetIDs?[local]
+        guard let local = sessionRecord?.lastConfirmedLocalSetID,
+              let setId = sessionRecord?.eventSetIDs?[local],
+              setId > 0 else { return nil }
+        return setId
     }
 
     public var lastConfirmedSet: WorkoutSet? {
@@ -454,7 +567,16 @@ public final class WatchExecutionEngine {
         return workout?.sets?.first { $0.setId == setId }
     }
 
-    /// One correction call for the newest confirmed set. The set keeps its server identity.
+    /// Records one correction for the newest server-confirmed set in the watch ledger and applies
+    /// the corrected values optimistically in the same write. The set keeps its server identity.
+    ///
+    /// The watch UI scope is last-confirmed-set-only (D-R8): a still-pending set is undo-only and
+    /// is never rewritten, and a missing confirmed target is refused rather than falling back to
+    /// an older set. The operation id is unique per edit and then persisted with the ledger entry,
+    /// so a retry or relaunch reuses the same idempotency key. Drain then attempts a flush: the
+    /// durable handoff when the phone advertises it, or the live relay for a mixed pair.
+    ///
+    /// - Returns: The stop of the flush attempt started by the append.
     @discardableResult
     public func correctLastSet(
         loadKg: Double?,
@@ -463,82 +585,105 @@ public final class WatchExecutionEngine {
         velocityMps: Double?,
         session: IOSSession
     ) async -> WatchFlushStop {
+        guard phase == .active || phase == .finishing else {
+            return .conflict(code: "not_active", message: "This session cannot take corrections.")
+        }
         guard let setId = lastConfirmedSetID, let workoutId = workout?.workoutId else {
             return .conflict(code: "no_confirmed_set", message: "There is no confirmed set to correct.")
         }
+        let stamp = now()
+        let operation = OfflineOperation(
+            operationId: OperationID.derived(
+                "watch-update:\(setId):\(UUID().uuidString.lowercased())"
+            ),
+            workoutId: workoutId,
+            body: .updateSet(UpdateSetRequest(
+                setId: setId,
+                loadKg: loadKg,
+                reps: reps,
+                rir: rir,
+                velocityMps: velocityMps
+            )),
+            createdAt: stamp
+        )
         do {
-            let updated = try await client.updateSet(
-                workoutId: workoutId,
-                body: UpdateSetRequest(
-                    setId: setId,
-                    loadKg: loadKg,
-                    reps: reps,
-                    rir: rir,
-                    velocityMps: velocityMps
-                ),
-                session: session,
-                idempotencyKey: OperationID.derived("watch-update:\(setId)")
-            )
-            _ = try? store.setActiveWorkout(updated)
-            refresh()
-            return .allSent
+            try mutate { capture in
+                if var current = capture.activeWorkout {
+                    let sets = (current.sets ?? []).map { set -> WorkoutSet in
+                        guard set.setId == setId else { return set }
+                        return set.corrected(
+                            loadKg: loadKg,
+                            reps: reps,
+                            rir: rir,
+                            velocity: velocityMps
+                        )
+                    }
+                    current = self.workoutWithSets(sets, from: current)
+                    capture.activeWorkout = current
+                }
+                try self.appendOperation(operation, to: &capture)
+            }
         } catch {
-            return handleDirect(error)
+            let text = message(for: error)
+            lastError = text
+            return .storage(text)
         }
+        return await flush(session: session)
     }
 
-    /// One removal for the newest confirmed set, addressed through the same map.
+    /// Records one removal for the newest server-confirmed set in the watch ledger and applies it
+    /// optimistically in the same write. The target is addressed through the stored server set-id
+    /// mapping; removal clears the mapping and confirmed marker immediately, leaving nothing to
+    /// correct. A pending set is not a target and no older confirmed set is substituted (D-R8).
+    ///
+    /// - Returns: The stop of the flush attempt started by the append.
     @discardableResult
     public func removeLastSet(session: IOSSession) async -> WatchFlushStop {
+        guard phase == .active || phase == .finishing else {
+            return .conflict(code: "not_active", message: "This session cannot take removals.")
+        }
         guard let setId = lastConfirmedSetID, let workoutId = workout?.workoutId else {
             return .conflict(code: "no_confirmed_set", message: "There is no confirmed set to remove.")
         }
+        let stamp = now()
+        let operation = OfflineOperation(
+            operationId: OperationID.derived(
+                "watch-remove:\(setId):\(UUID().uuidString.lowercased())"
+            ),
+            workoutId: workoutId,
+            body: .removeSet(RemoveSetRequest(setId: setId)),
+            createdAt: stamp
+        )
         do {
-            let updated = try await client.removeSet(
-                workoutId: workoutId,
-                body: RemoveSetRequest(setId: setId),
-                session: session,
-                idempotencyKey: OperationID.derived("watch-remove:\(setId)")
-            )
-            _ = try? store.setActiveWorkout(updated)
-            if var record = sessionRecord {
-                let local = record.lastConfirmedLocalSetID
-                record.eventSetIDs?.removeValue(forKey: local ?? "")
-                record.lastConfirmedLocalSetID = nil
-                if let saved = try? store.setSession(record) { apply(saved) }
+            try mutate { capture in
+                if var current = capture.activeWorkout,
+                   let sets = current.sets,
+                   sets.contains(where: { $0.setId == setId }) {
+                    current = self.workoutWithSets(
+                        sets.filter { $0.setId != setId }, from: current
+                    )
+                    capture.activeWorkout = current
+                }
+                if var record = capture.session {
+                    let keys = Set(
+                        (record.eventSetIDs ?? [:]).filter { $0.value == setId }.map(\.key)
+                    )
+                    if !keys.isEmpty {
+                        for key in keys { record.eventSetIDs?.removeValue(forKey: key) }
+                        if let last = record.lastConfirmedLocalSetID, keys.contains(last) {
+                            record.lastConfirmedLocalSetID = nil
+                        }
+                        capture.session = record
+                    }
+                }
+                try self.appendOperation(operation, to: &capture)
             }
-            refresh()
-            return .allSent
         } catch {
-            return handleDirect(error)
+            let text = message(for: error)
+            lastError = text
+            return .storage(text)
         }
-    }
-
-    private func handleDirect(_ error: Error) -> WatchFlushStop {
-        guard let api = error as? APIError else {
-            return transient(error)
-        }
-        switch api {
-        case .unauthorized, .forbidden:
-            return .credentialsMissing
-        case .server(let status, let code, let text, _, _):
-            if status == 401 || status == 403 { return .credentialsMissing }
-            if status >= 500 || status == 408 || status == 429 {
-                return transient(error)
-            }
-            if code == "workout_not_active" || code == "workout_not_found" {
-                phase = .ended(.unavailable)
-            }
-            return .conflict(code: code, message: text)
-        case .http(let status, let text, _):
-            if status == 401 || status == 403 { return .credentialsMissing }
-            if status >= 500 { return transient(error) }
-            return .conflict(code: "http_\(status)", message: text)
-        case .transport, .decoding:
-            return transient(error)
-        default:
-            return transient(error)
-        }
+        return await flush(session: session)
     }
 
     public var canDiscard: Bool {
@@ -591,12 +736,28 @@ public final class WatchExecutionEngine {
 
     /// Applies a phone-pushed execution payload: newer only, idle point only, and never when the
     /// phone owns the session (contract §10.2/§10.5).
+    ///
+    /// A payload for a workout this watch is not running is adopted instead: a workout started on
+    /// the phone must continue on the wrist without a second start, which the server refuses with
+    /// `workout_active`. Adoption never replaces a live session or discards queued work.
     @discardableResult
     public func applyRemote(_ payload: RemoteExecutionPayload, deviceID: String?) -> Bool {
-        guard let workout, payload.workoutId == workout.workoutId else { return false }
+        guard let workout else {
+            return adopt(payload, deviceID: deviceID)
+        }
+        guard payload.workoutId == workout.workoutId else {
+            guard canAdoptOverCurrentRecord else { return false }
+            return adopt(payload, deviceID: deviceID)
+        }
+        // Sets and exercise visits travel independently of the plan revision: a set push never
+        // rewrites the plan, and a payload whose revision is not newer (or missing) must still
+        // show the recorded work and the visits the phone already closed.
+        let setsApplied = mergeRemoteSets(payload.sets, removing: payload.removedSetIds)
+        let visitsApplied = mergeRemoteVisits(payload.visits)
+        let ratingsApplied = mergeRemoteRatings(payload.ratings)
         let executionApplied = applyExecutionIfNeeded(payload.execution)
         guard payload.planRevision > (sessionRecord?.planRevision ?? 0) else {
-            return executionApplied
+            return setsApplied || visitsApplied || ratingsApplied || executionApplied
         }
         guard activeSet == nil else {
             deferredPlan = (payload.planRevision, payload.plan)
@@ -625,26 +786,134 @@ public final class WatchExecutionEngine {
             )),
             createdAt: now()
         )
+        var queued = false
         do {
             try mutate { capture in
+                guard var record = capture.session else { return }
+                var ledger = self.ratingLedger(record)
+                // The first rating wins: the phone may already have rated this exercise, and a
+                // second value would append a competing row the report would have to choose from.
+                guard ledger.record(
+                    exerciseId: exerciseId, rating: rating, source: .watch
+                ) else { return }
+                record.formRatings = ledger.all
+                capture.session = record
                 try self.appendOperation(operation, to: &capture)
+                queued = true
             }
         } catch {
             return .storage(message(for: error))
         }
+        guard queued else { return .nothingToSend }
         return await flush(session: session)
     }
 
-    /// Drops the local record without touching the server. Used when the session belongs to the
-    /// phone or has already ended.
+    /// The shared form ratings: one value per exercise, whichever device rated it first.
+    public func formRating(exerciseId: String) -> ExerciseFormRating? {
+        sessionRecord?.formRatings?.first { $0.exerciseId == exerciseId }
+    }
+
+    private func ratingLedger(_ record: WatchSessionRecord) -> ExerciseFormRatingLedger {
+        ExerciseFormRatingLedger(ratings: Dictionary(
+            (record.formRatings ?? []).map { ($0.exerciseId, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        ))
+    }
+
+    /// Drops the local session record and active snapshot without touching the server. Used when
+    /// the session belongs to the phone, has already ended, or was discarded locally.
+    ///
+    /// Queued ledger operations are kept: an acknowledgeable operation outlives the session view,
+    /// so a pending abandon or a correction held for a newer iPhone still drains after the screen is
+    /// cleared. The ledger owns those operations until the phone or server accepts them.
     public func clearLocal() {
-        try? store.clear()
-        workout = nil
-        sessionRecord = nil
-        pending = []
+        do {
+            let updated = try store.perform { capture in
+                capture.activeWorkout = nil
+                capture.session = nil
+            }
+            apply(updated)
+        } catch {
+            // The in-memory session still ends if the file cannot be rewritten; queued work is
+            // never dropped from memory either, and the next drain reports the storage failure.
+            workout = nil
+            sessionRecord = nil
+        }
         nextRetryAt = nil
         lastError = nil
+        forceHandoffOnNextFlush = false
         phase = .ready
+    }
+
+    /// Adoption is only safe when no live work can be lost: never during a start/active/finishing
+    /// session or with queued operations, and never over a preserved record that still has work.
+    private var canAdoptOverCurrentRecord: Bool {
+        guard pending.isEmpty else { return false }
+        // Any retained ledger entry belongs to the previous session; adopting must not strand it.
+        if let capture = try? store.load(), !capture.operations.isEmpty { return false }
+        switch phase {
+        case .ready, .finished, .abandoned:
+            return true
+        case .ended:
+            return true
+        case .starting, .active, .finishing, .readOnly:
+            return false
+        }
+    }
+
+    /// Turns a phone-started workout into this watch's session, so the wrist continues the same
+    /// server workout rather than asking the server to start another one.
+    private func adopt(_ payload: RemoteExecutionPayload, deviceID: String?) -> Bool {
+        guard payload.status == "in_progress", canAdoptOverCurrentRecord else { return false }
+        handedOffOperations.removeAll()
+        forceHandoffOnNextFlush = false
+        let receivedAt = now()
+        // The phone's start is in the server clock domain; keep that so elapsed time and the
+        // rest countdown are honest even when the watch clock differs.
+        let clock = payload.startedAt
+            .flatMap { ServerClock(serverTimestamp: $0, receivedAt: receivedAt) }
+            .flatMap { $0.isPlausible ? $0 : nil }
+        let startedAt = clock?.serverNow(from: receivedAt) ?? receivedAt
+        let record = WatchSessionRecord(
+            sessionUUID: UUID().uuidString.lowercased(),
+            deviceId: deviceID,
+            startedAt: startedAt,
+            planRevision: payload.planRevision,
+            clockOffsetSeconds: clock?.offset,
+            execution: payload.execution,
+            exerciseVisits: payload.visits,
+            formRatings: payload.ratings
+        )
+        let detail = WorkoutDetail(
+            workoutId: payload.workoutId,
+            prescriptionId: nil,
+            forDate: nil,
+            sessionType: nil,
+            status: "in_progress",
+            plan: payload.plan,
+            // A watch that joins mid-session shows the sets already recorded on the phone instead
+            // of an empty row until its first reconcile.
+            sets: payload.sets ?? [],
+            forms: [],
+            elapsedSeconds: 0,
+            sessionRpe: nil,
+            startedAt: payload.startedAt ?? ServerClock.encodedISO(startedAt),
+            ownerDeviceId: payload.ownerDeviceId,
+            planRevision: payload.planRevision
+        )
+        do {
+            try mutate { capture in
+                capture.session = record
+                capture.activeWorkout = detail
+            }
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+        phase = .active
+        lastError = nil
+        nextRetryAt = nil
+        return true
     }
 
     private func apply(
@@ -665,6 +934,249 @@ public final class WatchExecutionEngine {
         applyRevisionIfNeeded(envelope)
         markOnline(session)
         return .allSent
+    }
+
+    /// Merges the phone's recorded sets into this watch's copy of the workout, and drops the rows
+    /// the phone names as removed.
+    ///
+    /// The sets are the server's rows, not local captures, so they are adopted as they arrive; the
+    /// union keeps a set this watch wrote that the phone has not acknowledged yet. A union cannot
+    /// express a deletion, so an id in `removing` drops that row even when the snapshot still
+    /// carries it (review P2: a removal must reach the wrist). A pending local row has a negative
+    /// id and is never named, so unacknowledged watch work survives.
+    @discardableResult
+    private func mergeRemoteSets(
+        _ remote: [WorkoutSet]?,
+        removing removedSetIds: [Int]?
+    ) -> Bool {
+        guard let workout else { return false }
+        let current = workout.sets ?? []
+        var merged = current
+        var record: WatchSessionRecord?
+        var mappingChanged = false
+        if let remote, !remote.isEmpty {
+            let rows = mergeSetRows(
+                current: current,
+                remote: remote,
+                record: sessionRecord
+            )
+            merged = rows.sets
+            record = rows.record
+            mappingChanged = rows.mappingChanged
+        }
+        if let removedSetIds, !removedSetIds.isEmpty {
+            let removed = Set(removedSetIds)
+            merged.removeAll { set in
+                guard let setId = set.setId else { return false }
+                return removed.contains(setId)
+            }
+        }
+        // Compare the rows, not their identities: a correction keeps the server set id and changes
+        // only the values, so an id-only check would leave the old load and reps on the wrist.
+        guard merged != current || mappingChanged else { return false }
+        let updated = workoutWithSets(merged, from: workout)
+        do {
+            try mutate { capture in
+                capture.activeWorkout = updated
+                if mappingChanged, let record {
+                    capture.session = record
+                }
+            }
+            return true
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+    }
+
+    /// Folds an authoritative snapshot's committed rows into the current rows.
+    ///
+    /// A held placeholder whose committed row arrives is replaced one-for-one and learns the
+    /// server set id; the union then keeps every committed row and every unmatched local row.
+    /// A pending local row has a negative id, so a union alone can never delete one.
+    private func mergeSetRows(
+        current: [WorkoutSet],
+        remote: [WorkoutSet],
+        record: WatchSessionRecord?
+    ) -> (sets: [WorkoutSet], record: WatchSessionRecord?, mappingChanged: Bool) {
+        let committed = remote.filter { !$0.isPendingLocal }
+        let existingCommittedIds = Set(
+            current.filter { !$0.isPendingLocal }.compactMap(\.setId)
+        )
+        var claimed: Set<Int> = []
+        var replacedPlaceholders: Set<Int> = []
+        var updatedRecord = record
+        var mappingChanged = false
+        for local in current where local.isPendingLocal {
+            guard let localSetId = local.setId,
+                  let match = committedSetIndex(
+                      for: local,
+                      among: committed,
+                      claimed: claimed,
+                      existingCommittedIds: existingCommittedIds
+                  ) else { continue }
+            claimed.insert(match)
+            replacedPlaceholders.insert(localSetId)
+            if let serverSetId = committed[match].setId, serverSetId > 0,
+               var currentRecord = updatedRecord,
+               recordServerSetID(
+                   placeholderSetId: localSetId,
+                   serverSetId: serverSetId,
+                   record: &currentRecord
+               ) {
+                updatedRecord = currentRecord
+                mappingChanged = true
+            }
+        }
+        let kept = current.filter { set in
+            guard let setId = set.setId, setId < 0 else { return true }
+            return !replacedPlaceholders.contains(setId)
+        }
+        return (RemoteSetMerge.merge(remote, into: kept), updatedRecord, mappingChanged)
+    }
+
+    /// Finds the committed row that replaced a held placeholder, preferring the same capturing
+    /// device and set identity.
+    ///
+    /// A remote row that names a different capturing device is never matched: it belongs to the
+    /// phone. A snapshot from an older build without provenance falls back to the exercise and set
+    /// index both devices share.
+    private func committedSetIndex(
+        for local: WorkoutSet,
+        among remote: [WorkoutSet],
+        claimed: Set<Int>,
+        existingCommittedIds: Set<Int>
+    ) -> Int? {
+        let origin = local.originDeviceId
+        func matches(_ index: Int, sameOrigin: Bool, sameIndex: Bool) -> Bool {
+            guard !claimed.contains(index) else { return false }
+            let candidate = remote[index]
+            guard candidate.exerciseId == local.exerciseId else { return false }
+            if sameOrigin, candidate.originDeviceId != origin { return false }
+            if sameIndex {
+                guard let localIndex = local.setIndex,
+                      candidate.setIndex == localIndex else { return false }
+            }
+            return true
+        }
+        func isAlreadyCommitted(_ index: Int) -> Bool {
+            guard let setId = remote[index].setId else { return false }
+            return existingCommittedIds.contains(setId)
+        }
+        if origin == nil {
+            if let unprovenanced = remote.indices.first(where: { index in
+                remote[index].originDeviceId == nil
+                    && matches(index, sameOrigin: false, sameIndex: true)
+            }) {
+                return unprovenanced
+            }
+            return remote.indices.first { matches($0, sameOrigin: false, sameIndex: true) }
+        }
+        if let exact = remote.indices.first(where: {
+            matches($0, sameOrigin: true, sameIndex: true)
+        }) {
+            return exact
+        }
+        if let sameExercise = remote.indices.first(where: {
+            matches($0, sameOrigin: true, sameIndex: false)
+                && !isAlreadyCommitted($0)
+        }) {
+            return sameExercise
+        }
+        return remote.indices.first { index in
+            remote[index].originDeviceId == nil
+                && matches(index, sameOrigin: false, sameIndex: true)
+                && !isAlreadyCommitted(index)
+        }
+    }
+
+    /// Learns the server id for a held placeholder row from an authoritative snapshot.
+    ///
+    /// The placeholder is linked to its operation by the negative value stored in
+    /// eventSetIDs; replacing it with the committed server id lets a correction resolve and stops
+    /// the row counting as pending work.
+    private func recordServerSetID(
+        placeholderSetId: Int,
+        serverSetId: Int,
+        record: inout WatchSessionRecord
+    ) -> Bool {
+        guard var mapping = record.eventSetIDs,
+              let operationId = mapping.first(where: {
+                  $0.value == placeholderSetId
+              })?.key else {
+            return false
+        }
+        mapping[operationId] = serverSetId
+        record.eventSetIDs = mapping
+        record.lastConfirmedLocalSetID = operationId
+        return true
+    }
+
+    /// The same workout with its set rows replaced, keeping every other field intact.
+    private func workoutWithSets(
+        _ sets: [WorkoutSet],
+        from workout: WorkoutDetail
+    ) -> WorkoutDetail {
+        WorkoutDetail(
+            workoutId: workout.workoutId,
+            prescriptionId: workout.prescriptionId,
+            forDate: workout.forDate,
+            sessionType: workout.sessionType,
+            status: workout.status,
+            plan: workout.plan,
+            sets: sets,
+            forms: workout.forms,
+            elapsedSeconds: workout.elapsedSeconds,
+            sessionRpe: workout.sessionRpe,
+            startedAt: workout.startedAt,
+            ownerDeviceId: workout.ownerDeviceId,
+            planRevision: workout.planRevision,
+            lastActivityAt: workout.lastActivityAt
+        )
+    }
+
+    /// Merges the phone's exercise visits: the earliest start and the earliest end win, so a
+    /// start or end this watch already recorded is not repeated from the other side.
+    @discardableResult
+    private func mergeRemoteVisits(_ remote: [ExerciseVisit]?) -> Bool {
+        guard let remote, !remote.isEmpty, let record = sessionRecord else { return false }
+        var ledger = visitLedger(record)
+        let before = ledger
+        ledger.observe(remote)
+        guard ledger != before else { return false }
+        do {
+            try mutate { capture in
+                guard var current = capture.session else { return }
+                current.exerciseVisits = ledger.all
+                capture.session = current
+            }
+            return true
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+    }
+
+    /// Adopts the phone's form ratings: the first rating per exercise wins, so a late arrival
+    /// never overwrites the value this watch recorded.
+    @discardableResult
+    private func mergeRemoteRatings(_ remote: [ExerciseFormRating]?) -> Bool {
+        guard let remote, !remote.isEmpty, let record = sessionRecord else { return false }
+        var ledger = ratingLedger(record)
+        let before = ledger
+        ledger.observe(remote)
+        guard ledger != before else { return false }
+        do {
+            try mutate { capture in
+                guard var current = capture.session else { return }
+                current.formRatings = ledger.all
+                capture.session = current
+            }
+            return true
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
     }
 
     /// Merges an execution view only when it is at least as new as the stored one. The view is a
@@ -700,7 +1212,7 @@ public final class WatchExecutionEngine {
     }
 
     /// Applies a deferred revision once the watch is idle again (contract §10.5).
-    private func applyDeferredPlanIfIdle() {
+    public func applyDeferredPlanIfIdle() {
         guard let deferred = deferredPlan, activeSet == nil else { return }
         deferredPlan = nil
         apply(plan: deferred.plan, revision: deferred.revision)
@@ -741,6 +1253,11 @@ public final class WatchExecutionEngine {
     }
 
     /// Relaunches from the durable record without contacting the server (contract §11.5 is 6.4).
+    ///
+    /// Pending ledger operations are restored even when no session or active snapshot remains, so a
+    /// discarded session's queued abandon or a correction preserved for an older phone still
+    /// drains on the next launch. With no session the phase is `ready` and the controller schedules
+    /// the drain from there.
     public func restore() throws {
         let capture = try store.load()
         apply(capture)
@@ -750,9 +1267,34 @@ public final class WatchExecutionEngine {
         }
         if let finish = capture.session?.finish {
             phase = finish.serverAcked ? .finished : .finishing
+        } else if let status = capture.session?.remotelyEndedStatus {
+            phase = .ended(WatchEndedReason(status: status))
         } else {
             phase = .active
         }
+    }
+
+    /// The phone (which may be offline itself) finished or abandoned this workout. End the
+    /// watch's session locally without saving a Health workout: the phone owns that save. The
+    /// marker is persisted so a relaunch does not resume a workout the phone already ended.
+    @discardableResult
+    public func endRemotely(workoutID: String, status: String) -> Bool {
+        guard workout?.workoutId == workoutID,
+              phase != .finished, phase != .finishing else { return false }
+        do {
+            try mutate { capture in
+                guard var record = capture.session else { return }
+                record.remotelyEndedStatus = status
+                capture.session = record
+            }
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+        phase = .ended(WatchEndedReason(status: status))
+        lastError = nil
+        nextRetryAt = nil
+        return true
     }
 
     // MARK: - Start
@@ -770,8 +1312,46 @@ public final class WatchExecutionEngine {
         return clock
     }
 
+    /// True when a persisted plan snapshot matches the issued plan and is still usable as the
+    /// local-first start input: matching issued or execution id, a non-empty execution id, and not
+    /// expired by the engine clock. The controller uses this to know a start can go local before
+    /// the server, and to bound its best-effort server clock read rather than gate the start on it.
+    public func canStartLocally(issuedPlanID: String) -> Bool {
+        guard let cache = cachedPlan else { return false }
+        return canStartLocal(cache, issuedPlanID: issuedPlanID, at: now())
+    }
+
+    private func canStartLocal(
+        _ cache: WatchPlanCache,
+        issuedPlanID: String,
+        at date: Date
+    ) -> Bool {
+        guard !cache.executionId.isEmpty else { return false }
+        guard cache.issuedPlanId == issuedPlanID || cache.executionId == issuedPlanID else {
+            return false
+        }
+        guard let expiresAt = ServerClock.parse(cache.expiresAt) else { return true }
+        return expiresAt >= date
+    }
+
+    /// Starts the issued plan. A matching, unexpired plan snapshot is always the first write path
+    /// (WP4b local-first): the session, optimistic workout and `.start` operation are written to the
+    /// ledger before any network attempt, then drained through the durable handoff or the live
+    /// relay. The network-first call remains only as the narrow fallback when no usable snapshot
+    /// exists (an older server, a plan read before ids existed, or an expired snapshot).
+    ///
+    /// Returning `true` means the start is locally durable and the session is active; it does not
+    /// mean the server committed the start. A definitive refusal clears the optimistic session and
+    /// returns `false`.
+    ///
+    /// - Parameter clock: Best-effort server clock from the controller's HealthKit start; when nil
+    ///   the local clock is used and a later reconcile/receipt can correct the view.
     @discardableResult
-    public func start(issuedPlanID: String, session: IOSSession) async -> Bool {
+    public func start(
+        issuedPlanID: String,
+        session: IOSSession,
+        clock: ServerClock? = nil
+    ) async -> Bool {
         guard !issuedPlanID.isEmpty else {
             lastError = "This plan cannot be started on the watch."
             return false
@@ -779,6 +1359,12 @@ public final class WatchExecutionEngine {
         phase = .starting
         lastError = nil
         let receivedAt = now()
+        if let cache = cachedPlan,
+           canStartLocal(cache, issuedPlanID: issuedPlanID, at: receivedAt) {
+            return await startOffline(
+                cache, session: session, receivedAt: receivedAt, clock: clock
+            )
+        }
         do {
             let detail = try await client.startWorkout(
                 issuedPlanId: issuedPlanID,
@@ -787,19 +1373,20 @@ public final class WatchExecutionEngine {
             )
             // A derived offset larger than a day means the watch clock is wrong, not the server:
             // applying it would push every capture outside the replay window and the workout.
-            let clock = detail.startedAt
+            let derived = detail.startedAt
                 .flatMap { ServerClock(serverTimestamp: $0, receivedAt: receivedAt) }
                 .flatMap { $0.isPlausible ? $0 : nil }
             let record = WatchSessionRecord(
                 sessionUUID: UUID().uuidString.lowercased(),
                 deviceId: session.deviceID,
-                startedAt: clock?.serverNow(from: receivedAt) ?? receivedAt,
+                startedAt: derived?.serverNow(from: receivedAt) ?? receivedAt,
                 planRevision: 0,
-                clockOffsetSeconds: clock?.offset
+                clockOffsetSeconds: derived?.offset
             )
+            handedOffOperations.removeAll()
+            forceHandoffOnNextFlush = false
             try mutate { capture in
-                if !capture.operations.isEmpty,
-                   capture.activeWorkout?.workoutId != detail.workoutId {
+                if let current = capture.activeWorkout, current.workoutId != detail.workoutId {
                     throw OfflineCaptureStoreError.invalidOperation(
                         "Resolve queued work before starting a different workout."
                     )
@@ -814,13 +1401,13 @@ public final class WatchExecutionEngine {
             markOnline(session)
             return true
         } catch {
-            // No server, but a plan the phone already delivered: start locally under the plan's
-            // execution id and queue the start for the first sync.
-            if (error as? APIError)?.isTransport == true,
-               let cache = cachedPlan,
-               (cache.issuedPlanId == issuedPlanID || cache.executionId == issuedPlanID),
-               !cache.executionId.isEmpty {
-                return startOffline(cache, session: session, receivedAt: receivedAt)
+            // A snapshot may have arrived while the network start was in flight; use it rather
+            // than failing a start the watch can now make locally durable.
+            if let cache = cachedPlan,
+               canStartLocal(cache, issuedPlanID: issuedPlanID, at: now()) {
+                return await startOffline(
+                    cache, session: session, receivedAt: receivedAt, clock: clock
+                )
             }
             phase = .ready
             lastError = message(for: error)
@@ -829,17 +1416,28 @@ public final class WatchExecutionEngine {
         }
     }
 
+    /// Starts a session from a matching plan snapshot, writing the session, optimistic workout and
+    /// `.start` operation in one ledger write before draining. No server or relay write happens
+    /// before that write is durable.
+    ///
+    /// The execution id and the athlete's recorded start come from the snapshot, so the local
+    /// start and its later sync name the same workout. Nothing is invented: the snapshot must carry
+    /// an execution id and must not be expired. The clock offset is best-effort; zero is the local
+    /// offset when no server clock was available.
     private func startOffline(
         _ cache: WatchPlanCache,
         session: IOSSession,
-        receivedAt: Date
-    ) -> Bool {
+        receivedAt: Date,
+        clock: ServerClock? = nil
+    ) async -> Bool {
+        let startedAt = clock?.serverNow(from: receivedAt) ?? receivedAt
+        let startedAtText = ServerClock.encodedISO(startedAt)
         let record = WatchSessionRecord(
             sessionUUID: UUID().uuidString.lowercased(),
             deviceId: session.deviceID,
-            startedAt: receivedAt,
+            startedAt: startedAt,
             planRevision: 0,
-            clockOffsetSeconds: 0
+            clockOffsetSeconds: clock?.offset ?? 0
         )
         let detail = WorkoutDetail(
             workoutId: cache.executionId,
@@ -852,14 +1450,14 @@ public final class WatchExecutionEngine {
             forms: [],
             elapsedSeconds: 0,
             sessionRpe: nil,
-            startedAt: ServerClock.encodedISO(receivedAt),
+            startedAt: startedAtText,
             ownerDeviceId: session.deviceID,
             planRevision: 0
         )
         let request = StartWorkoutRequest(
             issuedPlanId: cache.issuedPlanId,
             executionId: cache.executionId,
-            startedAt: ServerClock.encodedISO(receivedAt)
+            startedAt: startedAtText
         )
         let operation = OfflineOperation(
             operationId: OperationID.derived("start:" + cache.issuedPlanId),
@@ -867,10 +1465,17 @@ public final class WatchExecutionEngine {
             body: .start(request),
             createdAt: receivedAt,
             deviceId: session.deviceID,
-            clockOffsetSeconds: 0
+            clockOffsetSeconds: clock?.offset ?? 0
         )
+        handedOffOperations.removeAll()
+        forceHandoffOnNextFlush = false
         do {
             try mutate { capture in
+                if let current = capture.activeWorkout, current.workoutId != cache.executionId {
+                    throw OfflineCaptureStoreError.invalidOperation(
+                        "Resolve queued work before starting a different workout."
+                    )
+                }
                 capture.session = record
                 capture.activeWorkout = detail
                 if !capture.operations.contains(where: {
@@ -880,13 +1485,19 @@ public final class WatchExecutionEngine {
                 }
             }
         } catch {
+            phase = .ready
             lastError = message(for: error)
             return false
         }
         phase = .active
         lastError = nil
         nextRetryAt = nil
-        markOfflineIfTransport(APIError.transport("offline start"))
+        // Drain promptly: handoff queues the start for the phone, and a mixed pair uses the live
+        // relay in the same pass. A transport failure leaves the operation queued and active.
+        _ = await flush(session: session)
+        // A definitive refusal during the drain settles the rejected start and clears the
+        // optimistic session; report that honestly rather than a started session that is gone.
+        if phase == .ready, sessionRecord == nil { return false }
         return true
     }
 
@@ -965,6 +1576,7 @@ public final class WatchExecutionEngine {
 
     // MARK: - HealthKit finalisation
 
+    /// The HealthKit facts the engine hands to the saver, taken from the persisted session record.
     public struct HealthKitInput: Equatable, Sendable {
         public let sessionUUID: String
         public let startedAt: Date
@@ -978,31 +1590,129 @@ public final class WatchExecutionEngine {
     }
 
     public func healthKitInput() -> HealthKitInput? {
-        guard let record = sessionRecord, let finish = record.finish else { return nil }
+        guard let record = sessionRecord else { return nil }
+        if let finish = record.finish {
+            return HealthKitInput(
+                sessionUUID: record.sessionUUID,
+                startedAt: record.startedAt,
+                endedAt: finish.endedAt,
+                effort: finish.sessionRpe,
+                state: finish.hkState,
+                attempts: finish.hkAttempts ?? 0,
+                dismissed: finish.hkNoticeDismissed ?? false,
+                effortState: finish.effortState,
+                effortAttempts: finish.effortAttempts
+            )
+        }
+        guard let health = record.remoteHealth else { return nil }
         return HealthKitInput(
             sessionUUID: record.sessionUUID,
             startedAt: record.startedAt,
-            endedAt: finish.endedAt,
-            effort: finish.sessionRpe,
-            state: finish.hkState,
-            attempts: finish.hkAttempts ?? 0,
-            dismissed: finish.hkNoticeDismissed ?? false,
-            effortState: finish.effortState,
-            effortAttempts: finish.effortAttempts
+            endedAt: health.endedAt,
+            effort: health.sessionRpe,
+            state: health.hkState,
+            attempts: health.hkAttempts ?? 0,
+            dismissed: health.noticeDismissed ?? false,
+            effortState: health.effortState,
+            effortAttempts: health.effortAttempts
         )
     }
 
+    /// True while the watch still owes a Health write (workout or effort) for a session the
+    /// phone finished.
+    public var hasPendingHealthKitFinalisation: Bool {
+        guard let input = healthKitInput() else { return false }
+        return input.state == .pending || input.effortState == .pending
+    }
+
+    /// True when the phone ended this session locally, so its queued sets may still be accepted
+    /// into the server's late-reconciliation window.
+    public var isRemotelyEnded: Bool {
+        guard let status = sessionRecord?.remotelyEndedStatus else { return false }
+        if case .ended = phase { return !status.isEmpty }
+        return false
+    }
+
+    /// Creates the Health finalisation the watch owns when the phone finishes the session. The
+    /// watch has the live builder with heart rate and energy, so it saves the workout even though
+    /// the server finish happened elsewhere.
+    @discardableResult
+    public func prepareRemoteHealthFinalization(
+        endedAt: Date,
+        sessionRpe: Double?
+    ) -> Bool {
+        guard var record = sessionRecord, record.finish == nil else { return false }
+        if let current = record.remoteHealth, current.hkState != .pending {
+            return false
+        }
+        let current = record.remoteHealth
+        record.remoteHealth = RemoteHealthFinalization(
+            endedAt: endedAt,
+            sessionRpe: sessionRpe,
+            hkState: .pending,
+            hkAttempts: current?.hkAttempts ?? 0,
+            effortState: current?.effortState,
+            effortAttempts: current?.effortAttempts ?? 0,
+            noticeDismissed: current?.noticeDismissed ?? false
+        )
+        do {
+            apply(try store.setSession(record))
+            return true
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+    }
+
+    /// The phone's minimal fallback reached Health. Mark the watch's pending save as satisfied
+    /// so a manual retry does not create a second record; the watch's own HR record was not saved.
+    @discardableResult
+    public func applyRemoteHealthFallbackSaved(workoutID: String) -> Bool {
+        guard workout?.workoutId == workoutID, var record = sessionRecord else { return false }
+        if var finish = record.finish {
+            finish.hkState = .saved
+            finish.savedByPhone = true
+            record.finish = finish
+        } else if var health = record.remoteHealth {
+            health.hkState = .saved
+            health.savedByPhone = true
+            record.remoteHealth = health
+        } else {
+            return false
+        }
+        healthKitFailure = nil
+        sessionRecord = record
+        if let updated = try? store.setSession(record) {
+            apply(updated)
+        }
+        return true
+    }
+
     public func applyHealthKitOutcome(_ outcome: HealthKitFinalizationOutcome) {
-        guard var record = sessionRecord, var finish = record.finish else { return }
-        finish.hkState = outcome.state
-        finish.hkAttempts = outcome.attempts
-        if let effortState = outcome.effortState {
-            finish.effortState = effortState
+        guard var record = sessionRecord else { return }
+        if var finish = record.finish {
+            finish.hkState = outcome.state
+            finish.hkAttempts = outcome.attempts
+            if let effortState = outcome.effortState {
+                finish.effortState = effortState
+            }
+            if let effortAttempts = outcome.effortAttempts {
+                finish.effortAttempts = effortAttempts
+            }
+            record.finish = finish
+        } else if var health = record.remoteHealth {
+            health.hkState = outcome.state
+            health.hkAttempts = outcome.attempts
+            if let effortState = outcome.effortState {
+                health.effortState = effortState
+            }
+            if let effortAttempts = outcome.effortAttempts {
+                health.effortAttempts = effortAttempts
+            }
+            record.remoteHealth = health
+        } else {
+            return
         }
-        if let effortAttempts = outcome.effortAttempts {
-            finish.effortAttempts = effortAttempts
-        }
-        record.finish = finish
         sessionRecord = record
         healthKitFailure = outcome.state == .unsaved ? outcome.failure : nil
         if let updated = try? store.setSession(record) {
@@ -1012,9 +1722,16 @@ public final class WatchExecutionEngine {
 
     /// Stops showing the unsaved notice. The unsaved state itself is kept.
     public func dismissHealthKitNotice() {
-        guard var record = sessionRecord, var finish = record.finish else { return }
-        finish.hkNoticeDismissed = true
-        record.finish = finish
+        guard var record = sessionRecord else { return }
+        if var finish = record.finish {
+            finish.hkNoticeDismissed = true
+            record.finish = finish
+        } else if var health = record.remoteHealth {
+            health.noticeDismissed = true
+            record.remoteHealth = health
+        } else {
+            return
+        }
         sessionRecord = record
         if let updated = try? store.setSession(record) {
             apply(updated)
@@ -1071,10 +1788,10 @@ public final class WatchExecutionEngine {
         }
     }
 
-    /// Persists the set before any request and then attempts one flush pass. An open rest is
-    /// closed first, at the same instant, so every rest has one deliberate terminal event.
+    /// Persists the set without attempting a network write. The watch UI calls this first, then
+    /// starts the rest and flushes in the background, so End set never waits on the phone.
     @discardableResult
-    public func logSet(_ entry: SetEntry, session: IOSSession) async -> CaptureResult {
+    public func recordSet(_ entry: SetEntry) -> CaptureResult {
         guard phase == .active else {
             return CaptureResult(
                 persisted: false,
@@ -1142,6 +1859,16 @@ public final class WatchExecutionEngine {
             lastError = message(for: error)
             return CaptureResult(persisted: false, stop: .storage(message(for: error)))
         }
+        return CaptureResult(persisted: true, stop: .nothingToSend)
+    }
+
+    /// Persists the set and then attempts one flush pass. An open rest is closed first, at the
+    /// same instant, so every rest has one deliberate terminal event. The watch UI uses
+    /// `recordSet` plus a background flush instead, so its buttons never wait on the phone.
+    @discardableResult
+    public func logSet(_ entry: SetEntry, session: IOSSession) async -> CaptureResult {
+        let result = recordSet(entry)
+        guard result.persisted else { return result }
         let stop = await flush(session: session)
         applyDeferredPlanIfIdle()
         return CaptureResult(persisted: true, stop: stop)
@@ -1154,6 +1881,7 @@ public final class WatchExecutionEngine {
     public func undoLastPendingSet() -> Bool {
         guard let operation = pending.last(where: {
             $0.kind == .addSet && $0.attemptedAt == nil
+                && handedOffOperations[$0.operationId] == nil
         }) else { return false }
         do {
             try mutate { capture in
@@ -1283,35 +2011,580 @@ public final class WatchExecutionEngine {
 
     // MARK: - Discard
 
-    /// Abandons server-side when reachable and always clears the local record. Offline, the
-    /// server session is left to the idle abandonment window (contract §9).
-    public func discard(session: IOSSession) async {
-        if let workout, workout.status == "in_progress" {
-            _ = try? await client.abandonWorkout(
-                workoutId: workout.workoutId,
-                session: session,
-                idempotencyKey: OperationID.derived("abandon:" + workout.workoutId)
-            )
+    /// Records a durable abandon and clears the local session optimistically in the same write.
+    ///
+    /// The abandon follows every operation already in the ledger, so pending sets and events are
+    /// preserved and reach the server ahead of it. No direct server call is made here: the flush
+    /// hands the abandon to the phone (durable handoff when advertised, otherwise the live relay,
+    /// which an older phone can still commit) and a failure leaves the operation queued. The phase
+    /// becomes `abandoned` even when the abandon is still pending, so the UI and HealthKit behave
+    /// exactly as a completed discard; relaunch restores the ledger operations with no session.
+    ///
+    /// - Parameter session: The execution session used to drain the queue. Nil only clears the
+    ///   local record and leaves the queued abandon for a later drain.
+    /// - Returns: The stop of the flush attempt; a pending abandon returns a retry stop.
+    @discardableResult
+    public func discard(session: IOSSession?) async -> WatchFlushStop {
+        guard let workout else {
+            // No active workout remains to abandon; clear the local session and keep queued work.
+            clearLocal()
+            phase = .abandoned
+            return .nothingToSend
         }
-        try? store.clear()
-        workout = nil
-        sessionRecord = nil
-        pending = []
-        nextRetryAt = nil
-        lastError = nil
+        let stamp = now()
+        let workoutId = workout.workoutId
+        let operation = OfflineOperation(
+            operationId: OperationID.derived("abandon:" + workoutId),
+            workoutId: workoutId,
+            body: .abandon,
+            createdAt: stamp
+        )
+        do {
+            try mutate { capture in
+                // Append while the session and active workout still provide provenance, then clear
+                // the optimistic view in the same ledger write. Earlier pending operations stay.
+                if !capture.operations.contains(where: { $0.operationId == operation.operationId }) {
+                    try self.appendOperation(operation, to: &capture)
+                }
+                capture.session = nil
+                capture.activeWorkout = nil
+            }
+        } catch {
+            let text = message(for: error)
+            lastError = text
+            return .storage(text)
+        }
         phase = .abandoned
+        lastError = nil
+        nextRetryAt = nil
+        guard let session else { return .credentialsMissing }
+        return await flush(session: session)
     }
 
-    /// Drops the local record once a finished summary has been acknowledged and read.
+    /// Drops the local session record once a finished summary has been acknowledged and read.
+    ///
+    /// Queued ledger operations are kept: a conflict preserved for the athlete or an operation the
+    /// phone has not accepted yet must outlive the summary screen rather than being silently
+    /// discarded.
     public func clearFinished() {
         guard phase == .finished else { return }
-        try? store.clear()
-        workout = nil
-        sessionRecord = nil
-        pending = []
+        do {
+            let updated = try store.perform { capture in
+                capture.activeWorkout = nil
+                capture.session = nil
+            }
+            apply(updated)
+        } catch {
+            workout = nil
+            sessionRecord = nil
+        }
         nextRetryAt = nil
         lastError = nil
+        forceHandoffOnNextFlush = false
         phase = .ready
+    }
+
+    // MARK: - Durable handoff
+
+    /// Hands every replayable watch ledger operation to the phone over WatchConnectivity.
+    ///
+    /// The ledger is the source of truth: an operation stays in it until the phone's
+    /// acknowledgement accepts it, so a lost send or acknowledgement is retried rather than
+    /// dropped. Each operation is encoded with the shared handoff wire format and sent as a
+    /// queued transferUserInfo; when any pending operation's encoded envelope exceeds
+    /// WatchHandoffProtocol.maximumUserInfoBytes the whole ordered batch travels in one
+    /// transferFile instead, so an oversize payload is never truncated and the file cannot
+    /// overtake an earlier operation.
+    ///
+    /// Operations already sent in this process are skipped unless force is true, so logging a set
+    /// does not re-queue every unacknowledged operation. Lifecycle triggers, a manual retry and a
+    /// retry acknowledgement force or clear the in-process sent mark. There is no time-based
+    /// expiry.
+    ///
+    /// Only operations the phone advertises in `supportedHandoffOperations` are sent. An operation
+    /// the phone's build cannot receive (a correction, removal or abandon against an older
+    /// baseline phone) is left pending and untouched, so it is neither marked attempted nor
+    /// reported sent; a later capability that gains it re-sends it on the forced handoff.
+    ///
+    /// Each selected operation is marked attempted in one ledger write before the transport is
+    /// called. That mirrors the live relay, disables local cancellation of sent work and keeps
+    /// later execution events from being merged into a batch whose idempotency key the phone
+    /// already saw with a different body; the events become a fresh operation instead.
+    ///
+    /// - Parameter force: Re-send every replayable operation, including ones already handed off
+    ///   in this process, for example after a lost acknowledgement.
+    public func handoffPendingOperations(force: Bool = false) {
+        guard let transport = handoffTransport, transport.supportsDurableHandoff else { return }
+        let capture: OfflineCapture
+        do {
+            capture = try store.load()
+        } catch {
+            return
+        }
+        let liveIds = Set(capture.operations.map(\.operationId))
+        handedOffOperations = handedOffOperations.filter { liveIds.contains($0.key) }
+        if force {
+            handedOffOperations.removeAll()
+            forceHandoffOnNextFlush = false
+        }
+        let fallbackDeviceId = sessionRecord?.deviceId ?? capture.session?.deviceId
+        let supported = transport.supportedHandoffOperations
+        let mapped = capture.operations
+            .filter(\.isReplayable)
+            .compactMap { entry -> WatchHandoffOperation? in
+                guard let wire = WatchHandoffOperation.make(
+                    from: entry,
+                    fallbackDeviceId: fallbackDeviceId,
+                    enrichingEvents: { [weak self] event in self?.enrich(event) ?? event }
+                ) else { return nil }
+                return supported.contains(wire.operation) ? wire : nil
+            }
+        guard !mapped.isEmpty else { return }
+        let watchDeviceId = fallbackDeviceId ?? mapped.compactMap(\.deviceId).first
+        // An operation whose body changed in place (execution events merged into one batch, an
+        // off-plan rewrite) no longer matches the fingerprint that was sent, so it is unsent
+        // again. JSON key order is not part of the fingerprint.
+        let unsent = mapped.filter {
+            handedOffOperations[$0.operationId] != HandoffFingerprint($0)
+        }
+        guard !unsent.isEmpty else { return }
+        // A single oversize operation turns the send into one file batch. Include every pending
+        // operation in that batch so it keeps its place relative to the operations ahead of it.
+        let anyOversize = mapped.contains { operation in
+            guard let encoded = WatchHandoffCoding.encodeEnvelope(
+                WatchHandoffEnvelope(watchDeviceId: watchDeviceId, operations: [operation])
+            ) else { return true }
+            return encoded.count > WatchHandoffProtocol.maximumUserInfoBytes
+        }
+        let batch = anyOversize ? mapped : unsent
+        let selectedIds = Set(batch.map(\.operationId))
+        let attemptedAt = now()
+        do {
+            let updated = try store.perform { stored in
+                for index in stored.operations.indices
+                where selectedIds.contains(stored.operations[index].operationId) {
+                    if stored.operations[index].attemptedAt == nil {
+                        stored.operations[index].attemptedAt = attemptedAt
+                    }
+                }
+            }
+            apply(updated)
+        } catch {
+            // Without the attempted mark a later event append could merge into a batch already
+            // hitting the wire under the same idempotency key; leave it queued for the next try.
+            return
+        }
+        for message in WatchHandoffChunker.messages(
+            for: batch,
+            watchDeviceId: watchDeviceId
+        ) {
+            switch message {
+            case .userInfo(let envelope):
+                guard let userInfo = envelope.message else { continue }
+                transport.sendHandoffUserInfo(userInfo)
+                for operation in envelope.operations {
+                    handedOffOperations[operation.operationId] = HandoffFingerprint(operation)
+                }
+            case .file(let envelope):
+                guard let data = WatchHandoffCoding.encodeEnvelope(envelope) else { continue }
+                transport.sendHandoffFile(data, metadata: envelope.fileMetadata)
+                for operation in envelope.operations {
+                    handedOffOperations[operation.operationId] = HandoffFingerprint(operation)
+                }
+            }
+        }
+    }
+
+    /// Applies the phone's acknowledgement for one handed-off operation.
+    ///
+    /// An accepted acknowledgement removes the operation from the ledger (the phone owns it, held
+    /// or committed), a retry acknowledgement leaves it pending and clears its in-process sent
+    /// mark so a later trigger re-sends it, and a rejected acknowledgement preserves it as a
+    /// conflict with the phone's code and message. Acks are idempotent: an unknown or already
+    /// removed operation is ignored, because a duplicate ack or one racing the live relay is
+    /// normal.
+    ///
+    /// - Parameter ack: The per-operation result from the phone.
+    /// - Returns: The stop the controller should surface or schedule.
+    @discardableResult
+    public func applyHandoffAck(_ ack: WatchHandoffAck) -> WatchFlushStop {
+        let capture: OfflineCapture
+        do {
+            capture = try store.load()
+        } catch {
+            let text = message(for: error)
+            lastError = text
+            return .storage(text)
+        }
+        guard let operation = capture.operations.first(where: {
+            $0.operationId == ack.operationId
+        }) else {
+            handedOffOperations.removeValue(forKey: ack.operationId)
+            return .nothingToSend
+        }
+        switch ack.status {
+        case .accepted:
+            return acceptHandoffAck(ack, for: operation, in: capture)
+        case .retry:
+            handedOffOperations.removeValue(forKey: ack.operationId)
+            refresh()
+            return .retry(at: now().addingTimeInterval(Self.handoffRetryDelay))
+        case .rejected:
+            handedOffOperations.removeValue(forKey: ack.operationId)
+            let code = ack.errorCode ?? "handoff_rejected"
+            let rejectedMessage = ack.errorMessage ?? "The iPhone rejected this operation."
+            if operation.kind == .start {
+                // A refused start must not leave a zombie workout active: preserve the start as a
+                // conflict and clear the optimistic session in the same write.
+                return settleRejectedStart(operation, code: code, message: rejectedMessage)
+            }
+            do {
+                _ = try store.updateState(
+                    operationId: ack.operationId,
+                    state: .conflict,
+                    error: rejectedMessage
+                )
+            } catch {
+                let text = message(for: error)
+                lastError = text
+                return .storage(text)
+            }
+            lastError = rejectedMessage + " (" + code + ")"
+            refresh()
+            return .conflict(code: code, message: rejectedMessage)
+        }
+    }
+
+    /// Applies an accepted acknowledgement: removes the operation, adopts any committed snapshot
+    /// and keeps the local view stable when the phone only holds the work.
+    ///
+    /// Two cases need explicit care. An accepted abandon never adopts its result as an active
+    /// workout: the receipt (a `WorkoutDetail` from the relay) would otherwise recreate the session
+    /// the athlete just discarded. A correction or removal receipt merges through the stale-safe
+    /// receipt path, then re-applies pending local set mutations and, for a removal, forces the
+    /// target row and its mapping gone even if the receipt predates the removal.
+    private func acceptHandoffAck(
+        _ ack: WatchHandoffAck,
+        for operation: OfflineOperation,
+        in capture: OfflineCapture
+    ) -> WatchFlushStop {
+        // The abandon receipt is the server's snapshot of a workout that no longer belongs on the
+        // wrist; ignore it so an accepted abandon cannot recreate the local session.
+        let detail = operation.kind == .abandon
+            ? nil
+            : handoffDetail(from: ack.result, matching: operation)
+        var record = capture.session
+        let currentWorkout = capture.activeWorkout
+        var updatedWorkout: WorkoutDetail?
+        if let detail {
+            if let currentWorkout, currentWorkout.workoutId == detail.workoutId {
+                // A re-sent operation can be answered from the server's stored receipt, whose
+                // snapshot may predate work accepted since (set 1 replayed after set 2). Fold the
+                // receipt into the current view instead of replacing it.
+                updatedWorkout = mergingReceipt(detail, into: currentWorkout, record: &record)
+                if let merged = updatedWorkout {
+                    updatedWorkout = reapplyingPendingSetMutations(
+                        merged, operations: capture.operations
+                    )
+                }
+                if case .addSet = operation.body, var current = record,
+                   recordSetIDMapping(for: operation, in: detail, record: &current) {
+                    record = current
+                }
+            } else {
+                // A receipt for another workout never replaces a live local session, and never
+                // creates one when the wrist has no active workout (for example after a discard).
+                updatedWorkout = currentWorkout
+            }
+        } else {
+            updatedWorkout = currentWorkout
+            if case .addSet(let body) = operation.body,
+               let current = currentWorkout,
+               let materialized = materializeOptimisticSet(
+                   for: operation,
+                   body: body,
+                   current: current,
+                   capture: capture,
+                   record: record
+               ) {
+                // The phone holds the set (or committed it without a body): keep it visible as an
+                // optimistic negative-id row until an authoritative snapshot carries the real row.
+                updatedWorkout = materialized.workout
+                record = materialized.record
+            }
+        }
+        if case .removeSet(let body) = operation.body {
+            if let workout = updatedWorkout {
+                updatedWorkout = removingSet(body.setId, from: workout)
+            }
+            clearConfirmedSetMapping(body.setId, from: &record)
+        }
+        let isFinish = operation.kind == .completeWorkout
+        if isFinish, var current = record, var finish = current.finish {
+            finish.serverAcked = true
+            current.finish = finish
+            record = current
+        }
+        do {
+            let updated = try store.perform { stored in
+                stored.operations.removeAll { $0.operationId == ack.operationId }
+                if let updatedWorkout { stored.activeWorkout = updatedWorkout }
+                if let record { stored.session = record }
+            }
+            handedOffOperations.removeValue(forKey: ack.operationId)
+            apply(updated)
+            lastError = updated.operations.last(where: {
+                $0.state == .conflict
+            })?.lastError
+            if isFinish {
+                phase = .finished
+            }
+            return updated.operations.contains(where: \.isReplayable) ? .allSent : .nothingToSend
+        } catch {
+            let text = message(for: error)
+            lastError = text
+            return .storage(text)
+        }
+    }
+
+    /// Folds a committed receipt into the watch's current view without regressing it.
+    ///
+    /// A lost acknowledgement can make the phone reply to a re-sent operation from the server's
+    /// stored receipt, whose snapshot may predate work accepted since. Receipt rows are unioned
+    /// with the current rows (replacing matched held placeholders), and the plan, status and forms
+    /// only move forward, so a stale receipt cannot drop newer sets.
+    private func mergingReceipt(
+        _ detail: WorkoutDetail,
+        into current: WorkoutDetail,
+        record: inout WatchSessionRecord?
+    ) -> WorkoutDetail {
+        let rows = mergeSetRows(
+            current: current.sets ?? [],
+            remote: detail.sets ?? [],
+            record: record
+        )
+        record = rows.record
+        var forms = current.forms ?? []
+        let knownFormIds = Set(forms.map(\.id))
+        for form in detail.forms ?? [] where !knownFormIds.contains(form.id) {
+            forms.append(form)
+        }
+        let keepsCurrentStatus = current.status != "in_progress"
+            && detail.status == "in_progress"
+        let useReceiptPlan = detail.plan != nil
+            && (detail.planRevision ?? 0) > (current.planRevision ?? 0)
+        return WorkoutDetail(
+            workoutId: current.workoutId,
+            prescriptionId: current.prescriptionId ?? detail.prescriptionId,
+            forDate: current.forDate ?? detail.forDate,
+            sessionType: current.sessionType ?? detail.sessionType,
+            status: keepsCurrentStatus ? current.status : detail.status,
+            plan: useReceiptPlan ? detail.plan : (current.plan ?? detail.plan),
+            sets: rows.sets,
+            forms: forms,
+            elapsedSeconds: max(current.elapsedSeconds ?? 0, detail.elapsedSeconds ?? 0),
+            sessionRpe: current.sessionRpe ?? detail.sessionRpe,
+            startedAt: current.startedAt ?? detail.startedAt,
+            ownerDeviceId: current.ownerDeviceId ?? detail.ownerDeviceId,
+            planRevision: max(current.planRevision ?? 0, detail.planRevision ?? 0),
+            lastActivityAt: current.lastActivityAt ?? detail.lastActivityAt
+        )
+    }
+
+    /// Settles a start operation the phone or server definitively refused.
+    ///
+    /// The start is kept as a conflict (never silently dropped), while the optimistic session and
+    /// workout are cleared so no zombie workout stays active or triggers a Health save. The phase
+    /// returns to `ready`; the caller ends liveness and any Health state without saving.
+    private func settleRejectedStart(
+        _ operation: OfflineOperation,
+        code: String,
+        message: String
+    ) -> WatchFlushStop {
+        // Only clear the optimistic session when it is this start's session. A rejection that
+        // arrives after the athlete discarded the workout or started another one must not wipe
+        // the newer session or change its phase.
+        let clearsCurrentSession = workout?.workoutId == operation.workoutId
+        do {
+            let updated = try store.perform { stored in
+                if let index = stored.operations.firstIndex(where: {
+                    $0.operationId == operation.operationId
+                }) {
+                    stored.operations[index].state = .conflict
+                    stored.operations[index].ackState = .conflict
+                    stored.operations[index].lastError = message
+                }
+                if clearsCurrentSession {
+                    stored.activeWorkout = nil
+                    stored.session = nil
+                }
+            }
+            apply(updated)
+        } catch {
+            // Even if the file cannot be rewritten, the in-memory session must not look active.
+            if clearsCurrentSession {
+                workout = nil
+                sessionRecord = nil
+            }
+        }
+        handedOffOperations.removeValue(forKey: operation.operationId)
+        if clearsCurrentSession {
+            phase = .ready
+            nextRetryAt = nil
+        }
+        lastError = message + " (" + code + ")"
+        return .conflict(code: code, message: message)
+    }
+
+    /// Re-applies pending local set corrections and removals on top of an accepted receipt.
+    ///
+    /// A receipt is the server's state at the moment the phone committed one operation; it can
+    /// predate a later local edit or removal still queued in the ledger. Replaying the pending
+    /// mutations in ledger order keeps the optimistic view from regressing while the newer work
+    /// waits for its own acknowledgement.
+    private func reapplyingPendingSetMutations(
+        _ workout: WorkoutDetail,
+        operations: [OfflineOperation]
+    ) -> WorkoutDetail {
+        var sets = workout.sets ?? []
+        for operation in operations where operation.isReplayable
+            && operation.workoutId == workout.workoutId {
+            switch operation.body {
+            case .updateSet(let body):
+                guard let index = sets.firstIndex(where: { $0.setId == body.setId }) else {
+                    continue
+                }
+                sets[index] = sets[index].corrected(
+                    loadKg: body.loadKg,
+                    reps: body.reps,
+                    rir: body.rir,
+                    velocity: body.velocityMps
+                )
+            case .removeSet(let body):
+                sets.removeAll { $0.setId == body.setId }
+            default:
+                continue
+            }
+        }
+        return workoutWithSets(sets, from: workout)
+    }
+
+    /// The workout with one server set row removed, used when a removal is accepted even if a
+    /// stale receipt still carries the row.
+    private func removingSet(_ setId: Int, from workout: WorkoutDetail) -> WorkoutDetail {
+        guard let sets = workout.sets, sets.contains(where: { $0.setId == setId }) else {
+            return workout
+        }
+        return workoutWithSets(sets.filter { $0.setId != setId }, from: workout)
+    }
+
+    /// Drops the per-device mapping entry for a removed server set id and clears the confirmed
+    /// marker when it pointed at that set.
+    private func clearConfirmedSetMapping(
+        _ setId: Int,
+        from record: inout WatchSessionRecord?
+    ) {
+        guard var current = record else { return }
+        let keys = (current.eventSetIDs ?? [:]).filter { $0.value == setId }.map(\.key)
+        guard !keys.isEmpty else { return }
+        for key in keys { current.eventSetIDs?.removeValue(forKey: key) }
+        if let last = current.lastConfirmedLocalSetID, keys.contains(last) {
+            current.lastConfirmedLocalSetID = nil
+        }
+        record = current
+    }
+
+    /// Decodes a committed WorkoutDetail from an acknowledgement, rejecting one that names a
+    /// different workout than the operation.
+    private func handoffDetail(
+        from data: Data?,
+        matching operation: OfflineOperation
+    ) -> WorkoutDetail? {
+        guard let data,
+              let detail = WatchHandoffCoding.decodeSnakeCase(
+                  WorkoutDetail.self, from: data
+              ),
+              detail.workoutId == operation.workoutId else {
+            return nil
+        }
+        return detail
+    }
+
+    /// The optimistic row and session link left behind by an add-set the phone owns but has not
+    /// committed.
+    ///
+    /// The row's negative id sits below every ledger local-set id so a future capture cannot
+    /// collide with it. The placeholder is linked to its operation through a negative entry in
+    /// eventSetIDs; a later authoritative snapshot replaces both.
+    private func materializeOptimisticSet(
+        for operation: OfflineOperation,
+        body: AddSetRequest,
+        current: WorkoutDetail,
+        capture: OfflineCapture,
+        record: WatchSessionRecord?
+    ) -> (workout: WorkoutDetail, record: WatchSessionRecord?)? {
+        let existing = Set((current.sets ?? []).compactMap(\.setId).filter { $0 < 0 })
+        let ledgerFloor = capture.operations.compactMap(\.localSetId).min() ?? -1
+        var placeholderId = min(-OfflineCaptureStore.maxOperations - 1, ledgerFloor - 1)
+        while existing.contains(placeholderId) {
+            placeholderId -= 1
+        }
+        let placeholder = WorkoutSet(
+            setId: placeholderId,
+            exerciseId: body.exerciseId,
+            setIndex: body.setIndex,
+            planItemIndex: body.planItemIndex,
+            loadKg: body.loadKg,
+            reps: body.reps,
+            rir: body.rir,
+            velocity: body.velocityMps,
+            source: "manual",
+            repsDetail: nil,
+            repSummary: nil,
+            substitutesPlanItemIndex: body.substitutesPlanItemIndex,
+            originDeviceId: operation.deviceId ?? record?.deviceId
+        )
+        let updated = workoutWithSets((current.sets ?? []) + [placeholder], from: current)
+        var updatedRecord = record
+        if var recordValue = updatedRecord {
+            var mapping = recordValue.eventSetIDs ?? [:]
+            // Positive values are acknowledged server ids; a negative value links an optimistic
+            // row to its operation until the committed row arrives.
+            mapping[operation.operationId] = placeholderId
+            recordValue.eventSetIDs = mapping
+            updatedRecord = recordValue
+        }
+        return (updated, updatedRecord)
+    }
+
+    /// The newest set the server created for an add-set, preferring the exercise, index and plan
+    /// item the watch sent. The phone may renumber on merge, so the index is only a preference.
+    private func createdSetID(for body: AddSetRequest, in detail: WorkoutDetail) -> Int? {
+        let byExercise = (detail.sets ?? []).filter { $0.exerciseId == body.exerciseId }
+        let byIndex = byExercise.filter { ($0.setIndex ?? -1) == (body.setIndex ?? -1) }
+        let sameItem = (byIndex.isEmpty ? byExercise : byIndex).filter {
+            ($0.planItemIndex ?? -1) == (body.planItemIndex ?? -2)
+        }
+        let pool = sameItem.isEmpty ? (byIndex.isEmpty ? byExercise : byIndex) : sameItem
+        return pool.max(by: { ($0.setId ?? 0) < ($1.setId ?? 0) })?.setId
+    }
+
+    /// Records the server set id a committed add-set maps to, or returns false when the detail
+    /// does not name a new set for it.
+    @discardableResult
+    private func recordSetIDMapping(
+        for operation: OfflineOperation,
+        in detail: WorkoutDetail,
+        record: inout WatchSessionRecord
+    ) -> Bool {
+        guard case .addSet(let body) = operation.body,
+              let setId = createdSetID(for: body, in: detail) else { return false }
+        var mapping = record.eventSetIDs ?? [:]
+        guard !mapping.values.contains(setId) else { return false }
+        mapping[operation.operationId] = setId
+        record.eventSetIDs = mapping
+        record.lastConfirmedLocalSetID = operation.operationId
+        return true
     }
 
     // MARK: - Flush
@@ -1340,135 +2613,404 @@ public final class WatchExecutionEngine {
 
     private func hasReplayableWork() -> Bool {
         guard let capture = try? store.load() else { return false }
-        return capture.operations.contains { $0.isReplayable(now: now()) }
+        return capture.operations.contains { $0.isReplayable }
     }
 
-    private func performFlush(session: IOSSession) async -> WatchFlushStop {
-        if case .readOnly = phase { return .nothingToSend }
-        if case .ended = phase { return .nothingToSend }
-        let capture: OfflineCapture
-        do {
-            capture = try store.load()
-        } catch {
-            return .storage(message(for: error))
-        }
-        apply(capture)
+    /// Retry bookkeeping that survives between operations inside one flush pass.
+    private struct FlushProgress {
         var sentAny = false
         var offPlanRetried: Set<String> = []
         var collisionRetried: Set<String> = []
-        // Each pass reloads the queue so an off-plan rewrite is what gets sent, and so work added
-        // while this loop is awaiting cannot be skipped or reordered.
+    }
+
+    /// The result of reconciling one failed send: keep going with updated progress, or stop the
+    /// pass with the reason the caller reports.
+    private enum FlushStep {
+        case retry(FlushProgress)
+        case stop(WatchFlushStop)
+    }
+
+    /// The queue read for one flush step, or the stop a storage failure reports.
+    private enum FlushQueueLoad {
+        case loaded(OfflineCapture)
+        case stopped(WatchFlushStop)
+    }
+
+    /// Sends replayable operations in order, stopping on the first failure. Acknowledged work is
+    /// removed from the queue only after the server accepted it.
+    ///
+    /// The pass reloads the queue before every step so an off-plan rewrite is what gets sent
+    /// next, and so work added while a send is awaiting cannot be skipped or reordered. Each
+    /// persistence point stays inside the step that owns it, so the queue and the adopted active
+    /// workout never disagree.
+    private func performFlush(session: IOSSession) async -> WatchFlushStop {
+        if let stop = flushGateStop() { return stop }
+        if durableHandoffEnabled {
+            return await performHandoffFlush(session: session)
+        }
+        var progress = FlushProgress()
         while true {
-            let current: OfflineCapture
-            do {
-                current = try store.load()
-            } catch {
-                return .storage(message(for: error))
+            let capture: OfflineCapture
+            switch loadFlushQueue() {
+            case .stopped(let stop):
+                return stop
+            case .loaded(let loaded):
+                capture = loaded
             }
-            apply(current)
-            guard let operation = current.operations.first(where: {
-                $0.isReplayable(now: now())
-            }) else {
+            apply(capture)
+            guard let operation = nextReplayableOperation(in: capture) else {
                 ladder.succeeded()
                 nextRetryAt = nil
-                return sentAny ? .allSent : .nothingToSend
+                return progress.sentAny ? .allSent : .nothingToSend
             }
             do {
-                _ = try store.markAttempted(operation.operationId)
-                let detail = try await sendWithAckDeadline(operation, session: session)
-                _ = try store.remove(operation.operationId)
-                if let detail {
-                    _ = try store.setActiveWorkout(detail)
-                    workout = detail
-                    if operation.kind == .addSet {
-                        rememberSetID(for: operation, in: detail)
-                    }
-                }
-                if operation.kind == .completeWorkout {
-                    markFinishAcknowledged()
-                }
-                sentAny = true
+                try await sendAndAcknowledge(operation, session: session)
+                progress.sentAny = true
                 ladder.succeeded()
                 nextRetryAt = nil
                 markOnline(session)
             } catch {
-                // A start replayed after another pairing device completed the session must not
-                // block the queued sets: the start already owns that execution id, and the
-                // late-reconciliation window is what accepts the sets next.
-                if operation.kind == .start,
-                   let api = error as? APIError,
-                   case let .server(_, code, _, _, details) = api,
-                   code == "plan_consumed",
-                   details["workout_id"]?.stringValue == operation.workoutId {
-                    _ = try? store.remove(operation.operationId)
-                    sentAny = true
-                    ladder.succeeded()
-                    nextRetryAt = nil
-                    continue
+                switch await handleFlushFailure(
+                    error, operation: operation, session: session, progress: progress
+                ) {
+                case .retry(let updatedProgress):
+                    progress = updatedProgress
+                case .stop(let stop):
+                    return stop
                 }
-                // A finish whose first response was lost comes back as 409 workout_not_active:
-                // the server already holds the session. Acknowledge it instead of stranding the
-                // watch on the progress screen with nothing left in the queue.
-                if operation.kind == .completeWorkout,
-                   let api = error as? APIError,
-                   case let .server(status, code, _, _, _) = api,
-                   status == 409, code == "workout_not_active" {
-                    _ = try? store.remove(operation.operationId)
-                    markFinishAcknowledged()
-                    sentAny = true
-                    ladder.succeeded()
-                    nextRetryAt = nil
-                    continue
-                }
-                // Direct-to-server fallback: if another device already owns this index, move
-                // the set after the server's current maximum and retry once. This is the same
-                // never-reject rule the phone applies on the relay path.
-                if !collisionRetried.contains(operation.operationId),
-                   isSetIndexConflict(error),
-                   case .addSet(let body) = operation.body,
-                   let requested = body.setIndex {
-                    do {
-                        if let assigned = try await renumberAfterCollision(
-                            operation: operation,
-                            body: body,
-                            session: session
-                        ), assigned != requested {
-                            _ = try store.replaceAddSetIndex(
-                                operationId: operation.operationId,
-                                setIndex: assigned
-                            )
-                            collisionRetried.insert(operation.operationId)
-                            continue
-                        }
-                    } catch {
-                        // A read failure leaves the original conflict to be reported; the set
-                        // stays in the ledger.
-                    }
-                }
-                if !offPlanRetried.contains(operation.operationId),
-                   isPlanItemMismatch(error),
-                   case .addSet(let body) = operation.body,
-                   let original = body.planItemIndex {
-                    do {
-                        try applyOffPlanRewrite(
-                            operationId: operation.operationId,
-                            originalIndex: original
-                        )
-                    } catch {
-                        return .storage(message(for: error))
-                    }
-                    offPlanRetried.insert(operation.operationId)
-                    continue
-                }
-                let stop = handle(error, operation: operation)
-                refresh()
-                return stop
             }
         }
     }
 
+    /// The operation kinds the current phone can accept over the durable handoff. The transport
+    /// owns the capability; a nil list from an older phone resolves to the baseline set.
+    private var supportedHandoffOperations: Set<WatchRelayOperation> {
+        handoffTransport?.supportedHandoffOperations ?? []
+    }
+
+    /// Operations an older phone can still commit through the live relay although it does not
+    /// advertise them for durable handoff. A pre-WP4 phone already relays abandon; corrections and
+    /// removals are handoff-only and must wait for a phone that advertises them.
+    private static let liveRelayableOffHandoffOperations: Set<WatchRelayOperation> = [.abandon]
+
+    /// The relay operation for one ledger body, or nil when the watch never authors it.
+    private func relayOperation(for operation: OfflineOperation) -> WatchRelayOperation? {
+        switch operation.body {
+        case .start: return .start
+        case .addSet: return .addSet
+        case .updateSet: return .updateSet
+        case .removeSet: return .removeSet
+        case .executionEvents: return .executionEvents
+        case .rateForm: return .rateForm
+        case .completeWorkout: return .finish
+        case .abandon: return .abandon
+        case .executionChange: return nil
+        }
+    }
+
+    /// True when a replayable operation the handoff cannot carry may be drained through the live
+    /// relay. Only the phone relay is eligible (never a direct server call from the wrist): an
+    /// older phone can still commit an abandon, while a correction or removal it does not
+    /// advertise for handoff stays pending until the phone advertises it.
+    private func canRelayOffHandoff(_ operation: OfflineOperation) -> Bool {
+        guard client.requiresPhoneRelay, client.relay != nil,
+              let wire = relayOperation(for: operation),
+              Self.liveRelayableOffHandoffOperations.contains(wire) else {
+            return false
+        }
+        return true
+    }
+
+    /// Drains replayable work: handoff-supported operations go to the durable handoff, and
+    /// operations the handoff cannot carry are drained through the live relay where the phone can
+    /// still commit them (an abandon on an older phone).
+    ///
+    /// Handoff delivery is queued by WatchConnectivity, so supported operations make no server
+    /// call and stay in the ledger until acknowledged; `.allSent` therefore means "handed to the
+    /// phone", not "committed to the server". Corrections and removals the phone does not
+    /// advertise stay pending and untouched (never sent to an older phone, never a direct server
+    /// call), and the pass returns a retry stop so the controller's ladder keeps them visible and
+    /// re-sends them when the capability changes. A relayable abandon is sent and acknowledged
+    /// through the live relay; its returned snapshot is ignored so a discarded workout is never
+    /// recreated on the wrist.
+    private func performHandoffFlush(session: IOSSession) async -> WatchFlushStop {
+        do {
+            _ = try store.load()
+        } catch {
+            return .storage(message(for: error))
+        }
+        let force = forceHandoffOnNextFlush
+        forceHandoffOnNextFlush = false
+        handoffPendingOperations(force: force)
+        let handoffSupported = supportedHandoffOperations
+        var progress = FlushProgress()
+        while true {
+            let capture: OfflineCapture
+            switch loadFlushQueue() {
+            case .stopped(let stop):
+                return stop
+            case .loaded(let loaded):
+                capture = loaded
+            }
+            apply(capture)
+            guard let operation = capture.operations.first(where: { candidate in
+                guard candidate.isReplayable,
+                      let wire = relayOperation(for: candidate) else { return false }
+                return !handoffSupported.contains(wire) && canRelayOffHandoff(candidate)
+            }) else { break }
+            do {
+                try await sendAndAcknowledge(operation, session: session)
+                progress.sentAny = true
+                ladder.succeeded()
+                nextRetryAt = nil
+                markOnline(session)
+            } catch {
+                switch await handleFlushFailure(
+                    error, operation: operation, session: session, progress: progress
+                ) {
+                case .retry(let updated):
+                    progress = updated
+                case .stop(let stop):
+                    return stop
+                }
+            }
+        }
+        let finalCapture: OfflineCapture
+        switch loadFlushQueue() {
+        case .stopped(let stop):
+            return stop
+        case .loaded(let loaded):
+            finalCapture = loaded
+        }
+        let hasConflict = finalCapture.operations.contains { $0.state == .conflict }
+        let remaining = finalCapture.operations.filter(\.isReplayable)
+        if remaining.isEmpty {
+            ladder.succeeded()
+            nextRetryAt = nil
+            if !hasConflict { lastError = nil }
+            return progress.sentAny ? .allSent : .nothingToSend
+        }
+        let hasUnsupportedLeftover = remaining.contains { operation in
+            guard let wire = relayOperation(for: operation) else { return true }
+            return !handoffSupported.contains(wire)
+        }
+        if hasUnsupportedLeftover {
+            guard let next = ladder.failed(at: now()) else {
+                nextRetryAt = nil
+                return .retryWindowSpent
+            }
+            nextRetryAt = next
+            return .retry(at: next)
+        }
+        ladder.succeeded()
+        nextRetryAt = nil
+        if !hasConflict { lastError = nil }
+        return .allSent
+    }
+
+    /// The phases that must not send: read-only has no queue to drain, and a session the server
+    /// ended has nothing left to send.
+    private func flushGateStop() -> WatchFlushStop? {
+        if case .readOnly = phase { return .nothingToSend }
+        // A session the phone ended may still owe sets that belong to its late window. A session
+        // the server ended has nothing to send.
+        if case .ended = phase, !isRemotelyEnded { return .nothingToSend }
+        return nil
+    }
+
+    /// Reads the queue for one step. Every storage failure in the pass reports the same stop.
+    private func loadFlushQueue() -> FlushQueueLoad {
+        do {
+            return .loaded(try store.load())
+        } catch {
+            return .stopped(.storage(message(for: error)))
+        }
+    }
+
+    /// The next operation eligible to send now. The ledger owns attempts, retry windows and
+    /// conflicts; the flush only asks for the first replayable row.
+    private func nextReplayableOperation(in capture: OfflineCapture) -> OfflineOperation? {
+        capture.operations.first(where: { $0.isReplayable })
+    }
+
+    /// Sends one queued operation and, only once the server accepted it, prunes the ledger and
+    /// adopts the returned workout. The attempt is recorded first so a crash mid-send cannot
+    /// retry without a trace; the removal is what makes the server's acceptance durable.
+    private func sendAndAcknowledge(
+        _ operation: OfflineOperation,
+        session: IOSSession
+    ) async throws {
+        _ = try store.markAttempted(operation.operationId)
+        let detail = try await sendWithAckDeadline(operation, session: session)
+        do {
+            _ = try store.remove(operation.operationId)
+        } catch let error as OfflineCaptureStoreError {
+            // A durable handoff acknowledgement may have removed the row while this live relay
+            // send was in flight; the operation is already accepted, so there is nothing to prune.
+            guard case .operationNotFound = error else { throw error }
+        }
+        handedOffOperations.removeValue(forKey: operation.operationId)
+        if let detail {
+            switch operation.body {
+            case .updateSet, .removeSet:
+                // A correction or removal reply is folded into the live view like a durable
+                // acknowledgement: a stale receipt cannot regress pending local edits, and a
+                // removal cannot be resurrected by a receipt that still carries the row.
+                try adoptSetMutationReceipt(detail, for: operation)
+            default:
+                // A session the athlete discarded or cleared must not be recreated by a late
+                // commit receipt for earlier queued work (for example an add-set drained ahead of
+                // the abandon in a mixed-pair flush).
+                guard workout != nil || sessionRecord != nil else { break }
+                _ = try store.setActiveWorkout(detail)
+                workout = detail
+                if operation.kind == .addSet {
+                    rememberSetID(for: operation, in: detail)
+                }
+            }
+        }
+        if operation.kind == .completeWorkout {
+            markFinishAcknowledged()
+        }
+    }
+
+    /// Folds a live-relay correction or removal receipt into the current view.
+    ///
+    /// With no live local workout the receipt is ignored: a session the athlete discarded or
+    /// cleared must not be recreated by a late commit answer. Otherwise the receipt is merged like
+    /// a durable acknowledgement, the acknowledged mutation is re-applied in ledger order before
+    /// any still-pending ones, and an accepted removal always drops its target row and mapping.
+    private func adoptSetMutationReceipt(
+        _ detail: WorkoutDetail,
+        for operation: OfflineOperation
+    ) throws {
+        guard let current = workout, current.workoutId == detail.workoutId else { return }
+        var record = sessionRecord
+        var merged = mergingReceipt(detail, into: current, record: &record)
+        var replay = (try? store.load().operations.filter(\.isReplayable)) ?? []
+        replay.insert(operation, at: 0)
+        merged = reapplyingPendingSetMutations(merged, operations: replay)
+        if case .removeSet(let body) = operation.body {
+            merged = removingSet(body.setId, from: merged)
+            clearConfirmedSetMapping(body.setId, from: &record)
+        }
+        let updated = try store.perform { stored in
+            stored.activeWorkout = merged
+            if let record { stored.session = record }
+        }
+        apply(updated)
+    }
+
+    /// Classifies a failed send. The two "already done" responses and the two rewrite retries
+    /// return updated progress so the pass continues with the same ledger; everything else maps
+    /// to the stop the caller reports. The recoveries run before `handle` so a conflict that can
+    /// be repaired is never surfaced as a failure.
+    ///
+    /// The recoveries run in a fixed order. Steps 3 and 4 are attempted at most once per
+    /// operation, guarded by the retry sets in ``FlushProgress``; steps 1 and 2 acknowledge the
+    /// row and drop it rather than retrying it:
+    ///
+    /// 1. `plan_consumed` on a start: another device already owns the execution id, so the start
+    ///    is acknowledged and dropped.
+    /// 2. 409 `workout_not_active` on a finish: the server already holds the session, so the
+    ///    finish is acknowledged.
+    /// 3. Set-index collision: the queued set is renumbered after the server's current maximum.
+    /// 4. Plan-item mismatch: the queued set is rewritten as off-plan work.
+    ///
+    /// Only when all four decline does the error map to a terminal stop. A failure inside a
+    /// recovery is not retried here: a failed renumber read leaves the original conflict to be
+    /// reported, and a failed off-plan rewrite reports its storage error.
+    private func handleFlushFailure(
+        _ error: Error,
+        operation: OfflineOperation,
+        session: IOSSession,
+        progress: FlushProgress
+    ) async -> FlushStep {
+        var progress = progress
+        // A start replayed after another pairing device completed the session must not block
+        // the queued sets: the start already owns that execution id, and the
+        // late-reconciliation window is what accepts the sets next.
+        if operation.kind == .start,
+           let api = error as? APIError,
+           case let .server(_, code, _, _, details) = api,
+           code == "plan_consumed",
+           details["workout_id"]?.stringValue == operation.workoutId {
+            // Best effort: if the row cannot be dropped, the next pass sees the same error and
+            // takes this branch again instead of blocking the queue.
+            _ = try? store.remove(operation.operationId)
+            handedOffOperations.removeValue(forKey: operation.operationId)
+            progress.sentAny = true
+            ladder.succeeded()
+            nextRetryAt = nil
+            return .retry(progress)
+        }
+        // A finish whose first response was lost comes back as 409 workout_not_active: the
+        // server already holds the session. Acknowledge it instead of stranding the watch on the
+        // progress screen with nothing left in the queue.
+        if operation.kind == .completeWorkout,
+           let api = error as? APIError,
+           case let .server(status, code, _, _, _) = api,
+           status == 409, code == "workout_not_active" {
+            // Also best effort; a retained row fails identically next pass and is reacknowledged.
+            _ = try? store.remove(operation.operationId)
+            handedOffOperations.removeValue(forKey: operation.operationId)
+            markFinishAcknowledged()
+            progress.sentAny = true
+            ladder.succeeded()
+            nextRetryAt = nil
+            return .retry(progress)
+        }
+        // Direct-to-server fallback: if another device already owns this index, move the set
+        // after the server's current maximum and retry once. This is the same never-reject rule
+        // the phone applies on the relay path.
+        if !progress.collisionRetried.contains(operation.operationId),
+           isSetIndexConflict(error),
+           case .addSet(let body) = operation.body,
+           let requested = body.setIndex {
+            do {
+                if let assigned = try await renumberAfterCollision(
+                    operation: operation,
+                    body: body,
+                    session: session
+                ), assigned != requested {
+                    // Only an actually different index is a repair; an equal one means the
+                    // conflict was about something else, so fall through to the normal mapping.
+                    _ = try store.replaceAddSetIndex(
+                        operationId: operation.operationId,
+                        setIndex: assigned
+                    )
+                    progress.collisionRetried.insert(operation.operationId)
+                    return .retry(progress)
+                }
+            } catch {
+                // A read or ledger-write failure leaves the original conflict to be reported;
+                // the set stays in the ledger.
+            }
+        }
+        if !progress.offPlanRetried.contains(operation.operationId),
+           isPlanItemMismatch(error),
+           case .addSet(let body) = operation.body,
+           let original = body.planItemIndex {
+            do {
+                try applyOffPlanRewrite(
+                    operationId: operation.operationId,
+                    originalIndex: original
+                )
+            } catch let storageError {
+                return .stop(.storage(message(for: storageError)))
+            }
+            progress.offPlanRetried.insert(operation.operationId)
+            return .retry(progress)
+        }
+        // No recovery applied: this is a terminal stop for the pass.
+        let stop = handle(error, operation: operation)
+        refresh()
+        return .stop(stop)
+    }
+
     /// A foreground, network-path change or explicit retry starts a new retry burst.
     public func retryTriggered() {
+        forceHandoffOnNextFlush = true
         if ladder.isExhausted(at: now()) {
             _ = ladder.restartWindow(at: now())
         }
@@ -1510,21 +3052,42 @@ public final class WatchExecutionEngine {
                 idempotencyKey: operation.operationId
             )
         case .addSet(let body):
-            return try await client.addSet(
+            return try await client.addSetHeld(
                 workoutId: operation.workoutId,
                 body: body,
                 session: session,
-                idempotencyKey: operation.operationId,
-                journaling: false,
-                preferRelay: phoneReachable?() == true
+                idempotencyKey: operation.operationId
             )
-        case .completeWorkout(let body):
-            return try await client.completeWorkout(
+        case .executionChange:
+            throw APIError.transport("The watch cannot author a plan change.")
+        case .updateSet(let body):
+            return try await client.updateSet(
                 workoutId: operation.workoutId,
                 body: body,
                 session: session,
-                idempotencyKey: operation.operationId,
-                journaling: false
+                idempotencyKey: operation.operationId
+            )
+        case .removeSet(let body):
+            return try await client.removeSet(
+                workoutId: operation.workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: operation.operationId
+            )
+        case .abandon:
+            _ = try await client.abandonWorkout(
+                workoutId: operation.workoutId,
+                session: session,
+                idempotencyKey: operation.operationId
+            )
+            return nil
+        case .completeWorkout(let body):
+            // A held answer means the phone owns the finish; nil keeps the watch's local state.
+            return try await client.completeWorkoutHeld(
+                workoutId: operation.workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: operation.operationId
             )
         case .executionEvents(let events):
             _ = try await client.submitExecutionEvents(
@@ -1535,12 +3098,11 @@ public final class WatchExecutionEngine {
             )
             return nil
         case .rateForm(let body):
-            _ = try await client.rateForm(
+            _ = try await client.rateFormHeld(
                 workoutId: operation.workoutId,
                 body: body,
                 session: session,
-                idempotencyKey: operation.operationId,
-                journaling: false
+                idempotencyKey: operation.operationId
             )
             return nil
         }
@@ -1551,7 +3113,8 @@ public final class WatchExecutionEngine {
     private func enrich(_ event: ExecutionEvent) -> ExecutionEvent {
         guard event.eventType == .setCompleted,
               let local = event.localSetId,
-              let setId = sessionRecord?.eventSetIDs?[local] else {
+              let setId = sessionRecord?.eventSetIDs?[local],
+              setId > 0 else {
             return event
         }
         return ExecutionEvent(
@@ -1566,28 +3129,8 @@ public final class WatchExecutionEngine {
     }
 
     private func rememberSetID(for operation: OfflineOperation, in detail: WorkoutDetail) {
-        guard case .addSet(let body) = operation.body,
-              var record = sessionRecord else { return }
-        // The phone may have renumbered the set during merge, so the acknowledged index is not
-        // assumed to equal the one the watch sent. The newest set for this exercise and plan
-        // item is the one just created; the index is only a preference.
-        let byExercise = (detail.sets ?? []).filter {
-            $0.exerciseId == body.exerciseId
-        }
-        let byIndex = byExercise.filter {
-            ($0.setIndex ?? -1) == (body.setIndex ?? -1)
-        }
-        let sameItem = (byIndex.isEmpty ? byExercise : byIndex).filter {
-            ($0.planItemIndex ?? -1) == (body.planItemIndex ?? -2)
-        }
-        let pool = sameItem.isEmpty ? (byIndex.isEmpty ? byExercise : byIndex) : sameItem
-        guard let created = pool.max(by: { ($0.setId ?? 0) < ($1.setId ?? 0) }),
-              let setId = created.setId else { return }
-        var mapping = record.eventSetIDs ?? [:]
-        guard !mapping.values.contains(setId) else { return }
-        mapping[operation.operationId] = setId
-        record.eventSetIDs = mapping
-        record.lastConfirmedLocalSetID = operation.operationId
+        guard var record = sessionRecord,
+              recordSetIDMapping(for: operation, in: detail, record: &record) else { return }
         if let updated = try? store.setSession(record) {
             apply(updated)
         }
@@ -1615,20 +3158,33 @@ public final class WatchExecutionEngine {
             if status >= 500 || status == 408 || status == 429 {
                 return transient(error)
             }
+            // A start the server definitively refused must not leave the optimistic session
+            // active; settleRejectedStart preserves the operation as a conflict and clears it.
+            if operation.kind == .start {
+                return settleRejectedStart(operation, code: code, message: text)
+            }
             if code == "workout_not_active" || code == "workout_not_found" {
                 phase = .ended(.unavailable)
             }
             _ = try? store.updateState(
                 operationId: operation.operationId, state: .conflict, error: text
             )
+            lastError = text + " (" + code + ")"
             return .conflict(code: code, message: text)
         case .http(let status, let text, _):
             if status == 401 || status == 403 { return .credentialsMissing }
             if status >= 500 { return transient(error) }
+            if operation.kind == .start {
+                return settleRejectedStart(
+                    operation, code: "http_\(status)", message: text
+                )
+            }
             _ = try? store.updateState(
                 operationId: operation.operationId, state: .conflict, error: text
             )
-            return .conflict(code: "http_\(status)", message: text)
+            let code = "http_\(status)"
+            lastError = text + " (" + code + ")"
+            return .conflict(code: code, message: text)
         case .transport, .decoding:
             return transient(error)
         default:
@@ -1639,7 +3195,14 @@ public final class WatchExecutionEngine {
     private func transient(_ error: Error) -> WatchFlushStop {
         networkPolicy.failed()
         network = networkPolicy.state
-        lastError = message(for: error)
+        // A set is already safe in the local outbox before any write is attempted. A transport
+        // failure is therefore a sync status, not a red action error; the pending banner names
+        // it. Real server conflicts and storage failures still set lastError.
+        if let api = error as? APIError, api.isTransport {
+            lastError = nil
+        } else {
+            lastError = message(for: error)
+        }
         guard let next = ladder.failed(at: now()) else {
             nextRetryAt = nil
             return .retryWindowSpent
@@ -1651,6 +3214,7 @@ public final class WatchExecutionEngine {
     private func mutate(_ body: (inout OfflineCapture) throws -> Void) throws {
         let capture = try store.perform(body)
         apply(capture)
+        handoffPendingOperations()
     }
 
     private func refresh() {
@@ -1844,27 +3408,47 @@ public final class WatchExecutionEngine {
         workout: WorkoutDetail
     ) throws {
         guard var record = capture.session, record.exerciseItemIndex != itemIndex else { return }
+        var ledger = visitLedger(record)
         if let previous = record.exerciseItemIndex {
             record.exerciseItemIndex = nil
             capture.session = record
-            try append([ExecutionEvent(
-                eventId: UUID().uuidString.lowercased(),
-                eventType: .exerciseCompleted,
-                occurredAt: ServerClock.encodedISO(stamp),
+            // The shared ledger decides: the phone may already have closed this visit.
+            if ledger.end(
                 planItemIndex: previous,
-                payload: nil
-            )], to: &capture, workout: workout)
+                exerciseId: exerciseId(forPlanItem: previous, in: workout),
+                at: stamp,
+                startedAt: record.startedAt
+            ) {
+                try append([ExecutionEvent(
+                    eventId: UUID().uuidString.lowercased(),
+                    eventType: .exerciseCompleted,
+                    occurredAt: ServerClock.encodedISO(stamp),
+                    planItemIndex: previous,
+                    payload: nil
+                )], to: &capture, workout: workout)
+            }
             record = capture.session ?? record
         }
         record.exerciseItemIndex = itemIndex
+        // Persist the selection before appending: the append rewrites the capture, and a later
+        // re-read must not resurrect the pre-append session.
         capture.session = record
-        try append([ExecutionEvent(
-            eventId: UUID().uuidString.lowercased(),
-            eventType: .exerciseStarted,
-            occurredAt: ServerClock.encodedISO(stamp),
+        if ledger.start(
             planItemIndex: itemIndex,
-            payload: nil
-        )], to: &capture, workout: workout)
+            exerciseId: exerciseId(forPlanItem: itemIndex, in: workout),
+            at: stamp
+        ) {
+            try append([ExecutionEvent(
+                eventId: UUID().uuidString.lowercased(),
+                eventType: .exerciseStarted,
+                occurredAt: ServerClock.encodedISO(stamp),
+                planItemIndex: itemIndex,
+                payload: nil
+            )], to: &capture, workout: workout)
+        }
+        record = capture.session ?? record
+        record.exerciseVisits = ledger.all
+        capture.session = record
     }
 
     private func closeExercise(
@@ -1873,15 +3457,39 @@ public final class WatchExecutionEngine {
         workout: WorkoutDetail
     ) throws {
         guard var record = capture.session, let itemIndex = record.exerciseItemIndex else { return }
+        var ledger = visitLedger(record)
         record.exerciseItemIndex = nil
         capture.session = record
-        try append([ExecutionEvent(
-            eventId: UUID().uuidString.lowercased(),
-            eventType: .exerciseCompleted,
-            occurredAt: ServerClock.encodedISO(stamp),
+        if ledger.end(
             planItemIndex: itemIndex,
-            payload: nil
-        )], to: &capture, workout: workout)
+            exerciseId: exerciseId(forPlanItem: itemIndex, in: workout),
+            at: stamp,
+            startedAt: record.startedAt
+        ) {
+            try append([ExecutionEvent(
+                eventId: UUID().uuidString.lowercased(),
+                eventType: .exerciseCompleted,
+                occurredAt: ServerClock.encodedISO(stamp),
+                planItemIndex: itemIndex,
+                payload: nil
+            )], to: &capture, workout: workout)
+        }
+        record = capture.session ?? record
+        record.exerciseVisits = ledger.all
+        capture.session = record
+    }
+
+    /// The plan's exercise for a slot, for the visit key and transport. Empty when the plan has
+    /// no such item; the visit key falls back to the plan slot, which still identifies it.
+    private func exerciseId(forPlanItem index: Int, in workout: WorkoutDetail) -> String {
+        workout.plan?.items.first { ($0.orderIndex ?? -1) == index }?.exerciseId ?? ""
+    }
+
+    private func visitLedger(_ record: WatchSessionRecord) -> ExerciseVisitLedger {
+        ExerciseVisitLedger(visits: Dictionary(
+            (record.exerciseVisits ?? []).map { ($0.key, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        ))
     }
 
     private func stampedNow() -> Date {

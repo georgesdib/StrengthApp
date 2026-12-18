@@ -6,7 +6,7 @@ _Part of the watch acceptance record. Index: [WATCH-ACCEPTANCE.md](../../../WATC
 Ultra 4. The run surfaced real defects that were fixed during it (the finish idempotency key, the
 session-report decode, the split Today buttons); those fixes are post-acceptance commits and are listed
 below the sign-off rather than reopening the phase. Automated coverage is listed in
-[WATCH-6.6-PLAN.md](../../WATCH-6.6-PLAN.md) and contract §17; the simulator UI smoke
+[WATCH-6.6-PLAN.md](../../plans/WATCH-6.6-PLAN.md) and contract §17; the simulator UI smoke
 (`StrengthWatchUITests`) covers fetch → start → log → finish.
 
 **W11** patchy Wi-Fi, **W12** home config refresh and **R** rollback dry run were confirmed in the

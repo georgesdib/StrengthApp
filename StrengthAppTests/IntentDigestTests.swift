@@ -54,10 +54,7 @@ final class IntentDigestTests: XCTestCase {
         "strength_trend": {"value": {"points": [{}, {}, {}], "latest": 1.02,
                                      "median_ratio": 1.0},
                            "basis": "derived", "method": "m",
-                           "unit": "ratio", "n": 3, "gate": "signal", "note": null},
-        "readiness_coverage": {"value": {"observed_days": 21, "window_days": 28},
-                               "basis": "derived", "method": "m",
-                               "unit": null, "n": 21, "gate": null, "note": null}
+                           "unit": "ratio", "n": 3, "gate": "signal", "note": null}
       },
       "observations": [],
       "coverage": {}, "missing": [], "limitations": []
@@ -127,11 +124,10 @@ final class IntentDigestTests: XCTestCase {
 
         XCTAssertEqual(digest.completedSessions, 9)
         XCTAssertEqual(digest.targetSessions, 12)
-        XCTAssertEqual(digest.readinessDaysObserved, 21)
         XCTAssertEqual(digest.meanSessionMinutes, 54.4)
         XCTAssertTrue(digest.dialog.contains("9 of 12 sessions completed"))
         XCTAssertTrue(digest.dialog.contains("54.4 minutes"))
-        XCTAssertTrue(digest.lines.contains { $0.label == "Adherence" && $0.value == "75%" })
+        XCTAssertTrue(digest.lines.contains { $0.label == "Attendance vs target" && $0.value == "75%" })
     }
 
     func testOverviewDigestSaysWhenThereIsNoData() throws {
@@ -145,7 +141,9 @@ final class IntentDigestTests: XCTestCase {
         let digest = OverviewDigest(envelope: try decode(empty))
 
         XCTAssertNil(digest.completedSessions)
-        XCTAssertTrue(digest.dialog.contains("not enough training data"))
+        XCTAssertNil(digest.meanSessionMinutes)
+        XCTAssertEqual(digest.dialog, "There is not enough training data in this window yet.")
+        XCTAssertTrue(digest.lines.isEmpty)
     }
 
     func testProgressionDialogUsesTheEntityNameWhenTheEnvelopeOmitsIt() throws {
@@ -190,6 +188,77 @@ final class IntentDigestTests: XCTestCase {
         XCTAssertEqual(digest.dialog, "No session durations were recorded over the last 8 weeks.")
     }
 
+    func testReadOnlyToolCardsCarryTheServerDigestValues() async throws {
+        let provider = StubIntentProvider()
+        provider.overviewEnvelope = try decode(overview)
+        provider.weeklyReviewEnvelope = try decode(weeklyReview)
+        provider.progressionEnvelope = try decode(progression)
+        provider.lastWorkoutSummary = LastWorkoutSummary(
+            occurredOn: "2026-11-14",
+            sessionType: "lower_a",
+            durationMin: 52,
+            workingSets: 14,
+            mainLifts: ["Squat", "Bench"]
+        )
+        IntentServices.register(provider)
+
+        let overviewResult = try await TrainingOverviewToolIntent().perform()
+        let overviewCard = try XCTUnwrap(overviewResult.value)
+        XCTAssertEqual(overviewCard.title, "Training overview")
+        XCTAssertTrue(overviewCard.details.contains("Sessions: 9 of 12"))
+        XCTAssertTrue(overviewCard.answer.contains("54.4 minutes"))
+
+        let lastWorkoutResult = try await LastWorkoutToolIntent().perform()
+        let lastWorkoutCard = try XCTUnwrap(lastWorkoutResult.value)
+        XCTAssertTrue(lastWorkoutCard.details.contains("Duration: 52 minutes"))
+        XCTAssertTrue(lastWorkoutCard.details.contains("Working sets: 14"))
+
+        let durationIntent = AverageSessionDurationToolIntent()
+        durationIntent.weeks = 4
+        let durationResult = try await durationIntent.perform()
+        let durationCard = try XCTUnwrap(durationResult.value)
+        XCTAssertTrue(durationCard.details.contains("Average: 54.4 minutes"))
+
+        let weeklyReviewResult = try await WeeklyReviewToolIntent().perform()
+        let weeklyReviewCard = try XCTUnwrap(weeklyReviewResult.value)
+        XCTAssertTrue(weeklyReviewCard.details.contains("Sessions: 2 of 3"))
+        XCTAssertTrue(weeklyReviewCard.details.contains("Working sets: 14"))
+
+        let progressionIntent = ExerciseProgressionToolIntent()
+        progressionIntent.exercise = ExerciseEntity(id: "trap_bar_deadlift", name: "Trap Bar Deadlift")
+        let progressionResult = try await progressionIntent.perform()
+        let progressionCard = try XCTUnwrap(progressionResult.value)
+        XCTAssertEqual(progressionCard.subtitle, "Trap Bar Deadlift")
+        XCTAssertTrue(progressionCard.details.contains("Change: +5.0 kg"))
+        XCTAssertTrue(progressionCard.details.contains("Sessions: 6"))
+    }
+
+    /// Confirms that omitting the optional lookback keeps the Siri tool's four-week default.
+    func testAverageDurationToolDefaultsToFourWeeksWhenWindowIsOmitted() async throws {
+        let provider = StubIntentProvider()
+        provider.overviewEnvelope = try decode(overview)
+        IntentServices.register(provider)
+
+        let intent = AverageSessionDurationToolIntent()
+        intent.weeks = nil
+        let result = try await intent.perform()
+        let card = try XCTUnwrap(result.value)
+
+        XCTAssertEqual(provider.overviewWindows, [4])
+        XCTAssertEqual(card.subtitle, "Last 4 weeks")
+    }
+
+    func testProgressionToolCardAsksForAnExerciseWhenNoneIsResolved() async throws {
+        let provider = StubIntentProvider()
+        IntentServices.register(provider)
+
+        let result = try await ExerciseProgressionToolIntent().perform()
+        let card = try XCTUnwrap(result.value)
+
+        XCTAssertEqual(card.answer, "Name an exercise, for example your main lift.")
+        XCTAssertTrue(provider.progressionCalls.isEmpty)
+    }
+
     func testLastWorkoutDialogStatesDurationAndSets() {
         let summary = LastWorkoutSummary(
             occurredOn: "2026-11-14",
@@ -210,6 +279,8 @@ final class IntentDigestTests: XCTestCase {
         provider.catalogue = [
             ExerciseEntity(id: "trap_bar_deadlift", name: "Trap Bar Deadlift"),
             ExerciseEntity(id: "squat", name: "Squat"),
+            ExerciseEntity(id: "competition_squat", name: "Competition Squat"),
+            ExerciseEntity(id: "bench_press", name: "Bench Press"),
         ]
         IntentServices.register(provider)
 
@@ -220,6 +291,14 @@ final class IntentDigestTests: XCTestCase {
         // Indexed for Spotlight: the default attribute set carries the display name as its title.
         let attributes = try XCTUnwrap(entities.first?.attributeSet)
         XCTAssertEqual(attributes.title ?? attributes.displayName, "Squat")
+
+        let evaluationEntities = try await ExerciseEntityQuery().entities(
+            for: ["competition_squat", "bench_press"]
+        )
+        XCTAssertEqual(
+            Set(evaluationEntities.map(\.id)),
+            Set(["competition_squat", "bench_press"])
+        )
     }
 }
 
@@ -227,17 +306,29 @@ final class IntentDigestTests: XCTestCase {
 final class StubIntentProvider: IntentDataProviding {
     var catalogue: [ExerciseEntity] = []
     var catalogueCalls = 0
+    var overviewWindows: [Int] = []
+    var progressionCalls: [String] = []
+    var overviewEnvelope: IntelligenceEnvelope?
+    var weeklyReviewEnvelope: IntelligenceEnvelope?
+    var progressionEnvelope: IntelligenceEnvelope?
+    var lastWorkoutSummary: LastWorkoutSummary?
+    var siriEstimateFactsValue: SiriEstimateFacts?
 
     func overview(windowWeeks: Int) async throws -> IntelligenceEnvelope {
-        throw IntentServiceError.notPaired
+        overviewWindows.append(windowWeeks)
+        guard let overviewEnvelope else { throw IntentServiceError.notPaired }
+        return overviewEnvelope
     }
 
     func weeklyReview() async throws -> IntelligenceEnvelope {
-        throw IntentServiceError.notPaired
+        guard let weeklyReviewEnvelope else { throw IntentServiceError.notPaired }
+        return weeklyReviewEnvelope
     }
 
     func progression(exerciseID: String) async throws -> IntelligenceEnvelope {
-        throw IntentServiceError.notPaired
+        progressionCalls.append(exerciseID)
+        guard let progressionEnvelope else { throw IntentServiceError.notPaired }
+        return progressionEnvelope
     }
 
     func exerciseCatalogue() async throws -> [ExerciseEntity] {
@@ -246,6 +337,15 @@ final class StubIntentProvider: IntentDataProviding {
     }
 
     func lastWorkout() async throws -> LastWorkoutSummary? {
-        nil
+        lastWorkoutSummary
+    }
+
+    func siriEstimateFacts(
+        field: String,
+        exerciseID: String?,
+        exerciseName: String?,
+        targetDate: String?
+    ) async throws -> SiriEstimateFacts? {
+        siriEstimateFactsValue
     }
 }

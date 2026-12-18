@@ -13,6 +13,10 @@ public struct IOSSession: Equatable {
     }
 }
 
+/// A typed iOS client or server failure.
+///
+/// Server validation fields and messages are preserved so the caller can attach
+/// useful errors to form controls without inventing or rewriting policy.
 public enum APIError: LocalizedError, Equatable {
     case invalidBaseURL(String)
     case invalidPairingCode
@@ -68,6 +72,15 @@ public enum APIError: LocalizedError, Equatable {
         return message
     }
 
+    /// A 404: what was asked for does not exist. For an active workout it means the server never
+    /// received its creation, so retrying the read can never succeed.
+    public var isNotFound: Bool {
+        switch self {
+        case .http(404, _, _), .server(404, _, _, _, _): return true
+        default: return false
+        }
+    }
+
     public var isAuthenticationFailure: Bool {
         switch self {
         case .unauthorized, .forbidden: return true
@@ -80,8 +93,8 @@ public enum APIError: LocalizedError, Equatable {
         return nil
     }
 
-    /// Field-specific validation messages. The readiness form attaches these to the matching
-    /// input instead of showing one opaque banner.
+    /// Field-specific validation messages, attached to the matching form input instead of
+    /// showing one opaque banner.
     public var fields: [String: String] {
         switch self {
         case .http(_, _, let fields), .server(_, _, _, let fields, _):
@@ -99,6 +112,10 @@ public enum APIError: LocalizedError, Equatable {
 
 // MARK: - Transport
 
+/// The HTTP boundary used by ``IOSAPIClient``.
+///
+/// Implementations may add test or platform-specific behavior, but must return
+/// the original HTTP response and preserve transport failures as thrown errors.
 @MainActor
 public protocol HTTPTransport {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
@@ -144,6 +161,8 @@ public final class URLSessionTransport: HTTPTransport {
 /// the original request's origin with the redirect target's origin: same scheme
 /// (case-insensitive), same host (case-insensitive) and same effective port.
 public nonisolated enum RedirectPolicy {
+    /// A scheme, host and effective port compared as a whole, so a redirect cannot silently
+    /// change server or transport security.
     public struct Origin: Equatable {
         let scheme: String
         let host: String
@@ -232,6 +251,7 @@ public enum ServerProbeResult: Equatable, Sendable {
         }
     }
 }
+/// A transport error whose `URLError` code decides whether a retry may help.
 private struct TransportFailure: Error {
     let code: URLError.Code
     let message: String
@@ -290,14 +310,18 @@ public final class IOSAPIClient {
     /// Relay one operation to the paired phone after the direct path failed at the transport.
     /// The watch token and original idempotency key are preserved so the server sees the watch
     /// as the execution device and a later direct retry cannot duplicate the write.
-    private func relayed<T: Decodable>(
+    /// Send one relayed operation and validate the phone's answer, leaving the body to the caller.
+    ///
+    /// A phone that cannot reach the server answers retryable, which is a transport failure: the
+    /// watch must keep the operation queued. Only a real rejection becomes a conflict.
+    private func relayResponse(
         _ operation: WatchRelayOperation,
         session: IOSSession,
         workoutId: String? = nil,
         issuedPlanId: String? = nil,
         idempotencyKey: String? = nil,
         payload: Data? = nil
-    ) async throws -> T {
+    ) async throws -> WatchRelayResponse {
         guard let relay else {
             throw APIError.transport("The server is unreachable and no phone relay is available.")
         }
@@ -312,7 +336,39 @@ public final class IOSAPIClient {
             payload: payload
         )
         let response = try await relay.send(request)
-        guard response.ok, let data = response.payload else {
+        guard response.ok else {
+            let message = response.errorMessage ?? "The phone could not relay the request."
+            if response.retryable == true {
+                throw APIError.transport(message)
+            }
+            throw APIError.server(
+                status: 400,
+                code: "relay_failed",
+                message: message,
+                fields: [:],
+                details: [:]
+            )
+        }
+        return response
+    }
+
+    private func relayed<T: Decodable>(
+        _ operation: WatchRelayOperation,
+        session: IOSSession,
+        workoutId: String? = nil,
+        issuedPlanId: String? = nil,
+        idempotencyKey: String? = nil,
+        payload: Data? = nil
+    ) async throws -> T {
+        let response = try await relayResponse(
+            operation,
+            session: session,
+            workoutId: workoutId,
+            issuedPlanId: issuedPlanId,
+            idempotencyKey: idempotencyKey,
+            payload: payload
+        )
+        guard let data = response.payload else {
             throw APIError.server(
                 status: 400,
                 code: "relay_failed",
@@ -326,6 +382,38 @@ public final class IOSAPIClient {
         } catch {
             throw APIError.decoding
         }
+    }
+
+    /// Finish a workout through the relay, tolerating a held answer.
+    ///
+    /// The phone can take durable ownership of a finish it cannot commit, and it cannot produce
+    /// the completed body — status, ended time and totals are the server's. A held answer
+    /// therefore means "owned, no details yet", and nil is the honest return; the watch keeps its
+    /// own finished state (plan §22.5 P3b-1).
+    public func completeWorkoutHeld(
+        workoutId: String,
+        body: CompleteWorkoutRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> WorkoutDetail? {
+        guard requiresPhoneRelay else {
+            return try await completeWorkout(
+                workoutId: workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: idempotencyKey
+            )
+        }
+        let response = try await relayResponse(
+            .finish,
+            session: session,
+            workoutId: workoutId,
+            idempotencyKey: idempotencyKey,
+            payload: try? encoder.encode(body)
+        )
+        if response.held == true { return nil }
+        guard let data = response.payload else { throw APIError.decoding }
+        return try decoder.decode(WorkoutDetail.self, from: data)
     }
 
     // MARK: Input validation
@@ -522,7 +610,7 @@ public final class IOSAPIClient {
         try await get(path: "api/ios/v1/today", query: [], session: session)
     }
 
-    /// The one AFC-4 review nudge for today, or nil when suppressed or absent.
+    /// Every AFC-4 review nudge for today; empty when all are suppressed or absent.
     public func nudge(session: IOSSession) async throws -> NudgeResponse {
         try await get(path: "api/nudge", query: [], session: session)
     }
@@ -536,6 +624,7 @@ public final class IOSAPIClient {
         date: String,
         session: IOSSession
     ) async throws -> NudgeResponse {
+        /// The dismissal or snooze decision posted for one nudge.
         struct NudgeDecisionRequest: Encodable {
             let action: String
             let key: String
@@ -590,61 +679,35 @@ public final class IOSAPIClient {
         )
     }
 
-    /// The effective readiness registry schema. The phone form renders from this; the server
-    /// remains authoritative for validation and scoring.
-    public func readinessSchema(session: IOSSession) async throws -> ReadinessSchema {
-        try await get(
-            path: "api/ios/v1/readiness/schema",
-            query: [],
-            session: session
-        )
-    }
-
-    public func writeReadiness(
-        _ body: ReadinessWriteRequest,
+    public func writeIllness(
+        _ body: IllnessWriteRequest,
         session: IOSSession,
         idempotencyKey: String
-    ) async throws -> ReadinessPayload {
+    ) async throws -> IllnessResponse {
         try await post(
-            path: "api/ios/v1/readiness",
+            path: "api/ios/v1/illness",
             body: body,
-            kind: .readiness,
+            kind: .illness,
             targetId: nil,
             session: session,
             idempotencyKey: idempotencyKey
         )
     }
 
-    public func importHealthKitReadiness(
-        _ body: HealthKitReadinessRequest,
+    /// Uploads bodyweight-only HealthKit samples. The server keeps the route name for
+    /// compatibility, but the body contains no HRV or resting-heart-rate samples.
+    public func importHealthKitBodyweight(
+        _ body: HealthKitBodyweightRequest,
         session: IOSSession,
         idempotencyKey: String
-    ) async throws -> ReadinessPayload {
+    ) async throws -> HealthKitBodyweightUploadResult {
         try await post(
             path: "api/ios/v1/healthkit/readiness",
             body: body,
-            kind: .healthkitReadiness,
+            kind: .healthkitBodyweight,
             targetId: nil,
             session: session,
             idempotencyKey: idempotencyKey
-        )
-    }
-
-    /// Uploads dated recovery-HRV nights. Not journaled: the server deduplicates by sample id,
-    /// so a failed page is simply sent again on the next pass.
-    public func importRecoveryHRV(
-        _ body: RecoveryHRVRequest,
-        session: IOSSession,
-        idempotencyKey: String
-    ) async throws -> RecoveryHRVUploadResult {
-        try await post(
-            path: "api/ios/v1/healthkit/hrv-recovery",
-            body: body,
-            kind: .healthkitReadiness,
-            targetId: nil,
-            session: session,
-            idempotencyKey: idempotencyKey,
-            journaling: false
         )
     }
 
@@ -698,6 +761,41 @@ public final class IOSAPIClient {
         )
     }
 
+    /// Decide a scheduled deload from Today, before any preset request exists. The server
+    /// records it as "unissued"; the next prescription spends a deferral (DEC-PROGRAMME-19).
+    public func decideScheduledDeload(
+        _ body: ScheduledDeloadDecisionRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> ScheduledDeloadDecisionAck {
+        try await post(
+            path: "api/ios/v1/deload/decision",
+            body: body,
+            kind: .prescription,
+            targetId: nil,
+            session: session,
+            idempotencyKey: idempotencyKey,
+            journaling: false
+        )
+    }
+
+    /// Move the scheduled deload week from Today; the cycle re-anchors to the chosen date.
+    public func postponeScheduledDeload(
+        _ body: ScheduledDeloadPostponeRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> ScheduledDeloadPostponeAck {
+        try await post(
+            path: "api/ios/v1/deload/postpone",
+            body: body,
+            kind: .prescription,
+            targetId: nil,
+            session: session,
+            idempotencyKey: idempotencyKey,
+            journaling: false
+        )
+    }
+
     /// The authoritative plan-request state. Read-only: no idempotency key, no retries beyond
     /// the bounded GET policy.
     public func planState(session: IOSSession) async throws -> PlansStateResponse {
@@ -709,7 +807,8 @@ public final class IOSAPIClient {
         executionId: String? = nil,
         startedAt: String? = nil,
         session: IOSSession,
-        idempotencyKey: String
+        idempotencyKey: String,
+        journaling: Bool = true
     ) async throws -> WorkoutDetail {
         let body = StartWorkoutRequest(
             issuedPlanId: issuedPlanId,
@@ -732,7 +831,8 @@ public final class IOSAPIClient {
                 kind: .startWorkout,
                 targetId: issuedPlanId,
                 session: session,
-                idempotencyKey: idempotencyKey
+                idempotencyKey: idempotencyKey,
+                journaling: journaling
             )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }
@@ -854,17 +954,17 @@ public final class IOSAPIClient {
         workoutId: String,
         body: UpdateSetRequest,
         session: IOSSession,
-        idempotencyKey: String
+        idempotencyKey: String,
+        journaling: Bool = true
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
-            let value: WorkoutDetail = try await relayed(
+            return try await relayed(
                 .updateSet,
                 session: session,
                 workoutId: workoutId,
                 idempotencyKey: idempotencyKey,
                 payload: try? encoder.encode(body)
             )
-            return value
         }
         let value: WorkoutDetail = try await post(
             path: "api/ios/v1/workouts/\(workoutId)/update-set",
@@ -872,7 +972,8 @@ public final class IOSAPIClient {
             kind: .updateSet,
             targetId: workoutId,
             session: session,
-            idempotencyKey: idempotencyKey
+            idempotencyKey: idempotencyKey,
+            journaling: journaling
         )
         return value
     }
@@ -881,17 +982,17 @@ public final class IOSAPIClient {
         workoutId: String,
         body: RemoveSetRequest,
         session: IOSSession,
-        idempotencyKey: String
+        idempotencyKey: String,
+        journaling: Bool = true
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
-            let value: WorkoutDetail = try await relayed(
+            return try await relayed(
                 .removeSet,
                 session: session,
                 workoutId: workoutId,
                 idempotencyKey: idempotencyKey,
                 payload: try? encoder.encode(body)
             )
-            return value
         }
         let value: WorkoutDetail = try await post(
             path: "api/ios/v1/workouts/\(workoutId)/remove-set",
@@ -899,9 +1000,68 @@ public final class IOSAPIClient {
             kind: .removeSet,
             targetId: workoutId,
             session: session,
-            idempotencyKey: idempotencyKey
+            idempotencyKey: idempotencyKey,
+            journaling: journaling
         )
         return value
+    }
+
+
+    /// Add a set through the relay, tolerating a held answer.
+    ///
+    /// A session the phone already finished has no snapshot to return, so a held answer may carry
+    /// no body; nil means "the phone owns it" and the watch keeps its local view.
+    public func addSetHeld(
+        workoutId: String,
+        body: AddSetRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> WorkoutDetail? {
+        guard requiresPhoneRelay else {
+            return try await addSet(
+                workoutId: workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: idempotencyKey
+            )
+        }
+        let response = try await relayResponse(
+            .addSet,
+            session: session,
+            workoutId: workoutId,
+            idempotencyKey: idempotencyKey,
+            payload: try? encoder.encode(body)
+        )
+        if response.held == true, response.payload == nil { return nil }
+        guard let data = response.payload else { throw APIError.decoding }
+        return try decoder.decode(WorkoutDetail.self, from: data)
+    }
+
+    /// Rate form through the relay, tolerating a held answer.
+    public func rateFormHeld(
+        workoutId: String,
+        body: FormRatingRequest,
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> WorkoutDetail? {
+        guard requiresPhoneRelay else {
+            return try await rateForm(
+                workoutId: workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: idempotencyKey
+            )
+        }
+        let response = try await relayResponse(
+            .rateForm,
+            session: session,
+            workoutId: workoutId,
+            idempotencyKey: idempotencyKey,
+            payload: try? encoder.encode(body)
+        )
+        if response.held == true, response.payload == nil { return nil }
+        guard let data = response.payload else { throw APIError.decoding }
+        return try decoder.decode(WorkoutDetail.self, from: data)
     }
 
     public func discardPendingOperation(_ operationId: String) {
@@ -910,6 +1070,49 @@ public final class IOSAPIClient {
 
     public func exerciseCatalogue(session: IOSSession) async throws -> ExerciseCatalogueResponse {
         try await get(path: "api/ios/v1/exercises", query: [], session: session)
+    }
+
+
+    /// The whole exercise-reference bundle, or a 304 meaning the caller already holds it.
+    ///
+    /// While the server assembles its first bundle it answers 503 `bundle_building`; the caller
+    /// decides how long to keep asking. `ifNoneMatch` carries the caller's `as_of`, which is the
+    /// bundle's identity for a conditional read (plan §22.5 P0c, delta phase).
+    public enum ReferenceBundleFetch {
+        case unchanged
+        case bundle(ReferenceBundle)
+    }
+
+    public func referenceBundle(
+        session: IOSSession,
+        ifNoneMatch: String? = nil,
+        since: String? = nil
+    ) async throws -> ReferenceBundleFetch {
+        // `since` names the bundle already held, so an answer that has changed comes back as a
+        // delta instead of the whole library; the server falls back to the full bundle when it
+        // does not remember that as_of.
+        var query: [URLQueryItem] = []
+        if let since {
+            query.append(URLQueryItem(name: "since", value: since))
+        }
+        var request = URLRequest(
+            url: try url(
+                path: "api/ios/v1/reference-bundle", query: query, baseURL: session.baseURL
+            )
+        )
+        request.httpMethod = "GET"
+        // One download, and the server's first build can take tens of seconds.
+        request.timeoutInterval = 60
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer " + session.token, forHTTPHeaderField: "Authorization")
+        if let ifNoneMatch {
+            request.setValue("\"" + ifNoneMatch + "\"", forHTTPHeaderField: "If-None-Match")
+        }
+        let (data, response) = try await performNoRetry(request)
+        if response.statusCode == 304 { return .unchanged }
+        try validate(response, data: data)
+        return .bundle(try decode(ReferenceBundle.self, from: data))
     }
 
     public func exerciseDetail(
@@ -1058,7 +1261,8 @@ public final class IOSAPIClient {
     public func abandonWorkout(
         workoutId: String,
         session: IOSSession,
-        idempotencyKey: String
+        idempotencyKey: String,
+        journaling: Bool = true
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
             return try await relayed(
@@ -1075,7 +1279,8 @@ public final class IOSAPIClient {
                 kind: .abandonWorkout,
                 targetId: workoutId,
                 session: session,
-                idempotencyKey: idempotencyKey
+                idempotencyKey: idempotencyKey,
+                journaling: journaling
             )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }
@@ -1110,11 +1315,12 @@ public final class IOSAPIClient {
         question: String,
         session: IOSSession
     ) async throws -> ExplainResponse {
+        /// The single-question body sent to the Explain endpoint.
         struct Body: Encodable { let question: String }
         return try await post(
             path: "api/intelligence/explain",
             body: Body(question: question),
-            kind: .readiness,
+            kind: .explain,
             targetId: nil,
             session: session,
             idempotencyKey: UUID().uuidString,
@@ -1162,24 +1368,6 @@ public final class IOSAPIClient {
             path: "api/ios/v1/intelligence/exercises/\(exerciseID)/progression",
             query: query,
             session: session
-        )
-    }
-
-    public func readinessHistory(
-        session: IOSSession,
-        from: String,
-        to: String,
-        fields: [String]? = nil
-    ) async throws -> IntelligenceEnvelope {
-        var query = [
-            URLQueryItem(name: "from", value: from),
-            URLQueryItem(name: "to", value: to),
-        ]
-        if let fields, !fields.isEmpty {
-            query.append(URLQueryItem(name: "fields", value: fields.joined(separator: ",")))
-        }
-        return try await get(
-            path: "api/ios/v1/intelligence/readiness", query: query, session: session
         )
     }
 
@@ -1239,6 +1427,25 @@ public final class IOSAPIClient {
         )
     }
 
+    /// The health-class companion to `session-details`: the same session envelope plus the
+    /// athlete's notes, post-lift form ratings and session-day symptoms. Facts only — the route
+    /// never calls a model, and the caller owns any disclosure before sending them onward.
+    public func intelligenceSessionReviewFacts(
+        session: IOSSession,
+        workoutID: String? = nil,
+        sessionID: String? = nil,
+        includeRatios: Bool = false
+    ) async throws -> IntelligenceEnvelope {
+        var query = [URLQueryItem(name: "include_ratios", value: includeRatios ? "true" : "false")]
+        if let workoutID { query.append(URLQueryItem(name: "workout_id", value: workoutID)) }
+        if let sessionID { query.append(URLQueryItem(name: "session_id", value: sessionID)) }
+        return try await get(
+            path: "api/ios/v1/intelligence/session-review-facts",
+            query: query,
+            session: session
+        )
+    }
+
     // MARK: Pending operations
 
     public func pendingMutations(for session: IOSSession) -> [PendingMutation] {
@@ -1293,11 +1500,13 @@ public final class IOSAPIClient {
 
     // MARK: Requests
 
+    /// Pairing request body: the one-time code and the label shown for this device.
     private struct PairRequest: Encodable {
         let code: String
         let label: String
     }
 
+    /// Watch token mint body; the label identifies the watch in the pairing list.
     private struct WatchMintRequest: Encodable {
         let label: String
     }

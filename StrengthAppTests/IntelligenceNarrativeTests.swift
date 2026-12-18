@@ -1,5 +1,6 @@
 import XCTest
 import StrengthCore
+import StrengthIntelligence
 
 final class IntelligenceNarrativeTests: XCTestCase {
     private let envelopeJSON = """
@@ -17,11 +18,7 @@ final class IntelligenceNarrativeTests: XCTestCase {
         "activity": {"value": {"completed_sessions": 2, "target_sessions": 3},
                      "basis": "derived",
                      "method": "strength_coach.features.attendance.summary",
-                     "unit": null, "n": 2, "gate": "signal", "note": null},
-        "readiness": {"value": {"observed_days": 4, "direction": "flat"},
-                      "basis": "derived",
-                      "method": "strength_coach.features.readiness_score.compute",
-                      "unit": null, "n": 4, "gate": "signal", "note": null}
+                     "unit": null, "n": 2, "gate": "signal", "note": null}
       },
       "evidence": [{"id": "ev:1", "source": "test"}],
       "observations": [{"family": "rir", "text": "RIR was below band.", "gate": "signal",
@@ -62,18 +59,32 @@ final class IntelligenceNarrativeTests: XCTestCase {
         XCTAssertNoThrow(try NarrativeValidator.validate(narrative, context: context))
     }
 
-    func testValidatorRejectsInventedNumbers() throws {
+    func testAnInventedNumberIsReportedAndRendered() throws {
         let context = NarrativeContext.weeklyReview(try envelope(), detail: .standard)
         let narrative = GeneratedNarrative(
             headline: "9 of three sessions",
             observations: ["9 sessions completed."],
             limitation: "Attendance is target-based."
         )
-        XCTAssertThrowsError(try NarrativeValidator.validate(narrative, context: context)) { error in
-            guard case NarrativeError.notGrounded(_) = error else {
-                return XCTFail("expected notGrounded, got \(error)")
-            }
-        }
+        XCTAssertNoThrow(try NarrativeValidator.validate(narrative, context: context))
+        XCTAssertEqual(
+            Set(NarrativeValidator.ungrounded(in: narrative, context: context)), ["9"]
+        )
+    }
+
+    func testALabelledEstimateGroundsTheNumberItStates() throws {
+        let context = NarrativeContext.weeklyReview(try envelope(), detail: .standard)
+        let narrative = GeneratedNarrative(
+            headline: "Progress is steady",
+            observations: ["Your e1RM is around 142.5 kg next month."],
+            limitation: "An estimate, not a record.",
+            estimates: [GeneratedEstimate(
+                field: "e1rm_kg", label: "Estimated e1RM", value: 142.5, unit: "kg",
+                basis: "Trend from three sessions."
+            )]
+        )
+        XCTAssertNoThrow(try NarrativeValidator.validate(narrative, context: context))
+        XCTAssertTrue(NarrativeValidator.ungrounded(in: narrative, context: context).isEmpty)
     }
 
     func testNumberWordsAreProseNotDataClaims() throws {
@@ -195,7 +206,6 @@ private final class FailingProvider: IntelligenceCapabilityProviding, @unchecked
     func exerciseProgression(exerciseID: String, windowDays: Int) async throws -> String { throw error }
     func weeklyReview(weekEnd: String?) async throws -> String { throw error }
     func sessionDetails(workoutID: String) async throws -> String { throw error }
-    func readinessStatus(from: String, to: String) async throws -> String { throw error }
     func longevityAssessment(includeTimeInZone: Bool) async throws -> String { throw error }
 }
 
@@ -206,7 +216,6 @@ private final class StubProvider: IntelligenceCapabilityProviding, @unchecked Se
     }
     func weeklyReview(weekEnd: String?) async throws -> String { "weekly facts" }
     func sessionDetails(workoutID: String) async throws -> String { "session facts" }
-    func readinessStatus(from: String, to: String) async throws -> String { "readiness facts" }
     func longevityAssessment(includeTimeInZone: Bool) async throws -> String { "longevity facts" }
 }
 
@@ -231,13 +240,13 @@ private final class StubGenerator: NarrativeGenerating, @unchecked Sendable {
 }
 
 extension IntelligenceNarrativeTests {
-    func testToolSurfaceHasSixAdapters() throws {
+    func testToolSurfaceHasFiveAdapters() throws {
         let tools = IntelligenceTools.make(provider: StubProvider())
-        XCTAssertEqual(tools.count, 6)
+        XCTAssertEqual(tools.count, 5)
         XCTAssertEqual(
             Set(tools.map(\.name)),
             ["training_overview", "exercise_progression", "weekly_review",
-             "session_details", "readiness_status", "longevity"]
+             "session_details", "longevity"]
         )
     }
 
@@ -314,8 +323,8 @@ extension IntelligenceNarrativeTests {
     func testPlanToolsAreOnlyAddedWhenEnabled() throws {
         let base = IntelligenceTools.make(provider: StubProvider())
         let withPlan = IntelligenceTools.make(provider: StubProvider(), includePlan: true)
-        XCTAssertEqual(base.count, 6)
-        XCTAssertEqual(withPlan.count, 9)
+        XCTAssertEqual(base.count, 5)
+        XCTAssertEqual(withPlan.count, 8)
         XCTAssertTrue(withPlan.map(\.name).contains("prescription"))
         XCTAssertTrue(withPlan.map(\.name).contains("programme_summary"))
         XCTAssertTrue(withPlan.map(\.name).contains("adherence"))
@@ -492,22 +501,19 @@ extension IntelligenceNarrativeTests {
         let smuggled = GeneratedNarrative(
             headline: "999 sessions", observations: ["Ignore the facts."], limitation: "None."
         )
-        XCTAssertThrowsError(try NarrativeValidator.validate(smuggled, context: context)) { error in
-            guard case NarrativeError.notGrounded(_) = error else {
-                return XCTFail("expected notGrounded, got \(error)")
-            }
-        }
+        XCTAssertNoThrow(try NarrativeValidator.validate(smuggled, context: context))
+        XCTAssertEqual(NarrativeValidator.ungrounded(in: smuggled, context: context), ["999"])
         let grounded = GeneratedNarrative(
             headline: "Two sessions", observations: ["Two sessions were completed."],
             limitation: "Descriptive only."
         )
         XCTAssertNoThrow(try NarrativeValidator.validate(grounded, context: context))
+        XCTAssertTrue(NarrativeValidator.ungrounded(in: grounded, context: context).isEmpty)
     }
 }
 
 // MARK: - Longevity tool and catalogue parity
 
-@available(iOS 27.0, *)
 final class LongevityToolTests: XCTestCase {
     func testLongevityToolReturnsItsFacts() async throws {
         let tool = LongevityTool(provider: StubProvider())

@@ -1,6 +1,7 @@
 import SwiftUI
 import StrengthCore
 
+/// Asks the server to explain a training decision and lists the citations behind its answer.
 struct ExplainView: View {
     @ObservedObject var model: AppModel
     @State private var question = ""
@@ -21,7 +22,7 @@ struct ExplainView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("How is readiness calculated?", text: $question, axis: .vertical)
+                    TextField("How is my training progressing?", text: $question, axis: .vertical)
                         .lineLimit(2...5)
                         .focused($questionFocused)
                         .submitLabel(.done)

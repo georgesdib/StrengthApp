@@ -209,8 +209,20 @@ public struct ExecutionView: Codable, Sendable, Equatable {
 
     /// One display row per plan item, with its substitution applied, plus additions after their
     /// anchor. Order is the plan order; an addition whose anchor is gone stays at the end.
+    ///
+    /// The rows are a render view of the server's execution state, not a new prescription. A
+    /// substitution row takes every field the server supplied for the replacement and falls back
+    /// to the frozen plan item only where the change omits one; a planned row mirrors the plan
+    /// item unchanged. Nothing here recomputes a load, a set count or a group shape.
+    ///
+    /// - Parameter plan: The issued plan the view describes. A nil plan yields only the additions,
+    ///   which then have no anchor and are appended in the order the server sent them.
+    /// - Returns: Plan-order rows, each addition directly after the item it follows.
     public func rows(plan: PrescriptionPlan?) -> [ExecutionRow] {
         let items = plan?.items ?? []
+        // The server keeps at most one substitution per slot. Building the dictionary first makes
+        // that the lookup rule even if a payload ever carried two, rather than letting row order
+        // decide which one is displayed.
         var substitutionBySlot: [Int: ExecutionChange] = [:]
         for change in substitutions {
             if let slot = change.planItemIndex {
@@ -219,10 +231,14 @@ public struct ExecutionView: Codable, Sendable, Equatable {
         }
         var rows: [ExecutionRow] = []
         var consumed: Set<String> = []
+        // Plan order is the row order. `orderIndex` is the server's slot identity; the array
+        // position is only a fallback for an older payload that omitted it.
         for (position, item) in items.enumerated() {
             let identity = item.orderIndex ?? position
             let plannedExercise = item.exerciseId ?? ""
             if let change = substitutionBySlot[identity] {
+                // A substitution keeps the plan slot for attribution, but the substitute's
+                // identity, load, sets, reps and groups are the server's answer.
                 rows.append(ExecutionRow(
                     id: "item-\(identity)",
                     kind: .substituted,
@@ -239,6 +255,7 @@ public struct ExecutionView: Codable, Sendable, Equatable {
                     change: change
                 ))
             } else {
+                // No substitution for this slot: show the frozen plan item exactly as issued.
                 rows.append(ExecutionRow(
                     id: "item-\(identity)",
                     kind: .planned,
@@ -255,43 +272,42 @@ public struct ExecutionView: Codable, Sendable, Equatable {
                     change: nil
                 ))
             }
+            // An anchored addition belongs immediately after its item. `consumed` is what keeps
+            // the trailing pass from appending the same addition a second time.
             for addition in additions where addition.afterItemIndex == identity {
                 consumed.insert(addition.id)
-                rows.append(ExecutionRow(
-                    id: "addition-\(addition.id)",
-                    kind: .added,
-                    planItemIndex: nil,
-                    afterItemIndex: identity,
-                    exerciseId: addition.exerciseId ?? "",
-                    plannedExerciseId: nil,
-                    sets: addition.sets,
-                    loadKg: addition.prefillLoadKg,
-                    repsLow: addition.repsLow,
-                    repsHigh: addition.repsHigh,
-                    rirTarget: addition.rirTarget,
-                    groups: addition.setGroups ?? [],
-                    change: addition
-                ))
+                rows.append(additionRow(addition, afterItemIndex: identity))
             }
         }
+        // Additions whose anchor is absent (a nil plan, or an item the server dropped) have no
+        // position of their own; keeping them at the end preserves them as visible extra work.
         for addition in additions where !consumed.contains(addition.id) {
-            rows.append(ExecutionRow(
-                id: "addition-\(addition.id)",
-                kind: .added,
-                planItemIndex: nil,
-                afterItemIndex: nil,
-                exerciseId: addition.exerciseId ?? "",
-                plannedExerciseId: nil,
-                sets: addition.sets,
-                loadKg: addition.prefillLoadKg,
-                repsLow: addition.repsLow,
-                repsHigh: addition.repsHigh,
-                rirTarget: addition.rirTarget,
-                groups: addition.setGroups ?? [],
-                change: addition
-            ))
+            rows.append(additionRow(addition, afterItemIndex: nil))
         }
         return rows
+    }
+
+    /// Builds the display row for one addition. The caller decides where the row belongs; this
+    /// only copies the server's fields, so an addition never invents a load or a group shape.
+    private func additionRow(
+        _ addition: ExecutionChange,
+        afterItemIndex: Int?
+    ) -> ExecutionRow {
+        ExecutionRow(
+            id: "addition-\(addition.id)",
+            kind: .added,
+            planItemIndex: nil,
+            afterItemIndex: afterItemIndex,
+            exerciseId: addition.exerciseId ?? "",
+            plannedExerciseId: nil,
+            sets: addition.sets,
+            loadKg: addition.prefillLoadKg,
+            repsLow: addition.repsLow,
+            repsHigh: addition.repsHigh,
+            rirTarget: addition.rirTarget,
+            groups: addition.setGroups ?? [],
+            change: addition
+        )
     }
 }
 
@@ -299,6 +315,7 @@ public struct ExecutionView: Codable, Sendable, Equatable {
 /// substituted row keeps the slot for attribution and keeps the substitute as the performed
 /// exercise; an added row has no plan slot and counts as extra work.
 public struct ExecutionRow: Identifiable, Equatable, Sendable {
+    /// Why an execution row differs from the plan slot it came from.
     public enum Kind: String, Equatable, Sendable {
         case planned
         case substituted
@@ -403,7 +420,7 @@ public struct ExecutionRow: Identifiable, Equatable, Sendable {
 /// The phone's authoring body. There is no legacy prefill flag: a value means the phone applied
 /// the catalogue, a version with no value records a catalogue miss, and neither asks the server
 /// to solve.
-public struct ExecutionChangeRequest: Encodable, Equatable, Sendable {
+public struct ExecutionChangeRequest: Codable, Equatable, Sendable {
     public let eventId: String
     public let change: String
     public let planItemIndex: Int?
@@ -444,6 +461,7 @@ public struct ExecutionChangeRequest: Encodable, Equatable, Sendable {
     }
 }
 
+/// The execution view returned after the server accepted an execution change.
 public struct ExecutionChangeResponse: Decodable, Sendable {
     public let execution: ExecutionView
 }

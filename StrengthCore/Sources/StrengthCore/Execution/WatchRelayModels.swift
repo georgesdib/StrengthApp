@@ -3,7 +3,7 @@ import Foundation
 /// One watch operation relayed through the phone. The watch token and the watch's original
 /// operation id travel with the request so the server's ownership and idempotency checks see the
 /// watch as the execution device and a retry cannot duplicate a write.
-public enum WatchRelayOperation: String, Codable, Sendable {
+public enum WatchRelayOperation: String, Codable, Sendable, Hashable {
     case bootstrap
     case start
     case addSet
@@ -15,6 +15,8 @@ public enum WatchRelayOperation: String, Codable, Sendable {
     case rateForm
 }
 
+/// One watch operation relayed through the phone, carrying the watch token and the watch's own
+/// operation id.
 public struct WatchRelayRequest: Codable, Sendable {
     public let requestId: String
     public let operation: WatchRelayOperation
@@ -50,23 +52,41 @@ public struct WatchRelayRequest: Codable, Sendable {
     }
 }
 
+/// The phone's reply to one relayed operation; `retryable` tells the watch to keep it queued.
 public struct WatchRelayResponse: Codable, Sendable {
     public let requestId: String
     public let ok: Bool
     /// The JSON-encoded response body from the server.
     public let payload: Data?
     public let errorMessage: String?
+    /// True when the phone could not reach the server or the attempt timed out, so the watch
+    /// should keep the operation queued and retry instead of treating it as a server conflict.
+    /// Optional so a response from an older phone build still decodes.
+    public let retryable: Bool?
+    /// True when the phone took durable ownership of the operation but has no result to return
+    /// yet, so the watch keeps its local state instead of decoding a body. Optional so a reply
+    /// from an older phone build still decodes.
+    public let held: Bool?
+    /// The server's error code when a relay or durable handoff refuses the operation. Optional so
+    /// an older reply still decodes.
+    public let errorCode: String?
 
     public init(
         requestId: String,
         ok: Bool,
         payload: Data? = nil,
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        retryable: Bool? = nil,
+        held: Bool? = nil,
+        errorCode: String? = nil
     ) {
         self.requestId = requestId
         self.ok = ok
         self.payload = payload
         self.errorMessage = errorMessage
+        self.retryable = retryable
+        self.held = held
+        self.errorCode = errorCode
     }
 }
 
@@ -79,6 +99,22 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
     public let pendingCount: Int
     public let phase: String
     public let finishAcknowledged: Bool
+    /// True when this watch has a live HealthKit workout session for the displayed workout, so it
+    /// is the device that can save the watch's heart rate and energy. Optional: a watch built
+    /// before the field existed omits it, and the phone then keeps its own save.
+    public let healthKitActive: Bool?
+    /// The watch app's build stamp. The Watch app's install handoff is silent, so without this
+    /// the phone has no way to name the build actually installed on the wrist. Optional: a watch
+    /// built before the stamp existed simply omits it.
+    public let build: String?
+    /// The watch's exercise-visit ledger, so the phone suppresses a start or end it already
+    /// recorded for the same visit. Optional: a watch built before it existed omits it.
+    public let visits: [ExerciseVisit]?
+    /// The watch's form ratings, so the phone suppresses a second rating and names the value.
+    public let ratings: [ExerciseFormRating]?
+    /// The durable handoff protocol version this watch supports. Optional: a watch built before
+    /// the handoff existed omits it, and the phone then keeps using the live relay.
+    public let handoffVersion: Int?
     public let updatedAt: String
 
     public init(
@@ -87,6 +123,11 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         pendingCount: Int,
         phase: String,
         finishAcknowledged: Bool,
+        healthKitActive: Bool? = nil,
+        build: String? = nil,
+        visits: [ExerciseVisit]? = nil,
+        ratings: [ExerciseFormRating]? = nil,
+        handoffVersion: Int? = nil,
         updatedAt: String = ExecutionEvent.nowISO()
     ) {
         self.workoutId = workoutId
@@ -94,6 +135,11 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         self.pendingCount = pendingCount
         self.phase = phase
         self.finishAcknowledged = finishAcknowledged
+        self.healthKitActive = healthKitActive
+        self.build = build
+        self.visits = visits
+        self.ratings = ratings
+        self.handoffVersion = handoffVersion
         self.updatedAt = updatedAt
     }
 
@@ -108,6 +154,15 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         return try? JSONDecoder().decode(WatchWorkoutStatus.self, from: data)
     }
 
+    /// True once the watch's session is over on the server, so the phone may close its workout
+    /// card. A watch that is still finishing or flushing sets keeps the card alive.
+    public var sessionEnded: Bool {
+        guard workoutId != nil else { return false }
+        if finishAcknowledged { return true }
+        let value = phase.lowercased()
+        return value == "finished" || value == "abandoned" || value.hasPrefix("ended")
+    }
+
     /// True while this watch could still have unsent work for the given workout.
     public func hasPendingWork(for workoutId: String?) -> Bool {
         guard let workoutId, self.workoutId == workoutId else { return false }
@@ -116,10 +171,115 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
     }
 }
 
+/// A local, queued end-of-session message from the phone to the watch. It travels over
+/// WatchConnectivity, so it works with no home server. `saveHealth` asks the watch to finish the
+/// Health workout it owns (heart rate and energy are on the wrist); the phone then skips its own
+/// sample-less save.
+public struct WatchSessionEnd: Equatable, Sendable {
+    public let workoutID: String
+    public let status: String
+    public let endedAt: Date?
+    public let sessionRpe: Double?
+    public let saveHealth: Bool
+
+    public init(
+        workoutID: String,
+        status: String,
+        endedAt: Date? = nil,
+        sessionRpe: Double? = nil,
+        saveHealth: Bool = false
+    ) {
+        self.workoutID = workoutID
+        self.status = status
+        self.endedAt = endedAt
+        self.sessionRpe = sessionRpe
+        self.saveHealth = saveHealth
+    }
+
+    public var message: [String: Any] {
+        var message: [String: Any] = [
+            "kind": "session_end",
+            "workout_id": workoutID,
+            "status": status,
+            "save_health": saveHealth,
+        ]
+        if let endedAt {
+            message["ended_at"] = ServerClock.encodedISO(endedAt)
+        }
+        if let sessionRpe {
+            message["session_rpe"] = sessionRpe
+        }
+        return message
+    }
+
+    public static func decode(_ message: [String: Any]) -> WatchSessionEnd? {
+        guard (message["kind"] as? String) == "session_end",
+              let workoutID = message["workout_id"] as? String,
+              !workoutID.isEmpty else {
+            return nil
+        }
+        let endedAt = (message["ended_at"] as? String).flatMap(ServerClock.parse)
+        return WatchSessionEnd(
+            workoutID: workoutID,
+            status: message["status"] as? String ?? "completed",
+            endedAt: endedAt,
+            sessionRpe: (message["session_rpe"] as? NSNumber)?.doubleValue,
+            saveHealth: message["save_health"] as? Bool ?? false
+        )
+    }
+}
+
+/// A watch-owned Health save that ended in `unsaved`, sent to the phone once so the phone can
+/// write a minimal fallback record. It travels over WatchConnectivity and needs no home server.
+public struct WatchHealthUnsaved: Codable, Equatable, Sendable {
+    public let workoutID: String
+    public let sessionID: String?
+    public let startedAt: String
+    public let endedAt: String
+    public let failure: String?
+
+    public init(
+        workoutID: String,
+        sessionID: String?,
+        startedAt: String,
+        endedAt: String,
+        failure: String?
+    ) {
+        self.workoutID = workoutID
+        self.sessionID = sessionID
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.failure = failure
+    }
+
+    /// The HealthKit external UUID this report's fallback must use. It is the watch session's
+    /// UUID so the watch's own existence check can recognise the phone's record; the server
+    /// workout id is the fallback only for a report without a session id.
+    public var healthKitExternalUUID: String {
+        if let sessionID, !sessionID.isEmpty { return sessionID }
+        return workoutID
+    }
+
+    public var message: [String: Any]? {
+        guard let data = try? JSONEncoder().encode(self) else { return nil }
+        return ["watch_health_unsaved": String(decoding: data, as: UTF8.self)]
+    }
+
+    public static func decode(_ userInfo: [String: Any]) -> WatchHealthUnsaved? {
+        guard let value = userInfo["watch_health_unsaved"] as? String,
+              let data = value.data(using: .utf8) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(WatchHealthUnsaved.self, from: data)
+    }
+}
+
+/// The phone-side transport that forwards a relayed request to the server.
 public protocol WatchRelayTransport: AnyObject {
     func send(_ request: WatchRelayRequest) async throws -> WatchRelayResponse
 }
 
+/// JSON string coding for relay messages, because the underlying channel carries text.
 public enum WatchRelayCoding {
     public static func encodeRequest(_ request: WatchRelayRequest) -> String? {
         guard let data = try? JSONEncoder().encode(request) else { return nil }
@@ -141,4 +301,3 @@ public enum WatchRelayCoding {
         return try? JSONDecoder().decode(WatchRelayResponse.self, from: data)
     }
 }
-

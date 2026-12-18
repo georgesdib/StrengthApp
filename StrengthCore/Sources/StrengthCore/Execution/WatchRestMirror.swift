@@ -57,6 +57,7 @@ public struct WatchRestSnapshot: Codable, Equatable, Sendable {
 
 /// What the phone does with one delivery.
 public enum WatchRestMirrorPolicy {
+    /// What the phone does with one mirrored rest delivery.
     public enum Action: Equatable, Sendable {
         /// Start or refresh the mirrored Live Activity.
         case show(endDate: Date, label: String)
@@ -66,6 +67,7 @@ public enum WatchRestMirrorPolicy {
         case ignore
     }
 
+    /// The action for a delivery plus whether it becomes the remembered latest sequence.
     public struct Decision: Equatable, Sendable {
         public let action: Action
         /// True when this delivery is the newest one and should be remembered as such.

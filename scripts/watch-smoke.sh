@@ -9,14 +9,14 @@
 # Environment overrides:
 #   SERVER_DIR       server checkout (default: sibling strength-training-app)
 #   WATCH_SIMULATOR  watch simulator name (default: first available Apple Watch)
-#   DERIVED_DATA     derived-data path (default: .build/DerivedData)
+#   DERIVED_DATA     derived-data path (default: .build/DerivedData, the one shared path)
 set -euo pipefail
 
-DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
-export DEVELOPER_DIR
-export PATH="$DEVELOPER_DIR/usr/bin:$PATH"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/require-xcode-27.3.sh"
+source "$SCRIPT_DIR/derived-data.sh"
 
-cd "$(dirname "$0")/.."
+cd "$SCRIPT_DIR/.."
 APP_DIR="$PWD"
 SERVER_DIR="${SERVER_DIR:-$APP_DIR/../strength-training-app}"
 DIR="${SMOKE_DIR:-/tmp/strengthapp-watch-smoke}"
@@ -24,7 +24,6 @@ PORT="${SMOKE_PORT:-8011}"
 # The watch simulator does not share the Mac's loopback; reach the server by LAN address.
 HOST_IP="${SMOKE_HOST_IP:-$(ipconfig getifaddr en0 2>/dev/null || echo 127.0.0.1)}"
 BASE="http://$HOST_IP:$PORT"
-DERIVED_DATA="${DERIVED_DATA:-$APP_DIR/.build/DerivedData}"
 
 if [[ ! -x "$SERVER_DIR/.venv/bin/strength-coach" ]]; then
   echo "error: server checkout not found at $SERVER_DIR" >&2
@@ -82,7 +81,7 @@ watch_id=$(printf '%s' "$watch_json" | python3 -c 'import json,sys; print(json.l
 issue_status=$(curl -s -o "$DIR/issue.json" -w '%{http_code}' -X POST "$BASE/api/ios/v1/prescriptions" \
   -H "Authorization: Bearer $watch_token" -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $(uuidgen | tr 'A-Z' 'a-z')" \
-  -d '{"readiness_ack": true, "execution_target": "watch"}')
+  -d '{"execution_target": "watch"}')
 if [[ "$issue_status" != "202" ]]; then
   echo "error: plan issue returned $issue_status" >&2
   cat "$DIR/issue.json" >&2

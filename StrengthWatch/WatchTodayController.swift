@@ -2,13 +2,12 @@ import Combine
 import Foundation
 import StrengthCore
 
+/// Loads today's plan for the watch from the server, falling back to the phone-pushed plan cache
+/// when the server is unreachable.
 @MainActor
 final class WatchTodayController: ObservableObject {
     @Published private(set) var state: WatchTodayState = .loading
     @Published private(set) var serverDate: String?
-    /// Today's readiness, carried by the same plan read. Kept through an offline failure so the
-    /// screen still answers "how am I today"; cleared only when the watch loses its credential.
-    @Published private(set) var readiness: WatchReadinessSummary?
     @Published private(set) var isRefreshing = false
 
     /// Backstop, not the primary timeout: the client cancels a request at 10 s and retries a
@@ -20,6 +19,14 @@ final class WatchTodayController: ObservableObject {
     private let service: WatchTodayService
     private let onCredentialsMissing: @MainActor () -> Void
     private var lastPlan: WatchPlanSummary?
+
+    /// Called after a ready server read persists a fresh plan snapshot, so the execution
+    /// controller can start from it in this same launch without waiting for a relaunch or a phone
+    /// push. The cache file is the durable copy; this is the in-memory hand-off.
+    var onPlanCache: ((WatchPlanCache) -> Void)?
+    /// Called when a definitive server answer invalidates the stored plan snapshot, so the
+    /// execution controller does not keep trying to start from the cleared plan.
+    var onPlanCacheCleared: (() -> Void)?
 
     init(
         store: WatchCredentialStore = WatchCredentialStore(),
@@ -58,7 +65,6 @@ final class WatchTodayController: ObservableObject {
 
     func credentialsUnavailable() {
         lastPlan = nil
-        readiness = nil
         state = .missingCredentials
     }
 
@@ -85,15 +91,27 @@ final class WatchTodayController: ObservableObject {
                 try await self.service.fetch(session: session)
             }
             serverDate = snapshot.serverDate
-            readiness = snapshot.readiness
             if case .ready(let plan) = snapshot.state {
                 lastPlan = plan
+                if let cache = snapshot.planCache {
+                    WatchSessionController.storeCachedPlan(cache)
+                    onPlanCache?(cache)
+                } else {
+                    // The server answered with a ready plan that lacks the execution identity a
+                    // durable start needs; a previous plan's cache is stale for this one.
+                    WatchSessionController.clearCachedPlan()
+                    onPlanCacheCleared?()
+                }
             } else {
-                // The server answered definitively; a stale cached plan must not linger.
+                // The server answered definitively; a stale cached plan must not linger, on disk
+                // or in the engine's start input.
                 lastPlan = nil
+                WatchSessionController.clearCachedPlan()
+                onPlanCacheCleared?()
             }
             state = snapshot.state
         } catch is AsyncDeadline.Exceeded {
+            // Transport failure: keep the last cached plan so an offline start still works.
             state = .offline(lastPlan, detail: WatchOfflineDetail.make(
                 baseURL: stored.homeBaseURL,
                 reason: "No response within \(Int(Self.refreshDeadline)) seconds."
@@ -101,15 +119,20 @@ final class WatchTodayController: ObservableObject {
         } catch let api as APIError where api.isAuthenticationFailure {
             store.markCredentialsMissing()
             lastPlan = nil
+            WatchSessionController.clearCachedPlan()
+            onPlanCacheCleared?()
             state = .missingCredentials
             onCredentialsMissing()
         } catch let api as APIError {
             if case .transport = api {
+                // Keep the cache on transport failures.
                 state = .offline(lastPlan, detail: offlineDetail(stored.homeBaseURL, api))
             } else {
+                // A server error is not a definitive plan answer; keep the cached snapshot.
                 state = .unavailable(api.errorDescription ?? "The plan could not be loaded.")
             }
         } catch {
+            // Unknown failures are treated as transport-like and keep the cache.
             state = .offline(lastPlan, detail: offlineDetail(stored.homeBaseURL, nil))
         }
     }

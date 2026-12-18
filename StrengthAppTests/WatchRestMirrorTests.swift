@@ -44,6 +44,26 @@ final class WatchRestMirrorTests: XCTestCase {
         )
     }
 
+    func testPendingStoreRoundTripsTheNewestRestAndClears() throws {
+        let suite = "watch-rest-pending-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let snapshot = WatchRestSnapshot(
+            launchId: "L1",
+            sequence: 7,
+            sessionId: "S1",
+            endsAt: Date(timeIntervalSince1970: 1_800_000_000),
+            exerciseLabel: "Bench Press",
+            workoutId: "W1"
+        )
+
+        WatchRestPendingStore.save(snapshot, to: defaults)
+
+        XCTAssertEqual(WatchRestPendingStore.load(from: defaults), snapshot)
+        WatchRestPendingStore.clear(from: defaults)
+        XCTAssertNil(WatchRestPendingStore.load(from: defaults))
+    }
+
     // MARK: - Policy
 
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -216,7 +236,7 @@ final class WatchRestMirrorTests: XCTestCase {
 }
 
 @MainActor
-private final class StubRestPresenter: RestActivityPresenting {
+private final class StubRestPresenter: WatchRestPresenting {
     struct Shown: Equatable {
         let endDate: Date
         let label: String
@@ -228,8 +248,14 @@ private final class StubRestPresenter: RestActivityPresenting {
     var isShowingPhoneRest = false
     private(set) var isShowingWatchRest = false
 
-    func showWatchRest(endDate: Date, exerciseLabel: String, workoutId: String) {
-        shown.append(Shown(endDate: endDate, label: exerciseLabel, workoutId: workoutId))
+    func showWatchRest(_ snapshot: WatchRestSnapshot, endDate: Date, label: String) {
+        shown.append(
+            Shown(
+                endDate: endDate,
+                label: label,
+                workoutId: snapshot.workoutId ?? snapshot.sessionId
+            )
+        )
         isShowingWatchRest = true
     }
 

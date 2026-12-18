@@ -115,17 +115,19 @@ struct CardioOverviewView: View {
             Section {
                 Button {
                     Task {
-                        await model.syncHealthKitActivity()
+                        await model.syncHealthKit(force: true, authorize: true)
                         await load()
                     }
                 } label: {
-                    if model.isSyncingActivity || loading {
+                    if model.isSyncingHealthKit || loading {
                         HStack { ProgressView(); Text("Syncing…") }
                     } else {
                         Text("Sync now")
                     }
                 }
-                .disabled(model.isSyncingActivity || !model.canSyncActivity)
+                .disabled(
+                    !model.healthKitEnabled || model.isSyncingHealthKit || !model.canSyncActivity
+                )
                 if let message = model.activitySyncMessage {
                     HStack(alignment: .top, spacing: 6) {
                         if model.activitySyncNeedsAttention {

@@ -1,6 +1,8 @@
 import SwiftUI
 import StrengthCore
 
+/// One exercise's execution screen: the prescribed sets, what has been logged, and the log sheet.
+/// Prescribed loads and targets are the server's; the screen only captures what was performed.
 struct ExerciseWorkoutView: View {
     @ObservedObject var model: AppModel
     let exerciseId: String
@@ -28,6 +30,9 @@ struct ExerciseWorkoutView: View {
     @State private var activeLocalSetID: String?
     @State private var showingEndExercise = false
     @State private var endError: String?
+    /// The instant the log sheet's first edit marked the end of this set. The rest starts there
+    /// (so the entry itself is rest) and is finalised by the save.
+    @State private var provisionalRestAnchor: Date?
 
     private var workout: WorkoutDetail? { model.activeWorkout }
 
@@ -186,6 +191,8 @@ struct ExerciseWorkoutView: View {
                 }
             }
 
+            historySection
+
             if let warmups = item?.warmup, !warmups.isEmpty {
                 Section("Warm-ups") {
                     ForEach(Array(warmups.enumerated()), id: \.offset) { index, warmup in
@@ -207,7 +214,7 @@ struct ExerciseWorkoutView: View {
                         }
                         .accessibilityIdentifier("warmup-\(index)")
                     }
-                    Text("Optional. A warm-up is an ordinary set logged with RIR 6; it does not start the rest timer.")
+                    Text("Optional. A warm-up is an ordinary set logged with RIR 6; it starts the same rest timer as a working set.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -288,6 +295,11 @@ struct ExerciseWorkoutView: View {
                                     Text("Pending")
                                         .font(.caption)
                                         .foregroundStyle(.orange)
+                                } else if let setId = set.setId,
+                                          model.pendingSetCorrections.contains(setId) {
+                                    Text("Correction waiting")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
                                 }
                             }
                             if let summary = set.repSummary {
@@ -296,15 +308,19 @@ struct ExerciseWorkoutView: View {
                                     .foregroundStyle(.secondary)
                             }
                             HStack(spacing: 12) {
-                                if !set.isPendingLocal {
-                                    Button("Edit") { beginEdit(set) }
-                                        .font(.caption)
-                                }
+                                Button("Edit") { beginEdit(set) }
+                                    .font(.caption)
+                                    .accessibilityIdentifier("edit-set-\(set.setId ?? 0)")
                                 Button("Remove set", role: .destructive) {
                                     pendingRemoval = set
                                 }
                                 .font(.caption)
+                                .accessibilityIdentifier("remove-set-\(set.setId ?? 0)")
                             }
+                            // A Form row with several buttons is a single tap target by default:
+                            // without a borderless style the first button (Edit) wins every tap,
+                            // which made "Remove set" open the edit sheet instead.
+                            .buttonStyle(.borderless)
                         }
                     }
                 }
@@ -324,7 +340,7 @@ struct ExerciseWorkoutView: View {
             }
 
             Section {
-                Text("A working set starts the rest timer using this exercise's prescribed rest. Warm-up sets (RIR 6) do not.")
+                Text("Every logged set, warm-ups included, starts the rest timer using this exercise's prescribed rest.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -335,10 +351,16 @@ struct ExerciseWorkoutView: View {
                 drafts.drafts[draftKey] = initialDraft
             }
         }
+        .task(id: exerciseId) {
+            // The history is read-only context for the set about to be logged; it is not plan
+            // content and the server remains authoritative for it.
+            await model.loadExerciseHistory(exerciseId: exerciseId, reset: true)
+        }
         .sheet(isPresented: $showingEndExercise) {
             EndExerciseSheet(
                 exerciseLabel: Self.label(exerciseId),
                 canRateForm: planIdentity != nil,
+                existingRating: model.formRating(forExerciseId: exerciseId),
                 isSaving: model.isSaving
             ) { rating in
                 Task { await endExercise(rating: rating) }
@@ -355,7 +377,13 @@ struct ExerciseWorkoutView: View {
                     && item?.loadBasis != "bodyweight"
                     && item?.loadBasis != "bodyweight_total",
                 isSaving: model.isSaving,
-                error: addError
+                error: addError,
+                onFirstEdit: { anchor in
+                    beginProvisionalRest(at: anchor)
+                },
+                onCancel: {
+                    cancelProvisionalRest()
+                }
             ) { anchor in
                 Task { await saveSet(performedAt: anchor) }
             }
@@ -404,6 +432,88 @@ struct ExerciseWorkoutView: View {
         }
     }
 
+    /// The athlete's completed working sets for this exercise, newest first, so the target can be
+    /// judged against real history while the next set is logged. Read-only: it never changes the
+    /// prescription or the plan.
+    @ViewBuilder
+    private var historySection: some View {
+        Section {
+            if model.exerciseHistoryExerciseID != exerciseId {
+                HStack {
+                    ProgressView()
+                    Text("Loading history…")
+                        .foregroundStyle(.secondary)
+                }
+            } else if model.exerciseHistoryError != nil {
+                if model.isOffline {
+                    Text("History is unavailable while offline.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(model.exerciseHistoryError ?? "History could not be loaded.")
+                        .foregroundStyle(.red)
+                    Button("Try again") {
+                        Task {
+                            await model.loadExerciseHistory(
+                                exerciseId: exerciseId, reset: true
+                            )
+                        }
+                    }
+                }
+            } else if model.exerciseHistorySessions.isEmpty {
+                if model.isLoadingExerciseHistory {
+                    HStack { Spacer(); ProgressView(); Spacer() }
+                } else {
+                    Text("No completed sets for this exercise yet.")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                ForEach(Array(model.exerciseHistorySessions.prefix(3))) { session in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(session.occurredOn)
+                            Spacer()
+                            Text(
+                                session.sessionType?
+                                    .replacingOccurrences(of: "_", with: " ")
+                                    .capitalized ?? "Session"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        }
+                        ForEach(session.sets.prefix(6)) { set in
+                            Text(set.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if session.sets.count > 6 {
+                            Text("+ \(session.sets.count - 6) more sets")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+                if model.exerciseHistoryTotal > 3 {
+                    Text("Showing 3 of \(model.exerciseHistoryTotal) sessions. The exercise library has the full history.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if !model.exerciseHistoryIncluded.isEmpty,
+                   model.exerciseHistoryIncluded.contains(where: { $0.id != exerciseId }) {
+                    Text("Includes history equivalents: "
+                         + model.exerciseHistoryIncluded
+                        .filter { $0.id != exerciseId }
+                        .map(\.display)
+                        .joined(separator: ", "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("History")
+        }
+        .accessibilityIdentifier("exercise-history")
+    }
+
     private func beginEdit(_ set: WorkoutSet) {
         editLoad = set.loadKg.map { String($0) } ?? ""
         editReps = set.reps.map(String.init) ?? ""
@@ -413,8 +523,12 @@ struct ExerciseWorkoutView: View {
         editingSet = set
     }
 
+    /// Save one correction.
+    ///
+    /// A set that has not reached the server has no server identity, so the correction rewrites
+    /// the queued add instead of sending an update for an id the server has never seen (O2).
     private func saveEdit(_ set: WorkoutSet) async {
-        guard let workout, let setId = set.setId, setId > 0 else { return }
+        guard let workout, let setId = set.setId else { return }
         guard let reps = Int(editReps.trimmingCharacters(in: .whitespaces)) else {
             editError = "Reps must be a whole number."
             return
@@ -447,13 +561,68 @@ struct ExerciseWorkoutView: View {
             rir: rir,
             velocityMps: velocity
         )
-        let saved = await model.updateSet(
-            workoutId: workout.workoutId,
-            body: corrected,
-            idempotencyKey: OperationID.derived(
-                "update-set:\(setId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
+        let saved: Bool
+        // A set the watch logged and the phone committed can appear twice: the wrist's row with
+        // its local id, and the server's row with the id the phone was given. The committed twin
+        // shares the exercise and the set index, so an edit can target it.
+        let committedTwin = setId < 0
+            ? (workout.sets ?? []).first {
+                ($0.setId ?? 0) > 0
+                    && $0.exerciseId == set.exerciseId
+                    && $0.setIndex == set.setIndex
+            }
+            : nil
+        if setId < 0, let serverId = committedTwin?.setId {
+            // The watch logged it and the phone already committed it: the row still carries the
+            // watch's local id, but the server has a set, and that is what an edit targets.
+            saved = await model.updateSet(
+                workoutId: workout.workoutId,
+                body: UpdateSetRequest(
+                    setId: serverId,
+                    loadKg: load,
+                    reps: reps,
+                    rir: rir,
+                    velocityMps: velocity
+                ),
+                idempotencyKey: OperationID.derived(
+                    "update-set:\(serverId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
+                )
             )
-        )
+        } else if setId < 0, let device = set.originDeviceId,
+                  let serverId = model.serverSetId(forLocalSetId: setId, deviceId: device) {
+            saved = await model.updateSet(
+                workoutId: workout.workoutId,
+                body: UpdateSetRequest(
+                    setId: serverId,
+                    loadKg: load,
+                    reps: reps,
+                    rir: rir,
+                    velocityMps: velocity
+                ),
+                idempotencyKey: OperationID.derived(
+                    "update-set:\(serverId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
+                )
+            )
+        } else if setId < 0 {
+            saved = model.correctPendingSet(localSetId: setId, body: corrected)
+            if !saved, set.originDeviceId != nil,
+               !model.pendingOfflineOperations.contains(where: {
+                   $0.localSetId == setId && $0.kind == .addSet
+               }) {
+                // It is not a queued phone add and the map has no server id: the set exists only
+                // on the watch, so the phone has nothing it can edit yet.
+                editError = "This set is still only on the Apple Watch. Sync it before editing."
+                return
+            }
+        } else {
+            saved = await model.updateSet(
+                workoutId: workout.workoutId,
+                body: corrected,
+                idempotencyKey: OperationID.derived(
+                    "update-set:\(setId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
+                )
+            )
+        }
         if saved {
             editingSet = nil
         } else {
@@ -534,53 +703,90 @@ struct ExerciseWorkoutView: View {
         showingLog = true
     }
 
-    /// `performedAt` is the first edit of the sheet: the set ended then, and the rest is
-    /// anchored there so the entry itself is rest rather than part of the set.
-    private func saveSet(performedAt anchor: Date) async {
-        addError = nil
-        let draft = draft.wrappedValue
+    /// Starts the rest as soon as the first field edit marks the end of the set. It is provisional
+    /// until the save: Done confirms it and Cancel ends it. Warm-ups rest like any other set.
+    private func beginProvisionalRest(at anchor: Date) {
+        guard provisionalRestAnchor == nil else { return }
+        provisionalRestAnchor = anchor
+        model.startRest(
+            seconds: item?.restS ?? 120,
+            planItemIndex: planIdentity,
+            exerciseId: exerciseId,
+            startedAt: anchor
+        )
+    }
+
+    /// Drops the provisional rest when the entry is cancelled. The start was already recorded, so
+    /// it is closed as an interruption rather than left open.
+    private func cancelProvisionalRest() {
+        guard provisionalRestAnchor != nil else { return }
+        provisionalRestAnchor = nil
+        model.interruptRest()
+    }
+
+    /// Validates the draft's reps, load, RIR, velocity and rep velocities and builds the add-set
+    /// request. On the first invalid field it records the message the sheet shows in `addError`
+    /// and returns nil. `performedAt` is the encoded instant the set completed. The helper only
+    /// builds the request: the save, the provisional rest and the execution events stay in
+    /// `saveSet`.
+    private func makeAddSetRequest(
+        from draft: WorkoutDraftStore.Draft,
+        performedAt completedAt: String
+    ) -> AddSetRequest? {
         guard let reps = Int(draft.repsText.trimmingCharacters(in: .whitespaces)) else {
             addError = item?.isTimeBased == true ? "Seconds are required." : "Reps are required."
-            return
+            return nil
         }
         let load = parseDouble(draft.loadText)
         if !draft.loadText.trimmingCharacters(in: .whitespaces).isEmpty, load == nil {
             addError = "Load must be a number."
-            return
+            return nil
         }
         let rir = parseInt(draft.rirText)
         if !draft.rirText.trimmingCharacters(in: .whitespaces).isEmpty, rir == nil {
             addError = "RIR must be a whole number."
-            return
+            return nil
         }
         let velocity = parseDouble(draft.velocityText)
         if !draft.velocityText.trimmingCharacters(in: .whitespaces).isEmpty,
            (velocity ?? 0) <= 0 {
             addError = "Velocity must be a positive number."
-            return
+            return nil
         }
         let repVelocities: [RepVelocity]?
         do {
             repVelocities = try RepVelocityParser.parse(draft.repVelocityText, reps: reps)
         } catch {
             addError = error.localizedDescription
-            return
+            return nil
         }
-        let setIndex = resolvedSetIndex(rir: rir)
-        let localSetID = activeLocalSetID
-        let completedAt = ServerClock.encodedISO(anchor)
-        let request = AddSetRequest(
+        return AddSetRequest(
             exerciseId: exerciseId,
             loadKg: load,
             reps: reps,
             rir: rir,
             velocityMps: velocity,
-            setIndex: setIndex,
+            setIndex: resolvedSetIndex(rir: rir),
             planItemIndex: planIdentity,
             substitutesPlanItemIndex: substitutesPlanItemIndex,
             repVelocities: repVelocities,
             performedAt: completedAt
         )
+    }
+
+    /// `performedAt` is the first edit of the sheet: the set ended then, and the rest is anchored
+    /// there so the entry itself is rest rather than part of the set. A save without any edit
+    /// falls back to the instant the sheet opened.
+    private func saveSet(performedAt anchor: Date) async {
+        addError = nil
+        let completedAt = ServerClock.encodedISO(anchor)
+        // Building the request always resolves a set index; the unwrap only keeps the event
+        // payload below typed as a plain `Int`.
+        guard let request = makeAddSetRequest(
+            from: draft.wrappedValue,
+            performedAt: completedAt
+        ), let setIndex = request.setIndex else { return }
+        let localSetID = activeLocalSetID
         let key = addOperation.use(request)
         if await model.addSet(request, idempotencyKey: key) {
             addOperation.acknowledged()
@@ -602,7 +808,8 @@ struct ExerciseWorkoutView: View {
             ))
             activeLocalSetID = nil
             logWarmupLabel = nil
-            if rir != 6 {
+            if provisionalRestAnchor != anchor {
+                // No first edit: the sheet opened and was saved directly, so start it now.
                 let prescribed = item?.restS ?? 120
                 model.startRest(
                     seconds: prescribed,
@@ -611,6 +818,7 @@ struct ExerciseWorkoutView: View {
                     startedAt: anchor
                 )
             }
+            provisionalRestAnchor = nil
             showingLog = false
         } else {
             addError = model.mutationError
@@ -647,8 +855,15 @@ struct ExerciseWorkoutView: View {
                 return
             }
         }
+        if !model.endExercise(planItemIndex: planIdentity, exerciseId: exerciseId) {
+            // The completion was not durably recorded, so the visit stays open and the athlete
+            // can end it again. Closing the sheet would hide the exercise that is still running.
+            endError = model.offlineTelemetryError
+                ?? model.offlineSyncError
+                ?? "The exercise end could not be saved. Try again."
+            return
+        }
         showingEndExercise = false
-        model.endExercise(planItemIndex: planIdentity, exerciseId: exerciseId)
         dismiss()
     }
 
@@ -711,6 +926,8 @@ struct ExerciseWorkoutView: View {
     }
 }
 
+/// The set-entry sheet. The first edit anchors both the set's end and the start of the rest it
+/// triggers, so a slow entry does not move the rest window.
 private struct LogSetSheet: View {
     @Binding var draft: WorkoutDraftStore.Draft
     let exerciseLabel: String
@@ -721,16 +938,24 @@ private struct LogSetSheet: View {
     let velocityApplicable: Bool
     let isSaving: Bool
     let error: String?
-    /// The set ended when the first field changed; `Date` is that stamp (fallback: sheet open).
+    /// The first field edit is when the set ended: the rest starts there, and the same instant is
+    /// used for the set's `performed_at`.
+    let onFirstEdit: (Date) -> Void
+    /// Cancel or an interactive dismissal before saving: end the provisional rest.
+    let onCancel: () -> Void
+    /// Done, carrying the first-edit anchor (fallback: when the sheet opened).
     let onSave: (Date) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var anchor: Date?
     @State private var openedAt = Date()
 
-    private func markAnchorIfNeeded() {
-        guard anchor == nil else { return }
-        anchor = Date()
+    /// Stamps the set's end once and starts the rest at that same instant. Later edits keep the
+    /// first timestamp.
+    private func noteEdit() {
+        if anchor == nil { anchor = Date() }
+        guard let anchor else { return }
+        onFirstEdit(anchor)
     }
 
     var body: some View {
@@ -783,22 +1008,26 @@ private struct LogSetSheet: View {
                 } header: {
                     Text(exerciseLabel)
                 } footer: {
-                    Text("Warm-up sets use RIR 6 and do not start the rest timer.")
+                    Text("Warm-up sets use RIR 6. Every logged set, warm-ups included, starts the rest timer.")
                 }
                 if let error {
                     Section { Text(error).foregroundStyle(.red) }
                 }
             }
             .navigationTitle("Log set")
-            // First edit is the End-set moment: reaching for the phone to record the set.
-            .onChange(of: draft.loadText) { markAnchorIfNeeded() }
-            .onChange(of: draft.repsText) { markAnchorIfNeeded() }
-            .onChange(of: draft.rirText) { markAnchorIfNeeded() }
-            .onChange(of: draft.velocityText) { markAnchorIfNeeded() }
-            .onChange(of: draft.repVelocityText) { markAnchorIfNeeded() }
+            // The first edit is the End-set moment: reaching for the phone to record the set.
+            .onChange(of: draft.loadText) { noteEdit() }
+            .onChange(of: draft.repsText) { noteEdit() }
+            .onChange(of: draft.rirText) { noteEdit() }
+            .onChange(of: draft.velocityText) { noteEdit() }
+            .onChange(of: draft.repVelocityText) { noteEdit() }
+            .onDisappear { onCancel() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") {
+                        onCancel()
+                        dismiss()
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { onSave(anchor ?? openedAt) }
@@ -815,6 +1044,9 @@ private struct LogSetSheet: View {
 private struct EndExerciseSheet: View {
     let exerciseLabel: String
     let canRateForm: Bool
+    /// A rating either device already recorded. It is shown, not asked for again, so the session
+    /// keeps one value for the exercise.
+    let existingRating: ExerciseFormRating?
     let isSaving: Bool
     let onFinish: (Int?) -> Void
 
@@ -828,11 +1060,22 @@ private struct EndExerciseSheet: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                if canRateForm {
+                if let existingRating, existingRating.source != .phone {
+                    // The wrist recorded the one value for this exercise; a second one would
+                    // append a competing row the report would have to choose from.
                     Section("Form rating") {
-                        Text("Optional. How well did this exercise move?")
-                            .font(.footnote)
+                        Text("Rated \(existingRating.rating) / 5 on Apple Watch")
                             .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("end-exercise-form-recorded")
+                    }
+                } else if canRateForm {
+                    Section("Form rating") {
+                        Text(
+                            existingRating.map { "Rated \($0.rating) / 5 on this iPhone — tap to change." }
+                                ?? "Optional. How well did this exercise move?"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                         ForEach(1...5, id: \.self) { value in
                             Button("\(value) / 5") {
                                 dismiss()
@@ -843,7 +1086,7 @@ private struct EndExerciseSheet: View {
                     }
                 }
                 Section {
-                    Button(canRateForm ? "Skip rating and end" : "End exercise") {
+                    Button(canRateForm && existingRating == nil ? "Skip rating and end" : "End exercise") {
                         dismiss()
                         onFinish(nil)
                     }

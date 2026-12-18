@@ -140,6 +140,28 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(operation.createdAt, completed)
     }
 
+    func testRecordSetPersistsLocallyWithoutAnyNetworkWrite() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            throw APIError.transport("offline")
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        try engine.selectItem(0)
+        try engine.beginSet(loadKg: 140, reps: 3)
+        let before = transport.requests.count
+
+        let result = engine.recordSet(entry(setIndex: 1))
+
+        XCTAssertTrue(result.persisted)
+        XCTAssertEqual(transport.requests.count, before, "recordSet must not touch the network")
+        XCTAssertEqual(engine.pendingCount, 1)
+        XCTAssertNil(engine.activeSet, "the set is closed locally")
+        XCTAssertNil(engine.lastError)
+    }
+
     func testRestIsAnchoredAtTheEndSetStampNotTheSaveTime() async throws {
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/workouts") == true {
@@ -381,7 +403,7 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertNotNil(capture.session?.rest?.endedAt, "the rest is closed, not left open")
     }
 
-    func testWarmupIsAnOrdinarySetWithAReservedIndexAndNoRest() async throws {
+    func testWarmupIsAnOrdinarySetWithAReservedIndex() async throws {
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/sets") == true {
                 throw APIError.transport("offline")
@@ -418,7 +440,10 @@ final class WatchExecutionEngineTests: XCTestCase {
             return events.map(\.eventType)
         }
         XCTAssertEqual(types, [.exerciseStarted, .setStarted, .setCompleted])
-        XCTAssertNil(capture.session?.rest, "a warm-up does not open a rest")
+        XCTAssertNil(
+            capture.session?.rest,
+            "the engine opens no rest; the controller starts one for every logged set, warm-ups included"
+        )
         let queuedIndex = capture.operations.compactMap { operation -> Int? in
             guard case .addSet(let body) = operation.body else { return nil }
             return body.setIndex
@@ -853,6 +878,27 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(engine.activeSet, active)
     }
 
+    func testSessionSummaryCountsPlannedSetsAndAverageRir() async throws {
+        let sets = #"""
+        [{"set_id": 1, "exercise_id": "competition_squat", "set_index": 1, "plan_item_index": 0, "load_kg": 140.0, "reps": 5, "rir": 2, "source": "manual"},
+         {"set_id": 2, "exercise_id": "competition_squat", "set_index": 2, "plan_item_index": 0, "load_kg": 60.0, "reps": 5, "rir": 6, "source": "manual"},
+         {"set_id": 3, "exercise_id": "bench_press", "set_index": 1, "plan_item_index": 1, "load_kg": 100.0, "reps": 8, "rir": 3, "source": "manual"}]
+        """#
+        let workout = Self.twoItemWorkout.replacingOccurrences(
+            of: #""sets": []"#,
+            with: #""sets": \#(sets)"#
+        )
+        let transport = AsyncStubTransport { _ in
+            (200, Data(workout.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        XCTAssertEqual(engine.plannedSetCount, 2)
+        let average = try XCTUnwrap(engine.averageRir)
+        XCTAssertEqual(average, 2.5, accuracy: 0.0001, "RIR 6 warm-ups are excluded")
+    }
+
     func testPlanRowsDistinguishCompletedAndNextExercise() async throws {
         let completedWorkout = Self.twoItemWorkout.replacingOccurrences(
             of: #""sets": []"#,
@@ -896,6 +942,45 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertFalse(probe.fetchedExecution, "a failed flush must not apply a snapshot")
         XCTAssertEqual(engine.pendingCount, 1)
         XCTAssertEqual(engine.workout?.plan?.items.first?.loadKg, 140)
+    }
+
+    func testAFailedReadKeepsTheSessionAndMarksTheWatchOffline() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/execution") == true {
+                throw URLError(.notConnectedToInternet)
+            }
+            return (200, Data(Self.watchWorkout.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        _ = await engine.reconcile(session: session())
+
+        XCTAssertEqual(engine.phase, .active, "a failed read never discards the session")
+        XCTAssertEqual(
+            engine.network, .offline,
+            "the wrist says it is not synced instead of pretending the data is current"
+        )
+        XCTAssertNil(
+            engine.lastError,
+            "an unreachable server is a sync status, not a red action error"
+        )
+    }
+
+    func testACompletedSnapshotEndsTheSessionAndNamesThePhone() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/execution") == true {
+                return (200, Data(Self.executionPayload(status: "completed").utf8))
+            }
+            return (200, Data(Self.watchWorkout.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        _ = await engine.reconcile(session: session())
+
+        XCTAssertEqual(engine.phase, .ended(.completed))
+        XCTAssertEqual(WatchEndedReason.completed.title, "Ended on your iPhone")
     }
 
     func testAbandonedStatusMapsToAnExplicitReason() async throws {
@@ -1278,8 +1363,10 @@ final class WatchExecutionEngineTests: XCTestCase {
     }
 
     func testDiscardClearsTheLocalRecord() async throws {
+        var abandonRequests = 0
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/abandon") == true {
+                abandonRequests += 1
                 return (200, Data(Fixtures.workoutCompleted.utf8))
             }
             return (200, Data(Self.watchWorkout.utf8))
@@ -1291,9 +1378,11 @@ final class WatchExecutionEngineTests: XCTestCase {
 
         XCTAssertEqual(engine.phase, .abandoned)
         XCTAssertNil(engine.workout)
+        XCTAssertEqual(abandonRequests, 1, "discard drains its queued abandon once")
         let capture = try store.load()
         XCTAssertNil(capture.session)
         XCTAssertNil(capture.activeWorkout)
+        XCTAssertTrue(capture.operations.isEmpty, "the acknowledged abandon leaves the ledger")
     }
 
     // MARK: - Relaunch
@@ -1394,14 +1483,16 @@ final class WatchExecutionEngineTests: XCTestCase {
             eventSetIDs: ["local-1": 42],
             lastConfirmedLocalSetID: "local-1"
         ))
-        var seenPath: String?
-        var seenSetID: Int?
+        var seenPaths: [String] = []
+        var seenSetIDs: [Int] = []
+        var seenKeys: [String] = []
         let transport = AsyncStubTransport { request in
-            seenPath = request.url?.path
+            seenPaths.append(request.url?.path ?? "")
+            seenKeys.append(request.value(forHTTPHeaderField: "Idempotency-Key") ?? "")
             let object = request.httpBody.flatMap {
                 try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
             }
-            seenSetID = object?["set_id"] as? Int
+            seenSetIDs.append(object?["set_id"] as? Int ?? 0)
             return (200, Data(Self.watchWorkout.utf8))
         }
         let engine = makeEngine(transport: transport)
@@ -1410,8 +1501,19 @@ final class WatchExecutionEngineTests: XCTestCase {
             loadKg: 145, reps: 3, rir: 1, velocityMps: nil, session: session()
         )
         XCTAssertEqual(stop, .allSent)
-        XCTAssertEqual(seenPath, "/api/ios/v1/workouts/workout-1/update-set")
-        XCTAssertEqual(seenSetID, 42)
+        XCTAssertEqual(seenPaths, ["/api/ios/v1/workouts/workout-1/update-set"])
+        XCTAssertEqual(seenSetIDs, [42])
+        // The ledger owns a unique idempotency key per edit, not the old set-id-only derivation.
+        XCTAssertNotEqual(seenKeys.first, OperationID.derived("watch-update:42"))
+        XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(seenKeys.first)))
+        XCTAssertEqual(engine.lastConfirmedSetID, 42, "a correction keeps the confirmed mapping")
+
+        _ = await engine.correctLastSet(
+            loadKg: 150, reps: 2, rir: 2, velocityMps: nil, session: session()
+        )
+        XCTAssertEqual(seenPaths.count, 2)
+        XCTAssertEqual(seenSetIDs, [42, 42])
+        XCTAssertNotEqual(seenKeys[0], seenKeys[1], "a second edit is a new operation")
     }
 
     func testRemoveLastSetUsesTheMappedServerIdentity() async throws {
@@ -1423,22 +1525,35 @@ final class WatchExecutionEngineTests: XCTestCase {
             eventSetIDs: ["local-1": 42],
             lastConfirmedLocalSetID: "local-1"
         ))
-        var seenPath: String?
-        var seenSetID: Int?
+        var seenPaths: [String] = []
+        var seenSetIDs: [Int] = []
+        var seenKeys: [String] = []
         let transport = AsyncStubTransport { request in
-            seenPath = request.url?.path
+            seenPaths.append(request.url?.path ?? "")
+            seenKeys.append(request.value(forHTTPHeaderField: "Idempotency-Key") ?? "")
             let object = request.httpBody.flatMap {
                 try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
             }
-            seenSetID = object?["set_id"] as? Int
+            seenSetIDs.append(object?["set_id"] as? Int ?? 0)
             return (200, Data(Self.watchWorkout.utf8))
         }
         let engine = makeEngine(transport: transport)
         try engine.restore()
         let stop = await engine.removeLastSet(session: session())
         XCTAssertEqual(stop, .allSent)
-        XCTAssertEqual(seenPath, "/api/ios/v1/workouts/workout-1/remove-set")
-        XCTAssertEqual(seenSetID, 42)
+        XCTAssertEqual(seenPaths, ["/api/ios/v1/workouts/workout-1/remove-set"])
+        XCTAssertEqual(seenSetIDs, [42])
+        XCTAssertNotEqual(seenKeys.first, OperationID.derived("watch-remove:42"))
+        XCTAssertNotNil(UUID(uuidString: try XCTUnwrap(seenKeys.first)))
+        XCTAssertNil(engine.lastConfirmedSetID, "a removal clears the confirmed mapping")
+
+        // No silent fallback to an older confirmed set: a second removal has no target.
+        let second = await engine.removeLastSet(session: session())
+        XCTAssertEqual(
+            second,
+            .conflict(code: "no_confirmed_set", message: "There is no confirmed set to remove.")
+        )
+        XCTAssertEqual(seenPaths.count, 1)
     }
 
     func testLateCorrectionIsRefusedWithoutRetry() async throws {
@@ -1459,6 +1574,13 @@ final class WatchExecutionEngineTests: XCTestCase {
             loadKg: 145, reps: 3, rir: 1, velocityMps: nil, session: session()
         )
         XCTAssertEqual(stop, .conflict(code: "late_event_rejected", message: "set was removed"))
+        let stored = try XCTUnwrap(
+            try store.load().operations.first(where: { $0.kind == .updateSet })
+        )
+        XCTAssertEqual(stored.state, .conflict, "a rejected correction is preserved, not dropped")
+        XCTAssertEqual(stored.lastError, "set was removed")
+        XCTAssertEqual(engine.lastError, "set was removed (late_event_rejected)")
+        XCTAssertEqual(engine.lastConfirmedSetID, 42)
     }
 
     func testClosedReconciliationWindowIsRefusedWithoutRetry() async throws {
@@ -1477,6 +1599,12 @@ final class WatchExecutionEngineTests: XCTestCase {
         try engine.restore()
         let stop = await engine.removeLastSet(session: session())
         XCTAssertEqual(stop, .conflict(code: "reconciliation_window_closed", message: "window closed"))
+        let stored = try XCTUnwrap(
+            try store.load().operations.first(where: { $0.kind == .removeSet })
+        )
+        XCTAssertEqual(stored.state, .conflict, "a rejected removal is preserved, not dropped")
+        XCTAssertEqual(stored.lastError, "window closed")
+        XCTAssertNil(engine.lastConfirmedSetID)
     }
 
     /// The shared workout fixture, owned by this watch rather than the phone. The phone suites

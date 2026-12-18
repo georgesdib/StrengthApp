@@ -53,6 +53,27 @@ public struct LoadCatalogue: Codable, Equatable, Sendable {
     /// The full replacement prescription, matching `prescription_from_catalogue` on the server:
     /// a live erector dose overrides every other load and caps sets; the slot's group shape
     /// survives a normal substitution; a substituted slot never keeps top-set eligibility.
+    ///
+    /// Lookup is by `exerciseId` alone. A catalogue *miss* (no entry for the lift) is different
+    /// from having *no catalogue*: a miss returns the slot's set count, no load and the reason
+    /// `no_catalogue_entry`, while no catalogue means the caller never reaches this method and
+    /// lets the server solve the replacement. An entry that exists but cannot yield a defensible
+    /// number also returns no load plus the rule that declined (`no_increment`,
+    /// `no_catalogue_base`, ...); it never guesses.
+    ///
+    /// The checks run in a fixed order, and the first one that applies returns: dose, bodyweight,
+    /// power, increment sanity, then the essential or accessory load rule.
+    ///
+    /// - Parameters:
+    ///   - exerciseId: The replacement lift the server selected for the slot.
+    ///   - essential: Whether this is a main-lift slot, which uses the base-load formula instead
+    ///     of the held accessory load.
+    ///   - reps: Target reps for the base-load formula; ignored by the other rules.
+    ///   - rir: Target RIR; nil counts as zero in the formula.
+    ///   - sets: The slot's set count before any dose cap.
+    ///   - groups: The slot's group shape before any reshaping.
+    /// - Returns: The derived load, sets, groups, frozen top-set status and the rule that
+    ///   produced them.
     public func prescription(
         exerciseId: String,
         essential: Bool,
@@ -61,14 +82,19 @@ public struct LoadCatalogue: Codable, Equatable, Sendable {
         sets: Int,
         groups: [SetGroup]
     ) -> CataloguePrescription {
+        // A miss keeps the slot's set count and states why there is no load. `resolvedBy` stays
+        // nil: the catalogue did not answer, the server still must.
         guard let entry = exercises[exerciseId] else {
             return CataloguePrescription(sets: sets, reason: "no_catalogue_entry")
         }
         var result = CataloguePrescription(
             sets: sets,
+            // A substitute never inherits the planned lift's top-set eligibility.
             topSet: TopSetStatus(status: "not_applicable", reasonCode: "substituted"),
             vbtTarget: entry.vbtTarget
         )
+        // A live dose is the server's flare answer, so it is checked before every other rule and
+        // also caps the sets.
         if let dose = entry.doseLoadKg {
             let cap = entry.doseSetsCap
             result.loadKg = NSDecimalNumber(decimal: dose).doubleValue
@@ -79,6 +105,8 @@ public struct LoadCatalogue: Codable, Equatable, Sendable {
         }
         let increment = entry.incrementKg ?? 0
         if entry.bodyweight == true {
+            // Bodyweight work carries no external load, but the group shape is still rebuilt so
+            // every group stays consistent with the zero load.
             result.loadKg = 0
             result.reason = "bodyweight"
             result.resolvedBy = "catalogue"
@@ -88,10 +116,13 @@ public struct LoadCatalogue: Codable, Equatable, Sendable {
             return result
         }
         if entry.power == true {
+            // Power work has no prescribed load and no rounding to apply.
             result.reason = "power_work"
             return result
         }
         guard increment > 0 else {
+            // Without an increment neither load rule can round to a real plate, so decline
+            // rather than ship an unrounded number.
             result.reason = "no_increment"
             return result
         }
@@ -100,6 +131,8 @@ public struct LoadCatalogue: Codable, Equatable, Sendable {
                 result.reason = "no_catalogue_base"
                 return result
             }
+            // Epley/RIR-style working load from the catalogue's base: decimal division, then
+            // round down to the increment. Nil RIR means a zero-RIR estimate.
             let divisor = Decimal(1) + (Decimal(reps) + Decimal(rir ?? 0)) / Decimal(30)
             let rounded = LoadRounding.roundDown(base / divisor, increment: increment)
             result.loadKg = rounded
@@ -114,6 +147,7 @@ public struct LoadCatalogue: Codable, Equatable, Sendable {
             result.reason = "no_catalogue_working_load"
             return result
         }
+        // Accessory work uses the catalogue's held working load unchanged except for rounding.
         let rounded = LoadRounding.roundDown(held, increment: increment)
         result.loadKg = rounded
         result.reason = "catalogue_double_progression"
@@ -152,6 +186,8 @@ public struct LoadCatalogue: Codable, Equatable, Sendable {
     }
 }
 
+/// The catalogue's replacement prescription for one slot: the load and group shape it derived, the
+/// frozen top-set status, and the `reason` naming which rule produced the result.
 public struct CataloguePrescription: Equatable, Sendable {
     public var loadKg: Double?
     public var sets: Int
@@ -180,6 +216,8 @@ public struct CataloguePrescription: Equatable, Sendable {
     }
 }
 
+/// One exercise's catalogue row. `bodyweight` and `power` short-circuit the load, and `doseLoadKg`
+/// overrides every other load while a live erector dose is in force.
 public struct LoadCatalogueEntry: Codable, Equatable, Sendable {
     public let loadSource: String?
     public let baseLoadKg: Decimal?
@@ -254,6 +292,8 @@ public struct LoadCatalogueEntry: Codable, Equatable, Sendable {
     }
 }
 
+/// A single prefilled load with its reason. A nil `loadKg` means the catalogue has no defensible
+/// number, which is a different answer from zero.
 public struct LoadPrefill: Equatable, Sendable {
     public let loadKg: Double?
     public let reason: String
@@ -266,6 +306,7 @@ public struct LoadPrefill: Equatable, Sendable {
     public var hasValue: Bool { loadKg != nil }
 }
 
+/// The decimal rounding the catalogue tail uses, mirroring `strength_coach.prescribe.loads`.
 public enum LoadRounding {
     /// The largest multiple of `increment` not greater than `value`, in decimal arithmetic.
     /// Mirrors `strength_coach.prescribe.loads.round_down`.
@@ -295,7 +336,6 @@ public struct CachedIssuedPlan: Codable, Sendable {
     public let sessionType: String
     public let expiresAt: String
     public let plan: PrescriptionPlan
-    public let readiness: ReadinessScore?
     public let warnings: [String]
     public let loadCatalogue: LoadCatalogue?
     public let cachedAt: String
@@ -307,7 +347,6 @@ public struct CachedIssuedPlan: Codable, Sendable {
         sessionType: String,
         expiresAt: String,
         plan: PrescriptionPlan,
-        readiness: ReadinessScore? = nil,
         warnings: [String] = [],
         loadCatalogue: LoadCatalogue? = nil,
         cachedAt: String = ExecutionEvent.nowISO()
@@ -318,7 +357,6 @@ public struct CachedIssuedPlan: Codable, Sendable {
         self.sessionType = sessionType
         self.expiresAt = expiresAt
         self.plan = plan
-        self.readiness = readiness
         self.warnings = warnings
         self.loadCatalogue = loadCatalogue
         self.cachedAt = cachedAt
@@ -331,7 +369,7 @@ public struct CachedIssuedPlan: Codable, Sendable {
             sessionType: sessionType,
             expiresAt: expiresAt,
             plan: plan,
-            readiness: readiness,
+            illness: nil,
             warnings: warnings,
             executionID: executionId,
             loadCatalogue: loadCatalogue
@@ -406,6 +444,8 @@ public struct WatchPlanCache: Codable, Sendable {
     }
 }
 
+/// Maps an offline plan cache to the display-only summary the watch renders. It formats the
+/// server's values and recomputes no prescription.
 public enum WatchPlanMapper {
     public static func summary(from cache: WatchPlanCache) -> WatchPlanSummary {
         WatchPlanSummary(

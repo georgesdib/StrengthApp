@@ -1,6 +1,7 @@
 import SwiftUI
 import StrengthCore
 
+/// A searchable list of the server's exercise catalogue, used to choose an exercise.
 struct ExerciseLibraryView: View {
     @ObservedObject var model: AppModel
     @State private var search = ""

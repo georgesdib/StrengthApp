@@ -1,6 +1,7 @@
 import SwiftUI
 import StrengthCore
 
+/// The history tab listing completed sessions from the server, newest first.
 struct HistoryView: View {
     @ObservedObject var model: AppModel
 
@@ -81,6 +82,7 @@ struct HistoryView: View {
     }
 }
 
+/// One session's summary row: date, type, set count, tonnage and main lifts.
 private struct HistoryRow: View {
     let session: HistorySession
 
@@ -103,9 +105,6 @@ private struct HistoryRow: View {
                 }
                 if let duration = session.durationMin, duration > 0 {
                     Text("\(Int(duration.rounded())) min")
-                }
-                if let marks = session.marks, marks > 0 {
-                    Text("\(marks) mark\(marks == 1 ? "" : "s")")
                 }
             }
             .font(.caption)
@@ -132,6 +131,7 @@ private struct HistoryRow: View {
     }
 }
 
+/// One past session in full: recorded sets, execution analytics, the narrative report and critique.
 struct HistoryDetailView: View {
     @ObservedObject var model: AppModel
     let sessionID: String
@@ -140,7 +140,21 @@ struct HistoryDetailView: View {
     @State private var executionUnavailable = false
     @State private var error: String?
     @State private var isLoading = false
-    @State private var showingReport = false
+    /// One sheet binding: two independent `.sheet(isPresented:)` modifiers on the same view are
+    /// unreliable, and the report needs its workout id anyway.
+    private enum DetailSheet: Identifiable {
+        case report(String)
+        case critique
+
+        var id: String {
+            switch self {
+            case .report(let workoutId): return "report-\(workoutId)"
+            case .critique: return "critique"
+            }
+        }
+    }
+
+    @State private var activeSheet: DetailSheet?
 
     var body: some View {
         List {
@@ -173,7 +187,7 @@ struct HistoryDetailView: View {
                 Section("Coaching report") {
                     if let workoutId = detail.workoutId, !workoutId.isEmpty {
                         Button {
-                            showingReport = true
+                            activeSheet = .report(workoutId)
                         } label: {
                             Label("View session report", systemImage: "doc.text.magnifyingglass")
                         }
@@ -183,6 +197,12 @@ struct HistoryDetailView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                    Button {
+                        activeSheet = .critique
+                    } label: {
+                        Label("Critique Workout", systemImage: "text.bubble")
+                    }
+                    .accessibilityIdentifier("history-critique-workout")
                 }
                 executionSection
                 Section("Outline") {
@@ -192,8 +212,17 @@ struct HistoryDetailView: View {
                     } else {
                         ForEach(Array(groupedSets.enumerated()), id: \.offset) { _, exercise in
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(Self.liftLabel(exercise.0))
-                                    .font(.headline)
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Text(Self.liftLabel(exercise.0))
+                                        .font(.headline)
+                                    Spacer(minLength: 8)
+                                    if let summary = heartRateByExercise[exercise.0]?.summary {
+                                        Text(summary)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .multilineTextAlignment(.trailing)
+                                    }
+                                }
                                 ForEach(exercise.1) { set in
                                     Text(set.summary)
                                         .font(.caption)
@@ -214,9 +243,12 @@ struct HistoryDetailView: View {
         }
         .navigationTitle("Workout")
         .task { await load() }
-        .sheet(isPresented: $showingReport) {
-            if let workoutId = detail?.workoutId {
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .report(let workoutId):
                 WorkoutReportView(model: model, workoutId: workoutId)
+            case .critique:
+                WorkoutCritiqueView(model: model, sessionID: sessionID)
             }
         }
     }
@@ -251,62 +283,21 @@ struct HistoryDetailView: View {
                     }
                 }
             }
-            if !execution.sets.isEmpty {
-                Section("Set timing") {
-                    ForEach(execution.sets) { set in
-                        LabeledContent(
-                            set.localSetId.map { "Set \($0.prefix(8))" } ?? "Set \(set.setId ?? 0)",
-                            value: Self.secondsLabel(set.durationS)
-                        )
-                    }
-                }
-            }
-            if !execution.rests.isEmpty {
-                Section("Rest comparison") {
-                    ForEach(execution.rests) { rest in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(rest.outcome == "completed" ? "Completed rest" : "Rest ended early")
-                                .font(.subheadline)
-                            Text("Prescribed \(rest.prescribedRestS.map(Self.secondsLabel) ?? "not recorded") · actual \(Self.secondsLabel(rest.actualRestS))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            if let deviation = rest.deviationS {
-                                Text("Deviation \(Self.signedSeconds(deviation))")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            if !execution.events.isEmpty {
-                Section("Timeline") {
-                    ForEach(execution.events) { event in
-                        HStack(alignment: .top, spacing: 10) {
-                            Text(Self.timeLabel(event.occurredAt))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 62, alignment: .leading)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(Self.eventLabel(event.eventType))
-                                    .font(.subheadline)
-                                if let setId = event.setId {
-                                    Text("Set ID \(setId)")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         } else if executionUnavailable {
             Section("Execution") {
-                Text("Execution timeline is unavailable for this workout. Historical workouts without execution events are not backfilled.")
+                Text("Execution timing is unavailable for this workout. Historical workouts without execution events are not backfilled.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    private var heartRateByExercise: [String: HistoryExerciseHeartRate] {
+        var result: [String: HistoryExerciseHeartRate] = [:]
+        for item in detail?.exerciseHeartRates ?? [] {
+            result[item.exerciseId] = item
+        }
+        return result
     }
 
     private var groupedSets: [(String, [HistoryDetailSet])] {
@@ -337,26 +328,9 @@ struct HistoryDetailView: View {
         }
     }
 
-    nonisolated private static func eventLabel(_ type: String) -> String {
-        type.replacingOccurrences(of: "_", with: " ").capitalized
-    }
-
-    nonisolated private static func timeLabel(_ iso: String) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let date = formatter.date(from: iso)
-            ?? ISO8601DateFormatter().date(from: iso)
-        guard let date else { return iso }
-        return date.formatted(date: .omitted, time: .shortened)
-    }
-
     nonisolated private static func secondsLabel(_ seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded()))
         return String(format: "%d:%02d", total / 60, total % 60)
-    }
-
-    nonisolated private static func signedSeconds(_ seconds: Double) -> String {
-        String(format: "%+.0f s", seconds)
     }
 
     nonisolated private static func sessionLabel(_ type: String?) -> String {

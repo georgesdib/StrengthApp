@@ -20,7 +20,7 @@ enum ExerciseSpotlightIndexer {
         guard !exercises.isEmpty else { return }
         let entities = exercises.map { ExerciseEntity(id: $0.id, name: $0.display) }
         do {
-            try await CSSearchableIndex.default().indexAppEntities(entities)
+            try await ExerciseEntitySpotlightIndex.index(entities)
             logger.debug("Indexed \(entities.count, privacy: .public) exercises for Spotlight")
         } catch {
             logger.error("Spotlight indexing failed: \(error.localizedDescription, privacy: .public)")

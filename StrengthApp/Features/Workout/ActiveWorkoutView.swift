@@ -2,23 +2,19 @@ import SwiftUI
 import UIKit
 import StrengthCore
 
+/// Identifies the workout whose report sheet is presented.
 private struct WorkoutReportTarget: Identifiable {
     let id: String
 }
 
+/// The live workout screen for a workout this phone is recording: execution rows, set capture and
+/// the finish or abandon flow.
 struct ActiveWorkoutView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
     @State private var exerciseId = ""
     @State private var selectedPlanItemIndex: Int?
-    @State private var loadText = ""
-    @State private var repsText = ""
-    @State private var rirText = ""
-    @State private var velocityText = ""
-    @State private var showingRepVelocity = false
-    @State private var repVelocityText = ""
-    @State private var addOperation = OperationKey<AddSetRequest>()
     @State private var addError: String?
 
     @State private var rpe: Int? = 7
@@ -34,12 +30,19 @@ struct ActiveWorkoutView: View {
     @State private var abandonError: String?
     @State private var substituteTarget: ExecutionTarget?
     @State private var additionTarget: ExecutionTarget?
+    /// The exercise picked for extra work, waiting for the athlete's reps and RIR.
+    @State private var extraWorkTarget: ExtraWorkTarget?
     @State private var executionError: String?
     @StateObject private var drafts = WorkoutDraftStore()
     @State private var otherExerciseId: String?
     @State private var showingOtherExercisePicker = false
     @State private var reportTarget: WorkoutReportTarget?
     @State private var finishAcknowledged = false
+    @State private var showingFinish = false
+    /// The workout whose report opens once the finish sheet has closed, so the two presentations
+    /// never race each other.
+    @State private var reportAfterFinish: String?
+    @ObservedObject private var liveActivity = WorkoutLiveActivityController.shared
 
     private var workout: WorkoutDetail? { model.activeWorkout }
 
@@ -105,17 +108,36 @@ struct ActiveWorkoutView: View {
                             }
                         }
 
+                        if let problem = liveActivity.lastProblem {
+                            Section("Workout card") {
+                                Label(problem, systemImage: "rectangle.on.rectangle.slash")
+                                    .font(.footnote)
+                                    .foregroundStyle(.orange)
+                                    .accessibilityIdentifier("workout-card-problem")
+                                Button("Check again") {
+                                    model.retryWorkoutCard()
+                                }
+                                .font(.footnote)
+                            }
+                        }
+
                         if let rejection = model.executionChangeRejection,
                            rejection.workoutID == workout.workoutId {
                             Section("Plan change not applied") {
                                 Text(rejection.message)
                                     .font(.footnote)
                                     .foregroundStyle(.red)
-                                Text("The session keeps the sets already recorded. Refresh to load the current plan.")
+                                Text("The session keeps the sets already recorded. Discard the change to return to the server's plan, or dismiss this message to keep the row visible as unresolved.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                                Button("Dismiss") {
-                                    model.dismissExecutionChangeRejection()
+                                HStack {
+                                    Button("Discard change", role: .destructive) {
+                                        Task { await model.discardRejectedExecutionChanges() }
+                                    }
+                                    .disabled(model.isSaving)
+                                    Button("Dismiss") {
+                                        model.dismissExecutionChangeRejection()
+                                    }
                                 }
                             }
                             .accessibilityIdentifier("execution-change-rejection")
@@ -175,6 +197,35 @@ struct ActiveWorkoutView: View {
                             .accessibilityIdentifier("conflicted-plan-change")
                         }
 
+                        if !model.blockingPendingMutations.isEmpty {
+                            Section("Pending write") {
+                                Text("A request was sent but not confirmed. Retry or discard it before another write.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                ForEach(model.blockingPendingMutations) { entry in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(entry.kind.label)
+                                            .font(.subheadline)
+                                        Text("\(entry.state == .conflict ? "Conflict" : "Awaiting confirmation") · \(entry.createdAt.formatted(date: .abbreviated, time: .shortened))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        HStack {
+                                            Button("Retry now") {
+                                                Task { await model.retryPendingMutations() }
+                                            }
+                                            .disabled(model.isRecovering || model.isSaving)
+                                            Button("Discard", role: .destructive) {
+                                                model.discardPendingMutation(entry)
+                                            }
+                                            .disabled(model.isRecovering || model.isSaving)
+                                        }
+                                        .font(.caption)
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("pending-write")
+                        }
+
                         Section {
                             let planItems = workout.plan?.items ?? []
                             ForEach(Array(planItems.enumerated()), id: \.offset) { index, item in
@@ -199,6 +250,7 @@ struct ActiveWorkoutView: View {
                                                 model.isSaving || exercise.isEmpty
                                                     || (workout.sets ?? []).contains {
                                                         $0.planItemIndex == identity
+                                                            || $0.substitutesPlanItemIndex == identity
                                                     }
                                             )
                                             Button("Add extra work after…") {
@@ -433,48 +485,26 @@ struct ActiveWorkoutView: View {
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }
-                            Picker("Session RPE", selection: $rpe) {
-                                Text("Not recorded").tag(Int?.none)
-                                ForEach(1...10, id: \.self) { value in
-                                    Text("\(value)").tag(Int?.some(value))
-                                }
-                            }
-                            .disabled(finishLocked)
-                            Picker("Productivity", selection: $productivity) {
-                                Text("Not recorded").tag(Int?.none)
-                                ForEach(1...5, id: \.self) { value in
-                                    Text(Self.productivityLabel(value)).tag(Int?.some(value))
-                                }
-                            }
-                            .disabled(finishLocked)
-                            LabeledContent("Duration (min)") {
-                                TextField("measured automatically", text: $durationText)
-                                    .keyboardType(.decimalPad)
-                                    .multilineTextAlignment(.trailing)
-                                    .accessibilityIdentifier("finish-duration")
-                                    .disabled(finishLocked)
-                            }
-                            TextField("Notes", text: $notes, axis: .vertical)
-                                .lineLimit(2...4)
-                                .disabled(finishLocked)
-                            if let error = finishError {
-                                Text(error).foregroundStyle(.red)
-                            }
+                            Text(
+                                "Session RPE and productivity are asked before the session is sent."
+                            )
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                             Button {
-                                Task { await finish(workout) }
+                                finishError = nil
+                                showingFinish = true
                             } label: {
                                 HStack {
                                     Spacer()
-                                    if model.isSaving {
-                                        ProgressView()
-                                    } else {
-                                        Text(finishLocked ? "Retry finish" : "Finish workout")
-                                    }
+                                    Text(finishLocked ? "Retry finish" : "Finish workout")
                                     Spacer()
                                 }
                             }
                             .accessibilityIdentifier("finish-workout")
                             .disabled(model.isSaving)
+                            if let error = finishError, !showingFinish {
+                                Text(error).foregroundStyle(.red)
+                            }
                         }
 
                         Section {
@@ -534,8 +564,30 @@ struct ActiveWorkoutView: View {
             .sheet(item: $additionTarget) { target in
                 ExercisePickerSheet(model: model, title: "Add extra work after") { id in
                     additionTarget = nil
-                    Task { await addExtraWork(afterItemIndex: target.id, exerciseId: id) }
+                    extraWorkTarget = ExtraWorkTarget(
+                        id: id,
+                        display: model.exerciseCatalogue
+                            .first { $0.id == id }?.display ?? id,
+                        afterItemIndex: target.id
+                    )
                 }
+            }
+            .sheet(item: $extraWorkTarget) { target in
+                ExtraWorkSheet(display: target.display, exerciseId: target.id) { reps, rir in
+                    extraWorkTarget = nil
+                    Task {
+                        await addExtraWork(
+                            afterItemIndex: target.afterItemIndex,
+                            exerciseId: target.id,
+                            repsLow: reps,
+                            repsHigh: reps,
+                            rirTarget: rir
+                        )
+                    }
+                }
+            }
+            .sheet(isPresented: $showingFinish, onDismiss: presentDeferredReport) {
+                finishSheet
             }
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
@@ -563,6 +615,89 @@ struct ActiveWorkoutView: View {
             }) { target in
                 WorkoutReportView(model: model, workoutId: target.id)
             }
+
+    }
+
+    /// The finish questions. They are asked on every finish, so a session is never sent with a
+    /// default effort rating the person never saw; the report opens after this closes.
+    @ViewBuilder
+    private var finishSheet: some View {
+        NavigationStack {
+            Form {
+                Section("Session effort") {
+                    Picker("Session RPE", selection: $rpe) {
+                        Text("Not recorded").tag(Int?.none)
+                        ForEach(1...10, id: \.self) { value in
+                            Text("\(value)").tag(Int?.some(value))
+                        }
+                    }
+                    .disabled(finishLocked)
+                    Picker("Productivity", selection: $productivity) {
+                        Text("Not recorded").tag(Int?.none)
+                        ForEach(1...5, id: \.self) { value in
+                            Text(Self.productivityLabel(value)).tag(Int?.some(value))
+                        }
+                    }
+                    .disabled(finishLocked)
+                }
+                Section("Details") {
+                    LabeledContent("Duration (min)") {
+                        TextField("measured automatically", text: $durationText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .accessibilityIdentifier("finish-duration")
+                            .disabled(finishLocked)
+                    }
+                    TextField("Notes", text: $notes, axis: .vertical)
+                        .lineLimit(2...4)
+                        .disabled(finishLocked)
+                }
+                Section {
+                    if let error = finishError {
+                        Text(error).foregroundStyle(.red)
+                    }
+                    Button {
+                        Task { await finishWorkout() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if model.isSaving {
+                                ProgressView()
+                            } else {
+                                Text(finishLocked ? "Retry finish" : "Finish workout")
+                            }
+                            Spacer()
+                        }
+                    }
+                    .accessibilityIdentifier("confirm-finish")
+                    .disabled(model.isSaving)
+                }
+            }
+            .navigationTitle("Finish session")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showingFinish = false }
+                }
+            }
+        }
+        .interactiveDismissDisabled(model.isSaving)
+    }
+
+    /// Opens the report only once the finish sheet has finished dismissing, so the two
+    /// presentations never contend.
+    private func presentDeferredReport() {
+        guard let id = reportAfterFinish else { return }
+        reportAfterFinish = nil
+        reportTarget = WorkoutReportTarget(id: id)
+    }
+
+    private func finishWorkout() async {
+        guard let workout else {
+            finishError = "No workout is active any more."
+            return
+        }
+        await finish(workout)
     }
 
     private func hideKeyboard() {
@@ -574,103 +709,6 @@ struct ActiveWorkoutView: View {
     private func prepare(_ workout: WorkoutDetail) {
         if exerciseId.isEmpty, let first = exerciseOptions.first {
             exerciseId = first
-        }
-    }
-
-    private func addSet(to workout: WorkoutDetail) async {
-        addError = nil
-        guard let reps = Int(repsText.trimmingCharacters(in: .whitespaces)) else {
-            addError = "Reps are required."
-            return
-        }
-        let load = parseDouble(loadText)
-        if !loadText.trimmingCharacters(in: .whitespaces).isEmpty && load == nil {
-            addError = "Load must be a number."
-            return
-        }
-        let rir = parseInt(rirText)
-        if !rirText.trimmingCharacters(in: .whitespaces).isEmpty && rir == nil {
-            addError = "RIR must be a whole number."
-            return
-        }
-        let velocity = parseDouble(velocityText)
-        if !velocityText.trimmingCharacters(in: .whitespaces).isEmpty
-            && (velocity == nil || (velocity ?? 0) <= 0) {
-            addError = "Velocity must be a positive number."
-            return
-        }
-        let repVelocities: [RepVelocity]?
-        do {
-            repVelocities = try RepVelocityParser.parse(repVelocityText, reps: reps)
-        } catch {
-            addError = error.localizedDescription
-            return
-        }
-        let index = nextSetIndex(for: exerciseId, in: workout)
-        // Unique exercises keep automatic attribution. A repeated exercise is only attributed
-        // when the owner selects the exact plan item; otherwise the safe nil fallback is kept.
-        let planIndex = workout.plan?.resolvedPlanItemIdentity(
-            for: exerciseId,
-            selected: selectedPlanItemIndex
-        )
-        let request = AddSetRequest(
-            exerciseId: exerciseId,
-            loadKg: load,
-            reps: reps,
-            rir: rir,
-            velocityMps: velocity,
-            setIndex: index,
-            planItemIndex: planIndex,
-            repVelocities: repVelocities
-        )
-        let key = addOperation.use(request)
-        let localSetID = UUID().uuidString.lowercased()
-        let completedAt = ExecutionEvent.nowISO()
-        model.recordExecutionEvent(ExecutionEvent(
-            eventType: .setStarted,
-            planItemIndex: planIndex,
-            localSetId: localSetID,
-            payload: [
-                "set_index": .number(Double(index)),
-                "exercise_id": .string(exerciseId),
-            ]
-        ))
-        if await model.addSet(request, idempotencyKey: key) {
-            let savedSet = (model.activeWorkout?.sets ?? []).last {
-                $0.exerciseId == exerciseId
-                    && $0.setIndex == index
-                    && $0.planItemIndex == planIndex
-            }
-            model.recordExecutionEvent(ExecutionEvent(
-                eventType: .setCompleted,
-                occurredAt: completedAt,
-                planItemIndex: planIndex,
-                setId: savedSet?.setId.flatMap { $0 > 0 ? $0 : nil },
-                localSetId: localSetID,
-                payload: [
-                    "set_index": .number(Double(index)),
-                    "exercise_id": .string(exerciseId),
-                ]
-            ))
-            let plannedRest = workout.plan?.items.first {
-                ($0.orderIndex ?? -1) == planIndex
-            }?.restS ?? 120
-            if rir != 6 {
-                model.startRest(
-                    seconds: plannedRest,
-                    planItemIndex: planIndex,
-                    exerciseId: exerciseId
-                )
-            }
-            loadText = ""
-            repsText = ""
-            rirText = ""
-            velocityText = ""
-            repVelocityText = ""
-            addOperation.acknowledged()
-            addError = nil
-        } else {
-            addError = model.mutationError
         }
     }
 
@@ -694,7 +732,18 @@ struct ActiveWorkoutView: View {
         }
     }
 
-    private func addExtraWork(afterItemIndex: Int, exerciseId: String) async {
+    /// Add extra work with the athlete's own reps and RIR.
+    ///
+    /// The 8–12 at RIR 2 the view used to send unconditionally is now only a starting point: the
+    /// added work is the athlete's, and the server records it as authored rather than derived
+    /// (plan O12).
+    private func addExtraWork(
+        afterItemIndex: Int,
+        exerciseId: String,
+        repsLow: Int,
+        repsHigh: Int,
+        rirTarget: Int
+    ) async {
         guard let workout else { return }
         executionError = nil
         let key = UUID().uuidString.lowercased()
@@ -702,9 +751,9 @@ struct ActiveWorkoutView: View {
             workoutId: workout.workoutId,
             afterItemIndex: afterItemIndex,
             exerciseId: exerciseId,
-            repsLow: 8,
-            repsHigh: 12,
-            rirTarget: 2,
+            repsLow: repsLow,
+            repsHigh: repsHigh,
+            rirTarget: rirTarget,
             idempotencyKey: key
         )) {
             executionError = model.mutationError
@@ -735,9 +784,11 @@ struct ActiveWorkoutView: View {
             if model.offlineFinishPending {
                 // No authoritative summary exists until the queued finish syncs. The report
                 // remains reachable from History after that acknowledgement.
+                showingFinish = false
                 dismiss()
             } else {
-                reportTarget = WorkoutReportTarget(id: workout.workoutId)
+                reportAfterFinish = workout.workoutId
+                showingFinish = false
             }
         } else {
             finishAcknowledged = false
@@ -799,10 +850,12 @@ struct ActiveWorkoutView: View {
     }
 }
 
+/// Identifies the execution row a sheet is presented for.
 struct ExecutionTarget: Identifiable {
     let id: Int
 }
 
+/// The searchable picker used to substitute or add an exercise from the server's catalogue.
 private struct ExercisePickerSheet: View {
     @ObservedObject var model: AppModel
     let title: String
@@ -874,6 +927,62 @@ private struct ExercisePickerSheet: View {
             }
             .task { await model.loadExerciseCatalogue() }
             .refreshable { await model.loadExerciseCatalogue(force: true) }
+        }
+    }
+}
+
+/// The exercise chosen for extra work, on its way to the reps and RIR sheet.
+private struct ExtraWorkTarget: Identifiable {
+    let id: String
+    let display: String
+    let afterItemIndex: Int
+}
+
+/// Reps and RIR for one added exercise.
+///
+/// The defaults are a starting point, not a prescription: the athlete decides the work, and the
+/// server records it as authored (plan O12).
+private struct ExtraWorkSheet: View {
+    let display: String
+    let exerciseId: String
+    let onAdd: (Int, Int) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var reps = 8
+    @State private var rir = 2
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Exercise") {
+                    Text(display)
+                }
+                Section("Reps") {
+                    Stepper("\(reps)", value: $reps, in: 1...30)
+                }
+                Section("RIR") {
+                    Stepper(
+                        rir == 0 ? "0 — to failure" : "\(rir) in reserve",
+                        value: $rir,
+                        in: 0...10
+                    )
+                }
+                Section {
+                    Text("The load comes from the catalogued prescription, so this is only the work you chose to add.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Extra work")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Add") { onAdd(reps, rir) }
+                }
+            }
         }
     }
 }

@@ -56,6 +56,7 @@ public enum JSONValue: Codable, Equatable, Sendable {
         return nil
     }
 
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
         switch self {
@@ -110,6 +111,10 @@ public struct TopSetStatus: Codable, Equatable, Sendable {
     }
 }
 
+/// A server-issued prescription for a training date.
+///
+/// The plan is presentation and execution data only. Loads, sets, and top-set
+/// outcomes remain server decisions and must not be recalculated by the client.
 public struct PrescriptionPlan: Codable, Sendable {
     public let forDate: String?
     public let sessionType: String?
@@ -119,6 +124,15 @@ public struct PrescriptionPlan: Codable, Sendable {
     public let issues: [String]?
     /// Frozen top-set outcome; nil for plans issued before the tri-state.
     public let topSet: TopSetStatus?
+    /// Server verdict that every load is real and no check failed. Optional: payloads issued
+    /// before the field have no value, so the client must not read absence as "executable".
+    public let executable: Bool?
+    /// Present when an **active injury** caused the resolver to omit a slot with no eligible
+    /// candidate. The plan is still startable; the client must show what was omitted.
+    public let injuryModified: SessionModification?
+    /// Present when some other empty-pool cause (constraint, preference, suitability, pattern or
+    /// missing candidates) omitted a slot. Same shape; a neutral label, never injury-modified.
+    public let modifiedSession: SessionModification?
 
     public init(
         forDate: String?,
@@ -127,7 +141,10 @@ public struct PrescriptionPlan: Codable, Sendable {
         items: [PrescriptionItem],
         warnings: [String]?,
         issues: [String]?,
-        topSet: TopSetStatus? = nil
+        topSet: TopSetStatus? = nil,
+        executable: Bool? = nil,
+        injuryModified: SessionModification? = nil,
+        modifiedSession: SessionModification? = nil
     ) {
         self.forDate = forDate
         self.sessionType = sessionType
@@ -136,9 +153,30 @@ public struct PrescriptionPlan: Codable, Sendable {
         self.warnings = warnings
         self.issues = issues
         self.topSet = topSet
+        self.executable = executable
+        self.injuryModified = injuryModified
+        self.modifiedSession = modifiedSession
     }
+
+    /// Exercise ids a stored constraint refuses, read from the `CONSTRAINT_VETO:` issues.
+    /// The server writes `CONSTRAINT_VETO:<exercise_id>:<reason>`; nothing else uses the prefix.
+    public var constraintVetoes: [String] {
+        (issues ?? []).compactMap { issue in
+            guard issue.hasPrefix(Self.constraintVetoPrefix) else { return nil }
+            let rest = issue.dropFirst(Self.constraintVetoPrefix.count)
+            return rest.split(separator: ":", maxSplits: 1).first.map(String.init)
+        }
+    }
+
+    /// A recorded constraint forbids part of the plan. The server refuses to start it, so the
+    /// client must not offer the button: the start would only fail with 409.
+    public var blockedByConstraintVeto: Bool { !constraintVetoes.isEmpty }
+
+    static let constraintVetoPrefix = "CONSTRAINT_VETO:"
 }
 
+/// One warm-up set from the plan: the percentage it was derived from, its reps, and the server's
+/// absolute load.
 public struct WarmupSet: Codable, Equatable, Sendable, Identifiable {
     public let percent: Double
     public let reps: Int
@@ -206,6 +244,9 @@ public struct SetGroup: Codable, Sendable, Equatable {
     }
 }
 
+/// One exercise slot in a server-issued plan, including its warm-up ramp and any ordered set
+/// groups. Every load, rep target and rest value is the server's decision; the client displays and
+/// captures them only.
 public struct PrescriptionItem: Codable, Sendable, Identifiable {
     public let orderIndex: Int?
     public let exerciseId: String?
@@ -387,9 +428,15 @@ public struct PlanRequestAck: Decodable {
     public let settings: PlanSettings?
 }
 
+/// The server's structured plan failure. `code` is the machine-readable reason and `suggestions`
+/// lists the recovery options the owner can act on, if any.
 public struct PlanErrorBody: Decodable, Equatable {
     public let code: String
     public let message: String
+    /// Per-session identities and the reason each is unavailable, when the server has them.
+    public let reasons: [String: String]?
+    /// Owner-facing recovery options; empty or absent for failures that have none.
+    public let suggestions: [String]?
 }
 
 /// The authoritative read: status is queued, building, ready, error or none.
@@ -407,15 +454,100 @@ public struct PlansStateResponse: Decodable {
     public let plan: PrescriptionPlan?
     /// The server-built catalogue shipped with the plan; nil for a plan built before it existed.
     public let loadCatalogue: LoadCatalogue?
-    public let readiness: ReadinessScore?
+    /// MOD-ILL-001: the episode state for the plan date, when the server sends it.
+    public let illness: IllnessState?
     public let warnings: [String]?
     public let error: PlanErrorBody?
+
+    public init(
+        status: String,
+        issuedPlanId: String?,
+        executionId: String?,
+        forDate: String?,
+        elapsedSeconds: Int?,
+        requestExpiresAt: String?,
+        planExpiresAt: String?,
+        retryAfterMs: Int?,
+        settings: PlanSettings?,
+        sessionType: String?,
+        plan: PrescriptionPlan?,
+        loadCatalogue: LoadCatalogue?,
+        illness: IllnessState?,
+        warnings: [String]?,
+        error: PlanErrorBody?
+    ) {
+        self.status = status
+        self.issuedPlanId = issuedPlanId
+        self.executionId = executionId
+        self.forDate = forDate
+        self.elapsedSeconds = elapsedSeconds
+        self.requestExpiresAt = requestExpiresAt
+        self.planExpiresAt = planExpiresAt
+        self.retryAfterMs = retryAfterMs
+        self.settings = settings
+        self.sessionType = sessionType
+        self.plan = plan
+        self.loadCatalogue = loadCatalogue
+        self.illness = illness
+        self.warnings = warnings
+        self.error = error
+    }
+
+    private struct LegacyReadiness: Decodable {
+        let illness: IllnessState?
+    }
+
+    /// The server now sends `illness` at the top level. Older servers nested it under the plan
+    /// readiness object; only that episode is read, never a readiness score.
+    private enum CodingKeys: String, CodingKey {
+        case status
+        case issuedPlanId
+        case executionId
+        case forDate
+        case elapsedSeconds
+        case requestExpiresAt
+        case planExpiresAt
+        case retryAfterMs
+        case settings
+        case sessionType
+        case plan
+        case loadCatalogue
+        case illness
+        case warnings
+        case error
+        case legacyReadiness = "readiness"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        status = try container.decode(String.self, forKey: .status)
+        issuedPlanId = try container.decodeIfPresent(String.self, forKey: .issuedPlanId)
+        executionId = try container.decodeIfPresent(String.self, forKey: .executionId)
+        forDate = try container.decodeIfPresent(String.self, forKey: .forDate)
+        elapsedSeconds = try container.decodeIfPresent(Int.self, forKey: .elapsedSeconds)
+        requestExpiresAt = try container.decodeIfPresent(String.self, forKey: .requestExpiresAt)
+        planExpiresAt = try container.decodeIfPresent(String.self, forKey: .planExpiresAt)
+        retryAfterMs = try container.decodeIfPresent(Int.self, forKey: .retryAfterMs)
+        settings = try container.decodeIfPresent(PlanSettings.self, forKey: .settings)
+        sessionType = try container.decodeIfPresent(String.self, forKey: .sessionType)
+        plan = try container.decodeIfPresent(PrescriptionPlan.self, forKey: .plan)
+        loadCatalogue = try container.decodeIfPresent(LoadCatalogue.self, forKey: .loadCatalogue)
+        if let topLevel = try container.decodeIfPresent(IllnessState.self, forKey: .illness) {
+            illness = topLevel
+        } else {
+            illness = try container.decodeIfPresent(
+                LegacyReadiness.self, forKey: .legacyReadiness
+            )?.illness
+        }
+        warnings = try container.decodeIfPresent([String].self, forKey: .warnings)
+        error = try container.decodeIfPresent(PlanErrorBody.self, forKey: .error)
+    }
 
     public static let none = PlansStateResponse(
         status: "none", issuedPlanId: nil, executionId: nil, forDate: nil,
         elapsedSeconds: nil, requestExpiresAt: nil, planExpiresAt: nil, retryAfterMs: nil,
         settings: nil, sessionType: nil, plan: nil,
-        loadCatalogue: nil, readiness: nil, warnings: nil, error: nil
+        loadCatalogue: nil, illness: nil, warnings: nil, error: nil
     )
 
     /// A ready state is the only one that can be previewed and started.
@@ -427,11 +559,56 @@ public struct PlansStateResponse: Decodable {
             sessionType: sessionType ?? plan.sessionType ?? "",
             expiresAt: planExpiresAt ?? "",
             plan: plan,
-            readiness: readiness,
+            illness: illness,
             warnings: warnings ?? [],
             executionID: executionId,
             loadCatalogue: loadCatalogue
         )
+    }
+}
+
+/// A slot the resolver had to omit because no eligible candidate remained. The same shape is
+/// used for `injury_modified` (an active injury caused it) and `modified_session` (another cause).
+public struct SessionModification: Codable, Sendable, Equatable {
+    public let applied: Bool?
+    /// Canonical cause from the server: injury, constraint, preference, suitability, pattern,
+    /// no_candidates or mixed. Nil on notes written before the cause was recorded.
+    public let cause: String?
+    /// Owner-facing label chosen by the server; the client falls back to `cause`.
+    public let label: String?
+    public let omittedSlots: [OmittedSlot]?
+    public let omittedRequiredPatterns: [String]?
+
+    public init(
+        applied: Bool?,
+        cause: String? = nil,
+        label: String? = nil,
+        omittedSlots: [OmittedSlot]?,
+        omittedRequiredPatterns: [String]?
+    ) {
+        self.applied = applied
+        self.cause = cause
+        self.label = label
+        self.omittedSlots = omittedSlots
+        self.omittedRequiredPatterns = omittedRequiredPatterns
+    }
+
+    /// True only when the server attributed the omission to an active injury link.
+    public var isInjuryCaused: Bool { cause == "injury" }
+}
+
+/// One slot the resolver dropped from the plan, with the owner-facing reason and the canonical
+/// cause when the server recorded one.
+public struct OmittedSlot: Codable, Sendable, Equatable {
+    public let slot: String
+    public let reason: String?
+    /// Canonical exclusion cause for this slot, when the server recorded one.
+    public let cause: String?
+
+    public init(slot: String, reason: String?, cause: String? = nil) {
+        self.slot = slot
+        self.reason = reason
+        self.cause = cause
     }
 }
 
@@ -442,7 +619,8 @@ public struct IssuedPlanResponse: Identifiable {
     public let sessionType: String
     public let expiresAt: String
     public let plan: PrescriptionPlan
-    public let readiness: ReadinessScore?
+    /// MOD-ILL-001: the episode state for the plan date, when the server sends it.
+    public let illness: IllnessState?
     public let warnings: [String]
     /// The plan's execution identity. It becomes the workout id when the plan is started.
     public let executionID: String?
@@ -484,6 +662,10 @@ public struct PlanProgress: Equatable {
 
 // MARK: - Workout
 
+/// A canonical server workout with its plan, sets, and session state.
+///
+/// Local optimistic changes may overlay this view, but acknowledged server
+/// workout and set data remain the source of truth.
 public struct WorkoutDetail: Codable, Identifiable {
     public let workoutId: String
     public let prescriptionId: String?
@@ -496,8 +678,9 @@ public struct WorkoutDetail: Codable, Identifiable {
     public let elapsedSeconds: Int?
     public let sessionRpe: Double?
     public let startedAt: String?
-    /// Who owns this session. Missing means ownership cannot be confirmed, which is never
-    /// permission to write.
+    /// The device that started this session (provenance only, not an ownership gate).
+    /// Missing means the start device cannot be confirmed; pairing membership is validated
+    /// separately.
     public let ownerDeviceId: String?
     /// The session's plan revision, as returned by the server on reads and plan edits.
     public let planRevision: Int?
@@ -561,7 +744,9 @@ public struct WorkoutDetail: Codable, Identifiable {
     }
 }
 
-public struct WorkoutSet: Codable, Identifiable {
+/// One performed set on a canonical workout. A server `setId` is authoritative; a negative id marks
+/// a set the client added optimistically and the server has not acknowledged yet.
+public struct WorkoutSet: Codable, Identifiable, Sendable, Equatable {
     public let setId: Int?
     public let exerciseId: String
     public let setIndex: Int?
@@ -608,6 +793,33 @@ public struct WorkoutSet: Codable, Identifiable {
         self.originDeviceId = originDeviceId
     }
 
+    /// The same set with a correction applied, keeping its identity and provenance.
+    ///
+    /// A correction is a full snapshot of the four fields the server records, so replaying it
+    /// cannot half-apply a change (plan §22.5 P1).
+    public func corrected(
+        loadKg: Double?,
+        reps: Int?,
+        rir: Int?,
+        velocity: Double?
+    ) -> WorkoutSet {
+        WorkoutSet(
+            setId: setId,
+            exerciseId: exerciseId,
+            setIndex: setIndex,
+            planItemIndex: planItemIndex,
+            loadKg: loadKg,
+            reps: reps,
+            rir: rir,
+            velocity: velocity,
+            source: source,
+            repsDetail: repsDetail,
+            repSummary: repSummary,
+            substitutesPlanItemIndex: substitutesPlanItemIndex,
+            originDeviceId: originDeviceId
+        )
+    }
+
     public var id: String { "\(setId ?? 0)-\(exerciseId)-\(setIndex ?? 0)" }
 
     public var isPendingLocal: Bool { (setId ?? 0) < 0 }
@@ -630,20 +842,24 @@ public struct WorkoutSet: Codable, Identifiable {
     }
 }
 
-public struct WorkoutRep: Codable, Identifiable {
+/// A single rep's measured bar velocity within a set.
+public struct WorkoutRep: Codable, Identifiable, Sendable, Equatable {
     public let repIndex: Int
     public let velocityMps: Double
 
     public var id: Int { repIndex }
 }
 
-public struct WorkoutRepDetail: Codable {
+/// The per-rep velocity detail attached to a set, with its capture source and batch identity.
+public struct WorkoutRepDetail: Codable, Sendable, Equatable {
     public let reps: [WorkoutRep]
     public let source: String?
     public let batchId: String?
 }
 
-public struct WorkoutRepSummary: Codable {
+/// The server's velocity summary for a set: rep count, first and last velocity, spread, and the
+/// measured velocity loss.
+public struct WorkoutRepSummary: Codable, Sendable, Equatable {
     public let count: Int
     public let first: Double
     public let last: Double
@@ -654,6 +870,7 @@ public struct WorkoutRepSummary: Codable {
     public let lossPct: Double?
 }
 
+/// The owner's form-quality rating for one exercise in a workout, with an optional note.
 public struct WorkoutForm: Codable, Identifiable {
     public let formId: Int?
     public let workoutId: String?
@@ -674,22 +891,28 @@ public struct WorkoutForm: Codable, Identifiable {
 
 // MARK: - Progress
 
+/// The Progress read for a date: coverage, e1RM performance, per-pattern volume, back state,
+/// symptom rows and attendance. Every value is server-computed for display.
 public struct ProgressResponse: Decodable {
     public let onDate: String
     public let coverage: ProgressCoverage
     public let performance: ProgressPerformance
     public let volume: [ProgressVolume]
     public let back: ProgressBack
+    public let symptoms: [ProgressSymptom]?
     public let attendance: ProgressAttendance
     public let note: String?
 }
 
+/// How much of the period carries an sRPE value, as counts and a percentage.
 public struct ProgressCoverage: Decodable {
     public let sessions: Int
     public let withSrpe: Int
     public let pct: Double
 }
 
+/// The e1RM performance series for the period, with the latest point, its median ratio and the
+/// number of lifts behind it.
 public struct ProgressPerformance: Decodable {
     public let points: [ProgressPoint]
     public let latest: ProgressPoint?
@@ -697,6 +920,7 @@ public struct ProgressPerformance: Decodable {
     public let n: Int
 }
 
+/// One dated performance ratio and the number of lifts it was computed from.
 public struct ProgressPoint: Decodable, Identifiable {
     public let date: String
     public let ratio: Double
@@ -705,6 +929,8 @@ public struct ProgressPoint: Decodable, Identifiable {
     public var id: String { date }
 }
 
+/// One movement pattern's average volume against its MRV landmark. `mrv` is nil for an untargeted
+/// pattern, which is a different statement from a zero landmark.
 public struct ProgressVolume: Decodable, Identifiable {
     public let pattern: String
     public let average: Double
@@ -715,11 +941,29 @@ public struct ProgressVolume: Decodable, Identifiable {
     public var id: String { pattern }
 }
 
+/// The recorded back-condition level and its date. A nil level means the server has no reading,
+/// not that the owner is healthy.
 public struct ProgressBack: Decodable {
     public let level: Int?
     public let date: String?
 }
 
+/// One non-zero symptom reading for the Progress list.
+///
+/// The server picks the rows and supplies the display labels; the client only formats them.
+public struct ProgressSymptom: Decodable, Identifiable {
+    public let logId: Int
+    public let date: String
+    public let region: String
+    public let regionLabel: String
+    public let level: Int
+    public let severity: String
+
+    public var id: Int { logId }
+}
+
+/// Attendance for the period: completed sessions against the target, as counts and a percentage.
+/// `target` and `pct` are nil when the server has no target to compare against.
 public struct ProgressAttendance: Decodable {
     public let weeks: Int
     public let from: String
@@ -731,6 +975,7 @@ public struct ProgressAttendance: Decodable {
 }
 
 
+/// Validation failures from `RepVelocityParser`, each with an owner-facing description.
 public enum RepVelocityParseError: LocalizedError, Equatable {
     case invalidNumber(String)
     case tooMany(reps: Int, provided: Int)
@@ -745,6 +990,8 @@ public enum RepVelocityParseError: LocalizedError, Equatable {
     }
 }
 
+/// Parses typed per-rep velocity text into `RepVelocity` values, rejecting non-positive numbers and
+/// more entries than the set has reps.
 public enum RepVelocityParser {
     /// Parse comma/space-separated m/s values for reps 1..n. Blank input means no detail.
     public static func parse(_ text: String, reps: Int) throws -> [RepVelocity]? {
@@ -770,32 +1017,123 @@ public enum RepVelocityParser {
 
 // MARK: - Requests
 
-public struct ReadinessWriteRequest: Encodable, Equatable {
-    public let values: [String: Double]
-    public let note: String?
-
-    public init(values: [String: Double], note: String?) {
-        self.values = values
-        self.note = note
-    }
-}
-
+/// The plan-build request: confirmations, an optional scheduled-deload decision, the session
+/// settings, and one explicit illness choice when an episode is active.
 public struct IssuePrescriptionRequest: Encodable {
-    public let readinessAck: Bool
     public let confirmations: [String: Bool]?
+    public let scheduledDeloadDecision: ScheduledDeloadDecisionRequest?
     public let settings: PlanSettings?
+    /// MOD-ILL-001: an active illness episode needs one explicit choice. Recovery builds the
+    /// reduced-volume session; the acknowledgement builds the normal plan.
+    public let illnessRecovery: Bool?
+    public let illnessAck: Bool?
 
     public init(
-        readinessAck: Bool,
         confirmations: [String: Bool]?,
-        settings: PlanSettings?
+        settings: PlanSettings?,
+        scheduledDeloadDecision: ScheduledDeloadDecisionRequest? = nil,
+        illnessRecovery: Bool? = nil,
+        illnessAck: Bool? = nil
     ) {
-        self.readinessAck = readinessAck
         self.confirmations = confirmations
         self.settings = settings
+        self.scheduledDeloadDecision = scheduledDeloadDecision
+        self.illnessRecovery = illnessRecovery
+        self.illnessAck = illnessAck
     }
 }
 
+/// An illness episode write, addressed by the action the owner chose.
+public struct IllnessWriteRequest: Encodable {
+    public let action: String
+
+    public init(action: String) {
+        self.action = action
+    }
+}
+
+/// The server's illness episode state after a write.
+public struct IllnessResponse: Decodable {
+    public let illness: IllnessState
+}
+
+/// Acknowledgement for a decision recorded from Today, outside a plan request.
+public struct ScheduledDeloadDecisionAck: Decodable, Equatable, Sendable {
+    public let ok: Bool?
+    public let decisionId: Int?
+    public let eventId: String?
+    public let decision: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case ok
+        case decisionId = "decision_id"
+        case eventId = "event_id"
+        case decision
+    }
+}
+
+/// Move the scheduled deload week to a chosen date (re-anchors the cycle).
+public struct ScheduledDeloadPostponeRequest: Encodable, Equatable, Sendable {
+    public let eventId: String
+    public let postponedUntil: String
+
+    public init(eventId: String, postponedUntil: String) {
+        self.eventId = eventId
+        self.postponedUntil = postponedUntil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case eventId = "event_id"
+        case postponedUntil = "postponed_until"
+    }
+}
+
+/// Acknowledgement of a postponed scheduled deload, echoing the event and its new date.
+public struct ScheduledDeloadPostponeAck: Decodable, Equatable, Sendable {
+    public let ok: Bool?
+    public let eventId: String?
+    public let postponedUntil: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case ok
+        case eventId = "event_id"
+        case postponedUntil = "postponed_until"
+    }
+}
+
+/// A decision on one scheduled deload event. `expectedDecisionId` carries the
+/// optimistic-concurrency guard and is encoded as an explicit null when absent.
+public struct ScheduledDeloadDecisionRequest: Encodable, Equatable, Sendable {
+    public let eventId: String
+    public let decision: String
+    public let expectedDecisionId: Int?
+
+    public init(eventId: String, decision: String, expectedDecisionId: Int?) {
+        self.eventId = eventId
+        self.decision = decision
+        self.expectedDecisionId = expectedDecisionId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case eventId
+        case decision
+        case expectedDecisionId
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(eventId, forKey: .eventId)
+        try container.encode(decision, forKey: .decision)
+        if let expectedDecisionId {
+            try container.encode(expectedDecisionId, forKey: .expectedDecisionId)
+        } else {
+            try container.encodeNil(forKey: .expectedDecisionId)
+        }
+    }
+}
+
+/// A start request for an issued plan. `executionId` binds the workout id, and `startedAt` carries
+/// the athlete's recorded start when the start came from a cached plan while offline.
 public struct StartWorkoutRequest: Codable, Equatable {
     public let issuedPlanId: String
     /// The plan's execution identity; it binds the workout id. Omitted by older clients.
@@ -810,6 +1148,7 @@ public struct StartWorkoutRequest: Codable, Equatable {
     }
 }
 
+/// One rep's bar velocity submitted with a set.
 public struct RepVelocity: Codable, Equatable, Sendable, Identifiable {
     public let repIndex: Int
     public let velocityMps: Double
@@ -822,6 +1161,8 @@ public struct RepVelocity: Codable, Equatable, Sendable, Identifiable {
     public var id: Int { repIndex }
 }
 
+/// A request to add one performed set, including its attribution to a plan slot and any per-rep
+/// velocities. `originDeviceId` names the capturing device and is validated against the pairing.
 public struct AddSetRequest: Codable, Equatable {
     public let exerciseId: String
     public let loadKg: Double?
@@ -896,6 +1237,7 @@ public struct AddSetRequest: Codable, Equatable {
     }
 }
 
+/// A form-quality rating for one exercise in a workout.
 public struct FormRatingRequest: Codable, Equatable {
     public let exerciseId: String
     public let rating: Int
@@ -908,6 +1250,7 @@ public struct FormRatingRequest: Codable, Equatable {
     }
 }
 
+/// A request to remove one set by its server id.
 public struct RemoveSetRequest: Codable, Equatable {
     public let setId: Int
 
@@ -940,6 +1283,8 @@ public struct UpdateSetRequest: Codable, Equatable {
     }
 }
 
+/// A request to finish a workout. `pendingDevices` names devices whose events had not arrived; a
+/// non-empty list opens the server's late-reconciliation window.
 public struct CompleteWorkoutRequest: Codable, Equatable {
     public let sessionRpe: Double?
     public let notRecorded: Bool
@@ -982,6 +1327,7 @@ public struct CompleteWorkoutRequest: Codable, Equatable {
     }
 }
 
+/// Names the device whose late events a reconciliation read should wait for.
 public struct ReconciliationDeviceRequest: Encodable, Equatable {
     public let deviceId: String
 
@@ -990,16 +1336,24 @@ public struct ReconciliationDeviceRequest: Encodable, Equatable {
     }
 }
 
+/// The reconciliation state the server reports after a late-device registration.
 public struct WorkoutReconciliationResponse: Decodable, Equatable {
     public let reconciliation: WorkoutReconciliation
 }
 
+/// A request with no body, sent where the route still expects a JSON object.
 public struct EmptyRequest: Encodable {
+    public init() {}
+}
+
+/// A response whose body the client does not need. Unknown JSON keys are ignored.
+public struct EmptyResponse: Decodable {
     public init() {}
 }
 
 // MARK: - Exercise catalogue and plan edits (R8)
 
+/// One exercise the owner may substitute into a plan slot.
 public struct ExerciseOption: Codable, Identifiable, Equatable {
     public let id: String
     public let display: String
@@ -1012,10 +1366,13 @@ public struct ExerciseOption: Codable, Identifiable, Equatable {
     }
 }
 
+/// The substitution catalogue the server offers for plan edits.
 public struct ExerciseCatalogueResponse: Decodable {
     public let exercises: [ExerciseOption]
 }
 
+/// A selectable occurrence of one exercise in a plan. `index` is the display position, while
+/// `identity` is the stable value the server expects back.
 public struct PlanItemChoice: Identifiable {
     public let index: Int
     public let identity: Int

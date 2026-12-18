@@ -100,5 +100,65 @@ final class WatchRelayTests: XCTestCase {
         )
         XCTAssertTrue(relay.requests.isEmpty)
     }
+
+    func testRetryableRelayFailureIsATransportFailure() async throws {
+        let relay = RecordingRelay()
+        relay.response = WatchRelayResponse(
+            requestId: "request-1",
+            ok: false,
+            errorMessage: "Could not reach the Home Server.",
+            retryable: true
+        )
+        let client = IOSAPIClient(transport: StubTransport { _ in
+            (200, Data(Fixtures.workoutWithSet.utf8))
+        })
+        client.relay = relay
+        client.requiresPhoneRelay = true
+        let session = IOSSession(
+            baseURL: URL(string: "http://home.local:8000")!,
+            token: "watch-token"
+        )
+
+        do {
+            _ = try await client.startWorkout(
+                issuedPlanId: "plan-1", session: session, idempotencyKey: "start-key"
+            )
+            XCTFail("expected the phone relay failure to throw")
+        } catch let error as APIError {
+            guard case .transport = error else {
+                return XCTFail("expected a transport failure, got \(error)")
+            }
+        }
+    }
+
+    func testNonRetryableRelayFailureStaysAServerConflict() async throws {
+        let relay = RecordingRelay()
+        relay.response = WatchRelayResponse(
+            requestId: "request-1",
+            ok: false,
+            errorMessage: "The plan slot moved.",
+            retryable: false
+        )
+        let client = IOSAPIClient(transport: StubTransport { _ in
+            (200, Data(Fixtures.workoutWithSet.utf8))
+        })
+        client.relay = relay
+        client.requiresPhoneRelay = true
+        let session = IOSSession(
+            baseURL: URL(string: "http://home.local:8000")!,
+            token: "watch-token"
+        )
+
+        do {
+            _ = try await client.startWorkout(
+                issuedPlanId: "plan-1", session: session, idempotencyKey: "start-key"
+            )
+            XCTFail("expected the phone relay failure to throw")
+        } catch let error as APIError {
+            guard case .server(_, let code, _, _, _) = error, code == "relay_failed" else {
+                return XCTFail("expected a relay conflict, got \(error)")
+            }
+        }
+    }
 }
 

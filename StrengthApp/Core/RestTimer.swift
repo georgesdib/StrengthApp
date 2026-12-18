@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import StrengthCore
 
+/// The outcome of one rest interval, recorded as an execution event by `AppModel`.
 struct RestTimerResult: Equatable {
     let startedAt: Date
     let endedAt: Date
@@ -89,10 +90,11 @@ final class RestTimerModel: ObservableObject {
         self.workoutId = workoutId
         persist()
         RestNotificationManager.shared.scheduleRestEnd(after: remainingSeconds)
-        RestLiveActivityController.shared.start(
+        WorkoutLiveActivityController.shared.startRest(
+            source: .phone,
             endDate: end,
-            exerciseId: exerciseId,
-            workoutId: workoutId
+            exerciseLabel: WorkoutLiveActivityController.label(forExerciseId: exerciseId),
+            workoutId: workoutId ?? ""
         )
         startTicker()
     }
@@ -131,9 +133,10 @@ final class RestTimerModel: ObservableObject {
         isComplete = false
         remainingSeconds = max(0, Int(end.timeIntervalSince(now).rounded(.up)))
         RestNotificationManager.shared.scheduleRestEnd(after: remainingSeconds)
-        RestLiveActivityController.shared.start(
+        WorkoutLiveActivityController.shared.startRest(
+            source: .phone,
             endDate: end,
-            exerciseId: exerciseId,
+            exerciseLabel: WorkoutLiveActivityController.label(forExerciseId: exerciseId),
             workoutId: workoutId
         )
         startTicker()
@@ -174,7 +177,12 @@ final class RestTimerModel: ObservableObject {
         isComplete = false
         persist()
         RestNotificationManager.shared.scheduleRestEnd(after: remainingSeconds)
-        RestLiveActivityController.shared.update(endDate: self.endDate!, exerciseId: exerciseId)
+        WorkoutLiveActivityController.shared.startRest(
+            source: .phone,
+            endDate: self.endDate!,
+            exerciseLabel: WorkoutLiveActivityController.label(forExerciseId: exerciseId),
+            workoutId: workoutId ?? ""
+        )
         onExtend?(seconds)
     }
 
@@ -184,7 +192,8 @@ final class RestTimerModel: ObservableObject {
     func finish(
         outcome: String = "completed",
         reason: String? = nil,
-        endedAt: Date = Date()
+        endedAt: Date = Date(),
+        keepRestAlert: Bool = false
     ) -> RestTimerResult? {
         guard let startedAt, let prescribedSeconds else { return nil }
         let result = RestTimerResult(
@@ -198,14 +207,21 @@ final class RestTimerModel: ObservableObject {
             exerciseId: exerciseId,
             reason: reason
         )
-        dismiss()
+        dismiss(clearRestAlert: !keepRestAlert)
         onFinish?(result)
         return result
     }
 
-    func dismiss() {
-        RestNotificationManager.shared.cancel()
-        RestLiveActivityController.shared.end()
+    /// Clears the interval. A kept alert means the timer reached its own end, so the notification
+    /// the system just delivered stays visible instead of flashing out of existence; only an
+    /// explicit end cancels it.
+    func dismiss(clearRestAlert: Bool = true) {
+        if clearRestAlert {
+            RestNotificationManager.shared.cancel()
+        }
+        // The card is workout-scoped: the rest is over, but the session is not. The workout's
+        // finish/abandon path ends the activity itself.
+        WorkoutLiveActivityController.shared.setActive(source: .phone)
         RestActivityStore.clear(from: defaults)
         clearPublishedState()
     }
@@ -286,15 +302,16 @@ final class RestTimerModel: ObservableObject {
             isComplete = true
             ticker?.cancel()
             ticker = nil
-            RestNotificationManager.shared.completeInApp()
+            RestNotificationManager.shared.completeNaturally()
             // Finish centrally so a rest that ends on Today is recorded and dismissed too.
-            _ = finish(outcome: "completed", endedAt: endDate)
+            _ = finish(outcome: "completed", endedAt: endDate, keepRestAlert: true)
         } else {
             remainingSeconds = remaining
         }
     }
 }
 
+/// The compact rest countdown shown above the tab shell, visible from any screen.
 struct RestTimerBar: View {
     @ObservedObject var timer: RestTimerModel
 

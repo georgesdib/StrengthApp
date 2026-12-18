@@ -44,6 +44,7 @@ struct WorkoutReportView: View {
                 }
             }
         }
+        .sceneConfirmationAlert()
     }
 
     private var unavailable: some View {
@@ -83,6 +84,18 @@ struct WorkoutReportView: View {
                     Button("Refresh now") { Task { await load(silent: true) } }
                         .font(.footnote)
                         .accessibilityIdentifier("reconciliation-refresh")
+                }
+                if let notice = model.healthKitWorkoutNotice,
+                   notice.workoutID == workoutId {
+                    Label(
+                        "Not saved to Apple Health",
+                        systemImage: "heart.slash"
+                    )
+                    .foregroundStyle(notice.isFailure ? .red : .orange)
+                    .accessibilityIdentifier("healthkit-workout-notice")
+                    Text(notice.message)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
 

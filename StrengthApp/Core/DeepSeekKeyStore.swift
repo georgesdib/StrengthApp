@@ -1,6 +1,7 @@
 import Foundation
 import Security
 
+/// Keychain failures from reading, saving, or deleting the DeepSeek API key.
 enum DeepSeekKeychainError: LocalizedError {
     case status(OSStatus)
     var errorDescription: String? {
@@ -10,6 +11,7 @@ enum DeepSeekKeychainError: LocalizedError {
     }
 }
 
+/// Storage seam for the DeepSeek API key, so settings can be exercised without the Keychain.
 protocol DeepSeekKeyStoring {
     func load() throws -> String?
     func save(_ key: String) throws

@@ -2,6 +2,10 @@ import StrengthCore
 import StrengthIntents
 import SwiftUI
 
+/// The Apple Watch application entry point.
+///
+/// It connects session, Today, and execution controllers, then bridges live
+/// state to watch intents and mirrors rest or status updates to the phone.
 @main
 struct StrengthWatchApp: App {
     @StateObject private var session: WatchSessionController
@@ -15,6 +19,7 @@ struct StrengthWatchApp: App {
         let session = WatchSessionController()
         let execution = WatchExecutionController(
             relay: session,
+            handoff: session,
             onCredentialsMissing: { session.markCredentialsMissing() }
         )
         let today = WatchTodayController(
@@ -31,15 +36,43 @@ struct StrengthWatchApp: App {
         session.onExecutionPayload = { [weak execution] in
             execution?.applyRemotePayload($0)
         }
+        session.onSessionEnd = { [weak execution] end in
+            Task { await execution?.applyRemoteSessionEnd(end) }
+        }
+        session.onHandoffAck = { [weak execution] ack in
+            Task { await execution?.applyHandoffAck(ack) }
+        }
+        session.onHandoffCapabilityChanged = { [weak execution] supported in
+            execution?.handoffCapabilityChanged(supported: supported)
+        }
+        session.onHealthFallbackSaved = { [weak execution] workoutID in
+            Task {
+                await execution?.applyRemoteHealthFallbackSaved(workoutID: workoutID)
+            }
+        }
         session.onPlanCache = { [weak execution, weak today] cache in
             execution?.applyPlanCache(cache)
             today?.applyPlanCache(cache)
         }
+        // A ready plan read from the watch's own server session is persisted and handed to the
+        // execution engine immediately, so Start uses the local-first path in this launch too.
+        today.onPlanCache = { [weak execution] cache in
+            execution?.applyPlanCache(cache)
+        }
+        today.onPlanCacheCleared = { [weak execution] in
+            execution?.clearPlanSnapshot()
+        }
         execution.phoneReachable = { [weak session] in
             session?.isPhoneReachable ?? false
         }
+        session.onPhoneReachable = { [weak execution] in
+            Task { await execution?.phoneBecameReachable() }
+        }
         execution.onStatusChanged = { [weak session] status in
             session?.sendStatus(status)
+        }
+        execution.onHealthUnsaved = { [weak session] report in
+            session?.sendHealthUnsaved(report)
         }
         // A rest that starts on the wrist is mirrored on the phone as a Live Activity.
         execution.onRestChanged = { [weak session] snapshot in

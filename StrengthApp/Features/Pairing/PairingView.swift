@@ -1,7 +1,9 @@
 import SwiftUI
 import StrengthCore
 
+/// The unpaired screen: paste the server address and pairing code, then record this device.
 struct PairingView: View {
+    /// The pairing form fields that can receive keyboard focus.
     private enum Field: Hashable {
         case server
         case code

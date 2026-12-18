@@ -58,50 +58,96 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.pairingError, APIError.forbidden.errorDescription)
     }
 
-    func testCachedReadinessSchemaIsAvailableOfflineAndAbsenceUsesTheFallback() throws {
+    func testAStoredPairingIsRecoveredWhenTheKeychainBecomesReadable() async {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = PairedStore(defaults: defaults)
         store.serverURL = "http://127.0.0.1:8000"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        // The token is still on the device; only the pre-unlock read fails.
+        let tokens = LockableTokenStore(token: "token-abc", isLocked: true)
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport),
+            tokens: tokens,
+            store: store
+        )
 
-        let cacheURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("readiness-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: cacheURL) }
-        let cache = ReadinessSchemaCache(fileURL: cacheURL)
-        let schema = ReadinessSchema(
-            registryId: 9,
-            effectiveFrom: "2026-11-24",
-            schemaVersion: 1,
-            minCoreFields: 2,
-            requireAnyOf: ["mood"],
-            wearableWeight: 0.2,
-            metrics: ReadinessSchema.fallback.metrics
-        )
-        try cache.save(serverURL: "http://127.0.0.1:8000", schema: schema)
+        await model.onLaunch()
 
-        let cachedModel = AppModel(
-            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
-            tokens: InMemoryTokenStore(),
-            store: store,
-            readinessSchemaCache: cache
-        )
-        XCTAssertEqual(cachedModel.readinessSchema.registryId, 9)
-        XCTAssertEqual(cachedModel.readinessSchemaSource, .cache)
+        XCTAssertEqual(model.phase, .pairing)
+        XCTAssertEqual(tokens.token, "token-abc", "a locked read must not delete the credential")
 
-        let fallbackURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("readiness-\(UUID().uuidString).json")
-        let fallbackModel = AppModel(
-            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
-            tokens: InMemoryTokenStore(),
-            store: store,
-            readinessSchemaCache: ReadinessSchemaCache(fileURL: fallbackURL)
+        tokens.isLocked = false
+        await model.appBecameActive()
+
+        XCTAssertEqual(model.phase, .paired)
+        XCTAssertNil(model.pairingError)
+        XCTAssertEqual(store.device?.deviceID, "device-1")
+    }
+
+    func testTodaySummaryFactsCarryTheSessionCompletedToday() async {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PairedStore(defaults: defaults)
+        store.serverURL = "http://127.0.0.1:8000"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        let tokens = InMemoryTokenStore(token: "token-abc")
+        let history = #"""
+        {
+          "total": 1,
+          "limit": 50,
+          "offset": 0,
+          "sessions": [
+            {
+              "session_id": "session-1",
+              "occurred_on": "2026-11-07",
+              "session_type": "lower",
+              "workout_label": "Lower",
+              "set_count": 20,
+              "working_set_count": 18,
+              "tonnage_kg": 5420,
+              "duration_min": 52,
+              "main_lifts": ["competition_squat", "bench_press"]
+            }
+          ]
+        }
+        """#
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            case "/api/ios/v1/history":
+                return (200, Data(history.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport),
+            tokens: tokens,
+            store: store
         )
-        XCTAssertNil(fallbackModel.readinessSchema.registryId)
-        XCTAssertEqual(fallbackModel.readinessSchemaSource, .fallback)
-        XCTAssertEqual(
-            fallbackModel.readinessSchema.enabledMetrics.map(\.key),
-            ReadinessSchema.fallback.enabledMetrics.map(\.key)
-        )
+        await model.onLaunch()
+
+        let facts = await model.todaySummaryFacts()
+
+        let completed = try? XCTUnwrap(facts.completedWorkout)
+        XCTAssertTrue(completed?.contains("18 working sets") == true, completed ?? "nil")
+        XCTAssertTrue(completed?.contains("5420 kg tonnage") == true, completed ?? "nil")
+        XCTAssertTrue(completed?.contains("52 min") == true, completed ?? "nil")
+        XCTAssertTrue(completed?.contains("Competition Squat") == true, completed ?? "nil")
     }
 
     func testPairStoresTheTokenAndLoadsToday() async {
@@ -313,8 +359,8 @@ final class AppModelTests: XCTestCase {
         )
 
         XCTAssertTrue(recorded)
-        XCTAssertEqual(model.pendingExecutionChanges.count, 1)
-        XCTAssertEqual(model.pendingExecutionChanges.first?.targetId, "workout-1")
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.executionChange])
+        XCTAssertEqual(model.pendingOfflineOperations.first?.workoutId, "workout-1")
         XCTAssertNil(model.executionChangeRejection)
         XCTAssertEqual(model.effectiveExecutionView.substitutions.count, 1)
         XCTAssertEqual(model.effectiveExecutionView.substitutions.first?.localState, "pending")
@@ -335,7 +381,7 @@ final class AppModelTests: XCTestCase {
             }
         }
         let journal = MutationJournal(fileURL: FileManager.default.temporaryDirectory
-            .appendingPathComponent("execution-change-(UUID().uuidString).json"))
+            .appendingPathComponent("execution-change-\(UUID().uuidString).json"))
         let (model, suite) = executionChangeModel(transport: transport, journal: journal)
         defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
 
@@ -347,10 +393,123 @@ final class AppModelTests: XCTestCase {
             idempotencyKey: "change-rejected"
         )
 
-        XCTAssertFalse(recorded)
+        XCTAssertTrue(recorded, "the change is durable before the drain asks the server")
+        await model.syncOfflineCapture()
         XCTAssertEqual(model.effectiveExecutionView.substitutions.first?.localState, "rejected")
         XCTAssertTrue(model.executionRows.contains { $0.change?.localState == "rejected" })
         XCTAssertNotNil(model.mutationError)
+    }
+
+    func testDiscardingAPendingExecutionChangeRemovesItsOptimisticRow() async throws {
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            case "/api/ios/v1/workouts/workout-1/execution":
+                throw URLError(.notConnectedToInternet)
+            default:
+                return (404, Data())
+            }
+        }
+        let journal = MutationJournal(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("execution-change-\(UUID().uuidString).json"))
+        let (model, suite) = executionChangeModel(transport: transport, journal: journal)
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        let recorded = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            planItemIndex: 0,
+            exerciseId: "bench_press",
+            idempotencyKey: "change-discard-pending"
+        )
+        XCTAssertTrue(recorded)
+        let operation = try XCTUnwrap(model.pendingOfflineOperations.first)
+
+        _ = await model.discardOfflineOperation(operation.operationId)
+
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertTrue(model.effectiveExecutionView.substitutions.isEmpty)
+        XCTAssertFalse(model.executionRows.contains { $0.change != nil })
+    }
+
+    func testDiscardingARejectedExecutionChangeRevertsTheRow() async {
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            case "/api/ios/v1/workouts/workout-1/execution":
+                return (409, Data(#"{"error":"already substituted","code":"execution_change_conflict"}"#.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let journal = MutationJournal(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("execution-change-\(UUID().uuidString).json"))
+        let (model, suite) = executionChangeModel(transport: transport, journal: journal)
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        _ = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            planItemIndex: 0,
+            exerciseId: "bench_press",
+            idempotencyKey: "change-discard-rejected"
+        )
+        await model.syncOfflineCapture()
+        XCTAssertEqual(model.rejectedExecutionChanges.count, 1)
+
+        await model.discardRejectedExecutionChanges()
+
+        XCTAssertNil(model.executionChangeRejection)
+        XCTAssertTrue(model.rejectedExecutionChanges.isEmpty)
+        XCTAssertTrue(model.effectiveExecutionView.substitutions.isEmpty)
+        XCTAssertFalse(model.executionRows.contains { $0.change?.localState == "rejected" })
+    }
+
+    func testAppBecameActiveReplaysAPendingExecutionChange() async {
+        var offline = true
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            case "/api/ios/v1/workouts/workout-1/execution":
+                if offline { throw URLError(.notConnectedToInternet) }
+                return (200, Data(executionChangeResponse.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let journal = MutationJournal(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent("execution-change-\(UUID().uuidString).json"))
+        let (model, suite) = executionChangeModel(transport: transport, journal: journal)
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        let recorded = await model.recordExecutionChange(
+            workoutId: "workout-1",
+            planItemIndex: 0,
+            exerciseId: "bench_press",
+            idempotencyKey: "change-activation"
+        )
+        XCTAssertTrue(recorded)
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.executionChange])
+
+        offline = false
+        await model.appBecameActive()
+
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertEqual(
+            model.effectiveExecutionView.substitutions.first?.exerciseId,
+            "bench_press"
+        )
+        XCTAssertNil(model.executionChangeRejection)
     }
 
     func testReplayedExecutionChangePushesThePlanAndFlagsOffPlanSets() async throws {
@@ -389,6 +548,331 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(payload.workoutId, "workout-1")
         XCTAssertEqual(payload.planRevision, 1)
         XCTAssertEqual(payload.execution?.substitutions.first?.exerciseId, "bench_press")
+    }
+
+    func testSavingASetPushesTheServerSetToTheWatch() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        let addedSets = #"[{"set_id":7,"exercise_id":"competition_squat","set_index":1,"plan_item_index":0,"load_kg":100.0,"reps":5,"rir":2,"source":"device"}]"#
+        let addedWorkout = Fixtures.watchOwnedWorkout.replacingOccurrences(
+            of: #""sets": [],"#,
+            with: #""sets": "# + addedSets + #","#
+        )
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            case "/api/ios/v1/workouts/workout-1/sets":
+                return (200, Data(addedWorkout.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        let saved = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat",
+                loadKg: 100,
+                reps: 5,
+                rir: 2,
+                velocityMps: nil,
+                setIndex: 1,
+                planItemIndex: 0
+            ),
+            idempotencyKey: "set-7"
+        )
+        XCTAssertTrue(saved)
+        await model.syncOfflineCapture()
+
+        // The wrist mirrors the session: a phone set must reach it without waiting for its next
+        // foreground refresh.
+        let payloads = connectivity.userInfos
+            .compactMap { $0["execution"] as? String }
+            .compactMap(RemoteExecutionPayload.decode)
+        let pushed = try XCTUnwrap(payloads.last)
+        XCTAssertEqual(pushed.sets?.map(\.setId), [7])
+        XCTAssertEqual(pushed.sets?.first?.loadKg, 100)
+        XCTAssertEqual(pushed.sets?.first?.reps, 5)
+    }
+
+
+    func testRemovingASetPushesTheRemovalAndPersistsIt() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday(staleSet: true).utf8))
+            case "/api/ios/v1/workouts/workout-1/remove-set":
+                return (200, Data(Fixtures.watchOwnedWorkout.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        let setId = try XCTUnwrap(model.activeWorkout?.sets?.first?.setId)
+        let removed = await model.removeSet(
+            workoutId: "workout-1", setId: setId, idempotencyKey: "remove-1"
+        )
+        XCTAssertTrue(removed)
+        await model.syncOfflineCapture()
+        XCTAssertEqual(model.offlineCapture?.removedServerSetIds, [setId])
+
+        let pushed = try XCTUnwrap(
+            connectivity.userInfos
+                .compactMap { $0["execution"] as? String }
+                .compactMap(RemoteExecutionPayload.decode)
+                .last,
+            "the removal must reach the watch"
+        )
+        XCTAssertEqual(pushed.removedSetIds, [setId])
+        XCTAssertNil(pushed.sets?.first { $0.setId == setId })
+    }
+
+    func testAnOfflineRemovalPushesToTheWatchWhenItIsAcknowledged() async throws {
+        var rejectRemoval = true
+        let connectivity = RecordingWatchConnectivity()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday(staleSet: true).utf8))
+            case "/api/ios/v1/workouts/workout-1/remove-set":
+                if rejectRemoval { throw URLError(.notConnectedToInternet) }
+                return (200, Data(Fixtures.watchOwnedWorkout.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+
+        await model.onLaunch()
+        let setId = try XCTUnwrap(model.activeWorkout?.sets?.first?.setId)
+        let removed = await model.removeSet(
+            workoutId: "workout-1", setId: setId, idempotencyKey: "remove-offline"
+        )
+        XCTAssertTrue(removed)
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.kind), [.removeSet])
+        XCTAssertNil(
+            model.offlineCapture?.removedServerSetIds,
+            "a removal the server has not accepted must not be told to the watch"
+        )
+
+        // The replay is where the removal becomes durable. Only then may the watch drop the row.
+        rejectRemoval = false
+        await model.syncOfflineCapture()
+
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertEqual(model.offlineCapture?.removedServerSetIds, [setId])
+        let pushed = try XCTUnwrap(
+            connectivity.userInfos
+                .compactMap { $0["execution"] as? String }
+                .compactMap(RemoteExecutionPayload.decode)
+                .last,
+            "the acknowledged removal must reach the watch"
+        )
+        XCTAssertEqual(pushed.removedSetIds, [setId])
+    }
+
+    func testAWatchVisitSuppressesThePhonesOwnStartAndEndEvents() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        let base = Date()
+        // The wrist opened this exercise and already closed it.
+        let visit = ExerciseVisit(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            startedAt: base.addingTimeInterval(-300),
+            endedAt: base.addingTimeInterval(-120)
+        )
+        let status = WatchWorkoutStatus(
+            workoutId: "workout-1",
+            sessionId: "session-1",
+            pendingCount: 0,
+            phase: "active",
+            finishAcknowledged: false,
+            visits: [visit]
+        )
+        connectivity.delegate?.watchConnectivityDidReceiveUserInfo(
+            try XCTUnwrap(status.message)
+        )
+        for _ in 0..<10 { await Task.yield() }
+
+        // The phone still shows the exercise, but its start and end belong to the visit the watch
+        // already recorded, so neither is uploaded twice.
+        model.startExercise(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            at: base.addingTimeInterval(-180)
+        )
+        XCTAssertTrue(model.isExerciseActive(
+            planItemIndex: 0, exerciseId: "competition_squat"
+        ))
+        XCTAssertTrue(model.endExercise(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            at: base.addingTimeInterval(60)
+        ))
+
+        XCTAssertTrue(try exerciseEvents(model).isEmpty)
+    }
+
+    func testAPhoneVisitIsRecordedWhenTheWatchDidNotRecordIt() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        let base = Date()
+        model.startExercise(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            at: base
+        )
+        XCTAssertTrue(model.endExercise(
+            planItemIndex: 0,
+            exerciseId: "competition_squat",
+            at: base.addingTimeInterval(300)
+        ))
+
+        XCTAssertEqual(
+            try exerciseEvents(model).map(\.eventType),
+            [.exerciseStarted, .exerciseCompleted]
+        )
+    }
+
+    private func exerciseEvents(_ model: AppModel) throws -> [ExecutionEvent] {
+        (model.offlineCapture?.operations ?? []).flatMap { operation -> [ExecutionEvent] in
+            guard case .executionEvents(let events) = operation.body else { return [] }
+            return events.filter {
+                $0.eventType == .exerciseStarted || $0.eventType == .exerciseCompleted
+            }
+        }
+    }
+
+
+    func testAWatchRatingSuppressesThePhonesOwnRating() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        var rateFormPosts = 0
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            default:
+                if request.url?.path.contains("form") == true { rateFormPosts += 1 }
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        let status = WatchWorkoutStatus(
+            workoutId: "workout-1",
+            sessionId: "session-1",
+            pendingCount: 0,
+            phase: "active",
+            finishAcknowledged: false,
+            ratings: [ExerciseFormRating(
+                exerciseId: "competition_squat", rating: 4, source: .watch
+            )]
+        )
+        connectivity.delegate?.watchConnectivityDidReceiveUserInfo(
+            try XCTUnwrap(status.message)
+        )
+        for _ in 0..<10 { await Task.yield() }
+
+        let saved = await model.rateForm(
+            FormRatingRequest(exerciseId: "competition_squat", rating: 2, note: nil),
+            idempotencyKey: "rating-1"
+        )
+
+        XCTAssertTrue(saved, "a rating already recorded elsewhere is accepted as done")
+        XCTAssertEqual(rateFormPosts, 0, "the phone must not append a competing rating")
+        XCTAssertEqual(model.formRating(forExerciseId: "competition_squat")?.rating, 4)
+        XCTAssertEqual(model.formRating(forExerciseId: "competition_squat")?.source, .watch)
+    }
+
+    func testThePhoneRatingIsSentWhenNothingWasRated() async throws {
+        let connectivity = RecordingWatchConnectivity()
+        var rateFormPosts = 0
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(executionChangeToday().utf8))
+            default:
+                if request.url?.path.contains("form") == true {
+                    rateFormPosts += 1
+                    return (200, Data(Fixtures.watchOwnedWorkout.utf8))
+                }
+                return (404, Data())
+            }
+        }
+        let (model, suite) = executionChangeModel(
+            transport: transport, connectivity: connectivity
+        )
+        defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        let saved = await model.rateForm(
+            FormRatingRequest(exerciseId: "competition_squat", rating: 3, note: nil),
+            idempotencyKey: "rating-2"
+        )
+
+        XCTAssertTrue(saved)
+        await model.syncOfflineCapture()
+        XCTAssertEqual(rateFormPosts, 1)
+        XCTAssertEqual(model.formRating(forExerciseId: "competition_squat")?.rating, 3)
+        XCTAssertEqual(model.formRating(forExerciseId: "competition_squat")?.source, .phone)
     }
 
     func testRejectedExecutionChangeIsKeptForTheWorkoutScreen() async throws {
@@ -689,6 +1173,74 @@ final class AppModelTests: XCTestCase {
         }
         XCTAssertNil(try capture.load().cachedPlan)
     }
+
+    func testApplyPlanStateMapsNoSessionAvailableWithReasons() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
+            tokens: InMemoryTokenStore(),
+            store: PairedStore(defaults: defaults)
+        )
+        let object: [String: Any] = [
+            "status": "error",
+            "issued_plan_id": "plan-1",
+            "for_date": "2026-12-05",
+            "error": [
+                "code": "no_session_available",
+                "message": "no session type is available on 2026-12-05",
+                "reasons": [
+                    "squat": "slot 'bench_support': no automatically eligible candidate",
+                ],
+                "suggestions": [
+                    "request a minimum session with an explicit session type",
+                ],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let state = try decoder.decode(PlansStateResponse.self, from: data)
+
+        model.applyPlanState(state)
+
+        guard case .noSessionAvailable(let availability) = model.prescriptionState else {
+            return XCTFail("the async error must reach the no-session state")
+        }
+        XCTAssertEqual(availability.message, "no session type is available on 2026-12-05")
+        XCTAssertEqual(
+            availability.reasons["squat"],
+            "slot 'bench_support': no automatically eligible candidate"
+        )
+        XCTAssertEqual(
+            availability.suggestions,
+            ["request a minimum session with an explicit session type"]
+        )
+    }
+
+    func testApplyPlanStateKeepsGenericErrorsAsFailures() throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            client: IOSAPIClient(transport: StubTransport { _ in (500, Data()) }),
+            tokens: InMemoryTokenStore(),
+            store: PairedStore(defaults: defaults)
+        )
+        let object: [String: Any] = [
+            "status": "error",
+            "error": ["code": "build_failed", "message": "the plan could not be built"],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: object)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+
+        model.applyPlanState(try decoder.decode(PlansStateResponse.self, from: data))
+
+        guard case .failed(let message) = model.prescriptionState else {
+            return XCTFail("a generic failure must stay a plain failure")
+        }
+        XCTAssertEqual(message, "the plan could not be built")
+    }
 }
 
 @MainActor
@@ -791,7 +1343,7 @@ private func executionChangeToday(staleSet: Bool = false) -> String {
             with: "\"sets\": [{\"set_id\": 1, \"exercise_id\": \"competition_squat\", \"set_index\": 1, \"load_kg\": 140.0, \"reps\": 3, \"rir\": 2, \"source\": \"device\"}],"
         )
     }
-    return #"{"date":"2026-11-07","readiness":null,"readiness_score":null,"active_workout":"# + workout + "}"
+    return #"{"date":"2026-11-07","active_workout":"# + workout + "}"
 }
 
 private func pendingExecutionChange() -> PendingMutation {

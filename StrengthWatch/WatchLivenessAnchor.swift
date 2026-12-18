@@ -1,5 +1,6 @@
 import Foundation
 
+/// Whether the watch may keep a workout running in the background.
 enum LivenessAuthorization: Equatable {
     case notDetermined
     case authorized
@@ -7,6 +8,7 @@ enum LivenessAuthorization: Equatable {
     case unavailable
 }
 
+/// A liveness failure: Health access is unavailable, or the workout could not be kept running.
 enum LivenessError: LocalizedError {
     case unavailable
     case notRunning
@@ -25,12 +27,22 @@ enum LivenessError: LocalizedError {
 /// session; the simulator runs with the no-op implementation so the state machine is testable.
 @MainActor
 protocol WatchLivenessAnchor {
+    /// Workout write is the required grant for liveness.
     func authorizationStatus() async -> LivenessAuthorization
     func requestAuthorization() async -> LivenessAuthorization
+    /// Workout and effort write separately, so a partial grant is never reported as full access.
+    var authorizationDetail: WatchHealthKitAuthorizationStatus { get }
     func begin(at date: Date) async throws
     func end(at date: Date) async
 }
 
+extension WatchLivenessAnchor {
+    /// A double or foreground-only anchor reports no detail rather than pretending both grants.
+    var authorizationDetail: WatchHealthKitAuthorizationStatus { .unavailable }
+}
+
+/// The foreground-only anchor used by the simulator and tests: it tracks running state but cannot
+/// keep a session alive in the background.
 @MainActor
 final class NoopLivenessAnchor: WatchLivenessAnchor {
     private(set) var isRunning = false

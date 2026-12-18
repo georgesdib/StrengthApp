@@ -23,6 +23,9 @@ public struct FinishIntent: Codable, Equatable, Sendable {
     /// Delivery of the optional effort sample, tracked separately from the workout.
     public var effortState: EffortDeliveryState?
     public var effortAttempts: Int?
+    /// The phone wrote its minimal fallback because this watch's save failed. The session is in
+    /// Health, but without the watch's heart-rate and energy samples.
+    public var savedByPhone: Bool?
 
     public init(
         endedAt: Date,
@@ -32,7 +35,8 @@ public struct FinishIntent: Codable, Equatable, Sendable {
         hkAttempts: Int? = 0,
         hkNoticeDismissed: Bool? = false,
         effortState: EffortDeliveryState? = nil,
-        effortAttempts: Int? = 0
+        effortAttempts: Int? = 0,
+        savedByPhone: Bool? = nil
     ) {
         self.endedAt = endedAt
         self.sessionRpe = sessionRpe
@@ -42,5 +46,6 @@ public struct FinishIntent: Codable, Equatable, Sendable {
         self.hkNoticeDismissed = hkNoticeDismissed
         self.effortState = effortState
         self.effortAttempts = effortAttempts
+        self.savedByPhone = savedByPhone
     }
 }

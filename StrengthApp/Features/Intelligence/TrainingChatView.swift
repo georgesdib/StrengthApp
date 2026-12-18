@@ -1,6 +1,8 @@
 import SwiftUI
 import StrengthCore
+import StrengthIntelligence
 
+/// Training chat over the server's facts, using the athlete's selected model.
 struct TrainingChatView: View {
     @StateObject private var chat: TrainingChatModel
 
@@ -25,7 +27,7 @@ struct TrainingChatView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             if chat.messages.isEmpty {
-                                Text("Ask about this week, a lift, a session or readiness.")
+                                Text("Ask about this week, a lift or a session.")
                                     .foregroundStyle(.secondary)
                                 ForEach(TrainingChatModel.suggested, id: \.self) { prompt in
                                     Button(prompt) { Task { await chat.send(prompt) } }
@@ -89,88 +91,120 @@ struct TrainingChatView: View {
         return parts.joined(separator: " · ")
     }
 
-    @ViewBuilder
+    /// One message: an optional plan card, the bubble, the model estimate, then the
+    /// assistant-only disclaimers and provenance in reading order.
     private func messageBubble(_ message: ChatMessage) -> some View {
         VStack(alignment: message.role == .user ? .trailing : .leading, spacing: 4) {
             if let card = message.planCard {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Prescription").font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Text(card.forDate).font(.caption.weight(.medium))
-                    }
-                    Text(card.sessionType).font(.caption2).foregroundStyle(.secondary)
-                    ForEach(card.items) { item in
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(item.exerciseID).font(.caption)
-                            Spacer(minLength: 8)
-                            Text(planItemDetail(item))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .padding(10)
-                .background(
-                    Color.secondary.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 10)
-                )
-                .accessibilityIdentifier("plan-card")
+                planCardBubble(card)
             }
-            Text(message.text)
-                .padding(10)
-                .background(
-                    message.role == .user ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: 12)
-                )
+            textBubble(message)
+            ModelEstimateBlock(message.estimates)
             if !message.suggestions.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label(
-                        "Suggestion — not applied. Not medical advice.",
-                        systemImage: "lightbulb"
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-                    ForEach(Array(message.suggestions.enumerated()), id: \.offset) { _, line in
-                        Text("• \(line)").font(.callout)
-                    }
-                }
-                .padding(8)
-                .background(
-                    Color.orange.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: 10)
-                )
+                suggestionsBubble(message.suggestions)
             }
             if !message.unverifiedNumbers.isEmpty {
-                Label(
-                    "Unverified numbers: \(message.unverifiedNumbers.joined(separator: ", "))",
-                    systemImage: "exclamationmark.triangle"
-                )
-                .font(.caption2)
-                .foregroundStyle(.orange)
+                unverifiedNumbersLabel(message.unverifiedNumbers)
             }
             if !message.sources.isEmpty {
-                Text("Based on: \(message.sources.joined(separator: ", "))")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                sourcesLabel(message.sources)
             }
             if !message.rawOutputs.isEmpty {
-                DisclosureGroup("Show raw data (\(message.rawOutputs.count))") {
-                    ForEach(message.rawOutputs) { output in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(output.source)
-                                .font(.caption2.weight(.semibold))
-                            Text(output.text)
-                                .font(.caption2.monospaced())
-                                .textSelection(.enabled)
-                        }
-                        .padding(.vertical, 2)
-                    }
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                rawOutputsDisclosure(message.rawOutputs)
             }
         }
         .frame(maxWidth: .infinity, alignment: message.role == .user ? .trailing : .leading)
+    }
+
+    /// The prescription card the server attached to an assistant message.
+    private func planCardBubble(_ card: PrescriptionCard) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Prescription").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(card.forDate).font(.caption.weight(.medium))
+            }
+            Text(card.sessionType).font(.caption2).foregroundStyle(.secondary)
+            ForEach(card.items) { item in
+                HStack(alignment: .firstTextBaseline) {
+                    Text(item.exerciseID).font(.caption)
+                    Spacer(minLength: 8)
+                    Text(planItemDetail(item))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(10)
+        .background(
+            Color.secondary.opacity(0.08),
+            in: RoundedRectangle(cornerRadius: 10)
+        )
+        .accessibilityIdentifier("plan-card")
+    }
+
+    /// The message text, tinted by role.
+    private func textBubble(_ message: ChatMessage) -> some View {
+        Text(message.text)
+            .padding(10)
+            .background(
+                message.role == .user ? Color.accentColor.opacity(0.15) : Color.secondary.opacity(0.12),
+                in: RoundedRectangle(cornerRadius: 12)
+            )
+    }
+
+    /// Advisory suggestions; the panel carries its own "not applied" disclaimer.
+    private func suggestionsBubble(_ suggestions: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(
+                "Suggestion — not applied. Not medical advice.",
+                systemImage: "lightbulb"
+            )
+            .font(.caption2)
+            .foregroundStyle(.orange)
+            ForEach(Array(suggestions.enumerated()), id: \.offset) { _, line in
+                Text("• \(line)").font(.callout)
+            }
+        }
+        .padding(8)
+        .background(
+            Color.orange.opacity(0.08),
+            in: RoundedRectangle(cornerRadius: 10)
+        )
+    }
+
+    /// Numbers the model produced that could not be verified against training data.
+    private func unverifiedNumbersLabel(_ numbers: [String]) -> some View {
+        Label(
+            "Unverified numbers: \(numbers.joined(separator: ", "))",
+            systemImage: "exclamationmark.triangle"
+        )
+        .font(.caption2)
+        .foregroundStyle(.orange)
+    }
+
+    /// The plan data the answer was based on.
+    private func sourcesLabel(_ sources: [String]) -> some View {
+        Text("Based on: \(sources.joined(separator: ", "))")
+            .font(.caption2)
+            .foregroundStyle(.secondary)
+    }
+
+    /// The raw tool outputs, collapsed until the owner asks for them.
+    private func rawOutputsDisclosure(_ outputs: [ChatToolOutput]) -> some View {
+        DisclosureGroup("Show raw data (\(outputs.count))") {
+            ForEach(outputs) { output in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(output.source)
+                        .font(.caption2.weight(.semibold))
+                    Text(output.text)
+                        .font(.caption2.monospaced())
+                        .textSelection(.enabled)
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
     }
 }

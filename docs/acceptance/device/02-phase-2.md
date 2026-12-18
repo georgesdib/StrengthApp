@@ -33,8 +33,14 @@ record of what was exercised.
 
 - [ ] On a day without score-ready readiness, Start workout asks whether to start without a score;
       Cancel creates no plan; Start anyway creates one with the acknowledgement recorded.
-- [ ] When the server asks for a scheduled deload or drop confirmation, the app shows the choice;
-      Accept and Proceed without both produce a plan, and Cancel creates none.
+- [ ] When both a scheduled deload and volume drop need confirmation, each has independent
+      controls; accepting one and declining the other preserves the two distinct answers.
+- [ ] A scheduled deload offers **Accept**, **Defer one prescription** and **Dismiss for this
+      block**. Accept applies the deload; defer issues the current plan without it and asks again
+      on the next distinct eligible issuance; dismiss suppresses that event. A retry reuses the
+      exact request/idempotency key and does not append another decision.
+- [ ] Reactive deloads remain automatic and override scheduled choices. Declared breaks retain
+      precedence, and nudge snooze/dismiss does not alter the scheduled-deload decision.
 - [ ] When the server finishes building, Today shows **Workout ready** with the session type,
       date, exercise count and any warnings. **Review workout** opens the full plan; no sheet opens
       automatically, and Start is only on the review screen.

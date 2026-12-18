@@ -1,9 +1,9 @@
 import SwiftUI
 import StrengthCore
 
-/// Today on the wrist: how the athlete is, what there is to start, and — when there is nothing —
-/// why not and what fixes it. Readiness, reason and the scene/connection diagnostics come from the
-/// same plan read the watch already makes.
+/// Today on the wrist: what there is to start, and — when there is nothing — why not and what
+/// fixes it. The plan, reason and the scene/connection diagnostics come from the same plan read
+/// the watch already makes.
 struct WatchTodayView: View {
     @ObservedObject var today: WatchTodayController
     @ObservedObject var execution: WatchExecutionController
@@ -21,12 +21,15 @@ struct WatchTodayView: View {
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("watch-connection-status")
                 }
-                readinessLine
+                Text(dateLabel)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                pendingStatus
                 content
             }
         }
         .sheet(isPresented: $showingSettings) {
-            WatchSettingsView()
+            WatchSettingsView(execution: execution)
         }
     }
 
@@ -59,44 +62,6 @@ struct WatchTodayView: View {
         }
     }
 
-    // MARK: - How am I today
-
-    /// One block, two lines at most. The number is the server's score; nothing here is computed
-    /// on the watch.
-    @ViewBuilder
-    private var readinessLine: some View {
-        if let readiness = today.readiness {
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(dateLabel)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text("·")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(readiness.statusWord)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    if let scoreText = readiness.scoreText {
-                        Text(scoreText)
-                            .font(.caption2.bold())
-                    }
-                }
-                if !readiness.drivers.isEmpty {
-                    Text(readiness.drivers.joined(separator: " · "))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .accessibilityIdentifier("watch-readiness")
-        } else {
-            Text("\(dateLabel) · Not scored yet")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("watch-readiness")
-        }
-    }
-
     /// "2026-11-21" as "21 Nov". Anything unexpected is shown as the server sent it.
     private var dateLabel: String {
         guard let raw = today.serverDate, raw.count >= 10 else {
@@ -115,6 +80,35 @@ struct WatchTodayView: View {
     }
 
     // MARK: - What there is to start
+
+    /// Minimal ledger hint for a relaunched or discarded session: pending work (for example an
+    /// abandon waiting for the phone) stays visible and retryable from Today, with no new screen.
+    @ViewBuilder
+    private var pendingStatus: some View {
+        if execution.hasPendingOperations {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(execution.pendingCount > 0
+                    ? "\(execution.pendingCount) waiting to sync"
+                    : "Waiting to sync")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                Button("Retry") {
+                    Task { await execution.flushNow() }
+                }
+                .font(.footnote)
+                .accessibilityIdentifier("watch-today-retry")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("watch-today-pending")
+        }
+        if let error = execution.lastError, !error.isEmpty {
+            Text(error)
+                .font(.caption2)
+                .foregroundStyle(.red)
+                .multilineTextAlignment(.leading)
+                .accessibilityIdentifier("watch-today-error")
+        }
+    }
 
     @ViewBuilder
     private var content: some View {
@@ -223,11 +217,6 @@ struct WatchTodayView: View {
             .buttonStyle(.borderedProminent)
             .disabled(execution.isWorking || plan.issuedPlanID.isEmpty)
             .accessibilityIdentifier("watch-start")
-            if let error = execution.lastError {
-                Text(error)
-                    .font(.caption2)
-                    .foregroundStyle(.red)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

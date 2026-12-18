@@ -30,7 +30,18 @@ public final class WatchCredentialStore {
 
     public func loadToken() -> String? { tokens.load() }
 
-    /// Apply a validated context using the shared epoch/configVersion policy.
+    /// Applies one validated context using the shared epoch/configVersion policy.
+    ///
+    /// The policy reads the stored metadata and a fresh keychain `hasToken` *before* anything is
+    /// written, so the decision describes the state the watch actually holds. Persistence then
+    /// orders secret before metadata: the token is saved or deleted first, and the metadata that
+    /// advertises it is written second. A failed keychain write therefore aborts the whole apply
+    /// with the previous metadata intact, instead of recording a token the watch does not have.
+    ///
+    /// - Parameter context: The phone-pushed context; it is validated before the policy runs.
+    /// - Returns: The decision that was applied, so the caller can acknowledge it.
+    /// - Throws: `WatchCredentialError.invalidField` when the context lacks a token or the stored
+    ///   record a decision requires. Nothing is persisted in that case.
     @discardableResult
     public func apply(_ context: WatchCredentialContext) throws -> WatchCredentialDecision {
         let context = try context.validated()
@@ -39,6 +50,7 @@ public final class WatchCredentialStore {
         )
         switch decision {
         case .applyToken:
+            // A token decision without a usable token is a protocol error, not a state to save.
             guard let token = context.token, !token.isEmpty else {
                 throw WatchCredentialError.invalidField("token")
             }
@@ -48,13 +60,18 @@ public final class WatchCredentialStore {
                 epoch: context.epoch,
                 configVersion: context.configVersion,
                 homeBaseURL: context.homeBaseURL,
+                // The last acknowledgement is this watch's local fact, absent from the context.
                 lastAckAt: stored?.lastAckAt,
                 revoked: false
             ))
         case .applyConfiguration:
+            // Configuration updates metadata the watch already has; a missing record is a
+            // mismatch to report, not something to invent.
             guard var next = stored else {
                 throw WatchCredentialError.invalidField("credential")
             }
+            // A configuration push may carry a rotated token. Save it before the metadata that
+            // starts advertising it.
             if let token = context.token, !token.isEmpty {
                 try tokens.save(token)
             }
@@ -63,9 +80,13 @@ public final class WatchCredentialStore {
             next.revoked = false
             save(next)
         case .revoke:
+            // Secret first: once the token is gone no request can succeed, whatever the metadata
+            // write below does.
             tokens.delete()
             if var next = stored {
                 next.revoked = true
+                // Revocation only moves forward; an older context must not lower the epoch or
+                // config the watch reports.
                 next.epoch = max(next.epoch, context.epoch)
                 next.configVersion = max(next.configVersion, context.configVersion)
                 save(next)
@@ -93,6 +114,7 @@ public final class WatchCredentialStore {
                 revoked: false
             ))
         case .ignoreAndReack:
+            // Nothing is written; the acknowledgement still reports the state the watch holds.
             break
         }
         return decision

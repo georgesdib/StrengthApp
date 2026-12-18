@@ -2,6 +2,10 @@ import SwiftUI
 import StrengthCore
 import StrengthIntents
 
+/// The iPhone application entry point.
+///
+/// Startup registers Siri and Shortcuts providers and records the build identity
+/// used by diagnostics and support.
 @main
 struct MyApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate

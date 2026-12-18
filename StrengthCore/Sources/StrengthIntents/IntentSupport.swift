@@ -76,4 +76,23 @@ public enum ReadOnlyIntentQuery {
             return try await provider.lastWorkout()
         }
     }
+
+    #if os(iOS)
+    public static func siriEstimateFacts(
+        field: String,
+        exerciseID: String?,
+        exerciseName: String?,
+        targetDate: String?
+    ) async throws -> SiriEstimateFacts? {
+        try await IntentCall.run {
+            let provider = try IntentServices.provider()
+            return try await provider.siriEstimateFacts(
+                field: field,
+                exerciseID: exerciseID,
+                exerciseName: exerciseName,
+                targetDate: targetDate
+            )
+        }
+    }
+    #endif
 }

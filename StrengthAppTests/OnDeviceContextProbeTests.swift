@@ -1,5 +1,6 @@
 import XCTest
 import StrengthCore
+import StrengthIntelligence
 #if canImport(FoundationModels) && os(iOS)
 import FoundationModels
 
@@ -8,11 +9,9 @@ private final class ProbeProvider: IntelligenceCapabilityProviding, @unchecked S
     func exerciseProgression(exerciseID: String, windowDays: Int) async throws -> String { "ok" }
     func weeklyReview(weekEnd: String?) async throws -> String { "ok" }
     func sessionDetails(workoutID: String) async throws -> String { "ok" }
-    func readinessStatus(from: String, to: String) async throws -> String { "ok" }
     func longevityAssessment(includeTimeInZone: Bool) async throws -> String { "ok" }
 }
 
-@available(iOS 27.0, *)
 private struct ProbeTool: Tool {
     typealias Arguments = NarrativeToolQuery
     let name: String
@@ -30,7 +29,6 @@ final class OnDeviceContextProbeTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["RUN_CONTEXT_PROBE"] == "1" else {
             throw XCTSkip("Set RUN_CONTEXT_PROBE=1 to run the physical-device context probe.")
         }
-        guard #available(iOS 27.0, *) else { throw XCTSkip("iOS 27 required.") }
         let model = SystemLanguageModel.default
         guard case .available = model.availability else {
             print("PROBE: model unavailable: \(model.availability)")

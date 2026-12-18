@@ -1,5 +1,6 @@
 import Foundation
 import StrengthCore
+import StrengthIntelligence
 
 /// REST-backed facts for the chat tools. Records every envelope so the answer can be grounded.
 final class ChatToolbox: ChatFactsProviding, PlanFactsProviding, @unchecked Sendable {
@@ -141,25 +142,4 @@ final class ChatToolbox: ChatFactsProviding, PlanFactsProviding, @unchecked Send
         )
     }
 
-    func readinessStatus(from: String, to: String) async throws -> String {
-        let (start, end) = Self.window(from: from, to: to)
-        return record(
-            try await client.readinessHistory(
-                session: session, from: start, to: end, fields: ["score"]
-            ),
-            source: "readiness"
-        )
-    }
-
-    private static func window(from: String, to: String) -> (String, String) {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
-        let end = to.isEmpty ? Date() : (formatter.date(from: to) ?? Date())
-        let start = from.isEmpty
-            ? Calendar(identifier: .gregorian).date(byAdding: .day, value: -6, to: end) ?? end
-            : (formatter.date(from: from) ?? end)
-        return (formatter.string(from: start), formatter.string(from: end))
-    }
 }

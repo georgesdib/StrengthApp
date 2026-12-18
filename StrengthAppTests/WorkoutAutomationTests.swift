@@ -21,6 +21,9 @@ final class WorkoutAutomationTests: XCTestCase {
         opener = StubShortcutOpener()
         sceneRunner = StubSceneRunner()
         automation = WorkoutAutomation(defaults: defaults, opener: opener, sceneRunner: sceneRunner)
+        // The historical tests exercise the direct-run path; the confirmation tests set this
+        // back on explicitly.
+        automation.confirmScenes = false
     }
 
     override func tearDown() {
@@ -121,6 +124,49 @@ final class WorkoutAutomationTests: XCTestCase {
         XCTAssertEqual(sceneRunner.ran.count, 2)
     }
 
+    func testSceneAsksBeforeRunningAndHoldsTheShortcut() async throws {
+        automation.confirmScenes = true
+        automation.startScene = SceneSelection(homeID: "h1", sceneID: "s1", label: "Home — Gym")
+        automation.startShortcut = "Gym lights"
+
+        let ran = await automation.handle(.started, sessionID: "w1")
+        XCTAssertFalse(ran)
+        XCTAssertTrue(sceneRunner.ran.isEmpty, "the scene waits for confirmation")
+        XCTAssertTrue(opener.urls.isEmpty, "the Shortcut keeps its place behind the scene")
+        let request = try XCTUnwrap(automation.pendingConfirmations.first)
+
+        await automation.confirm(request)
+
+        XCTAssertEqual(sceneRunner.ran.map(\.sceneID), ["s1"])
+        XCTAssertEqual(opener.urls.count, 1)
+        XCTAssertTrue(automation.pendingConfirmations.isEmpty)
+
+        // The scene and the Shortcut each fired once for this session and event.
+        let again = await automation.handle(.started, sessionID: "w1")
+        XCTAssertFalse(again)
+        XCTAssertEqual(sceneRunner.ran.count, 1)
+        XCTAssertEqual(opener.urls.count, 1)
+    }
+
+    func testSkippingASceneStillRunsTheShortcutAndStopsAsking() async throws {
+        automation.confirmScenes = true
+        automation.startScene = SceneSelection(homeID: "h1", sceneID: "s1", label: "Home — Gym")
+        automation.startShortcut = "Gym lights"
+
+        _ = await automation.handle(.started, sessionID: "w1")
+        let request = try XCTUnwrap(automation.pendingConfirmations.first)
+        await automation.skip(request)
+
+        XCTAssertTrue(sceneRunner.ran.isEmpty)
+        XCTAssertEqual(opener.urls.count, 1)
+        XCTAssertTrue(automation.pendingConfirmations.isEmpty)
+
+        let again = await automation.handle(.started, sessionID: "w1")
+        XCTAssertFalse(again)
+        XCTAssertTrue(automation.pendingConfirmations.isEmpty)
+        XCTAssertEqual(opener.urls.count, 1)
+    }
+
     func testSceneSelectionRoundTripsThroughJSON() {
         let scene = SceneSelection(homeID: "h1", sceneID: "s1", label: "Home — Gym")
         XCTAssertEqual(SceneSelection.decode(scene.jsonString), scene)
@@ -168,6 +214,15 @@ final class WorkoutAutomationTests: XCTestCase {
         XCTAssertNotNil(WatchSceneMapping.decode(WatchSceneMapping.message(start: nil, end: start)))
         XCTAssertNil(WatchSceneMapping.decode(["kind": "relay"]))
         XCTAssertNil(WatchSceneMapping.decode(["kind": WatchSceneMapping.kind, "start": "x"]))
+    }
+
+    func testSceneMappingCarriesTheConfirmationChoice() throws {
+        let message = WatchSceneMapping.message(start: "x", end: nil, confirm: true)
+        let decoded = try XCTUnwrap(WatchSceneMapping.decode(message))
+        XCTAssertEqual(decoded.confirm, true)
+        XCTAssertNil(WatchSceneMapping.decode(
+            WatchSceneMapping.message(start: "x", end: nil)
+        )?.confirm)
     }
 
     func testURLShape() {

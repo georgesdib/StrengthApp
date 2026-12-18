@@ -1,4 +1,3 @@
-import AudioToolbox
 import Foundation
 import UIKit
 import UserNotifications
@@ -9,6 +8,8 @@ extension Notification.Name {
     static let restNotificationDone = Notification.Name("restNotificationDone")
 }
 
+/// Owns the single local notification that announces the end of a rest, including its Done action
+/// and the cleanup of a notification the athlete already handled in the app.
 @MainActor
 final class RestNotificationManager {
     static let shared = RestNotificationManager()
@@ -48,18 +49,25 @@ final class RestNotificationManager {
             intentIdentifiers: [],
             options: []
         )
-        let logReadiness = UNNotificationAction(
-            identifier: NudgeScheduler.readinessActionIdentifier,
-            title: "Log readiness",
-            options: [.foreground]
-        )
         let nudge = UNNotificationCategory(
             identifier: NudgeScheduler.categoryIdentifier,
-            actions: [logReadiness],
+            actions: [],
             intentIdentifiers: [],
             options: []
         )
-        center.setNotificationCategories([category, nudge])
+        let watchRest = UNNotificationCategory(
+            identifier: WatchRestNotifier.categoryIdentifier,
+            actions: [
+                UNNotificationAction(
+                    identifier: WatchRestNotifier.showActionIdentifier,
+                    title: "Show countdown",
+                    options: [.foreground]
+                ),
+            ],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([category, nudge, watchRest])
     }
 
     func requestAuthorizationIfNeeded() {
@@ -82,6 +90,10 @@ final class RestNotificationManager {
             content.title = "Rest complete"
             content.body = "Time for your next set."
             content.sound = .default
+            // Time-sensitive so a Focus mode does not turn the end of a rest into a silent,
+            // delayed banner. The Ring/Silent switch still governs the sound, as it must.
+            content.interruptionLevel = .timeSensitive
+            content.threadIdentifier = Self.categoryIdentifier
             content.categoryIdentifier = Self.categoryIdentifier
             content.userInfo = ["kind": "rest_end"]
             let trigger = UNTimeIntervalNotificationTrigger(
@@ -103,11 +115,21 @@ final class RestNotificationManager {
         center.removeDeliveredNotifications(withIdentifiers: [identifier])
     }
 
-    func completeInApp() {
-        guard identifier != nil else { return }
+    /// Records a rest that ended by itself, on the ticker, rather than one the person ended.
+    ///
+    /// The delivered notification is deliberately left alone. The system presents it on the very
+    /// tick the ticker fires, so removing it here made the banner appear and vanish in the same
+    /// instant; it now stays in Notification Center until the person taps it, the next rest
+    /// replaces it, or an explicit skip/finish cancels it. Only a still-pending request is dropped,
+    /// which can happen when the tick lands just before the trigger.
+    func completeNaturally() {
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        AudioServicesPlaySystemSound(1005)
-        cancel()
+        // The in-app chime is independent of the notification grant: a rest that ends with the
+        // app open must be audible even when notifications were denied.
+        RestSoundPlayer.shared.playCompletion()
+        if let identifier {
+            center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        }
     }
 
     func acknowledgeDelivered() {
@@ -123,6 +145,8 @@ final class RestNotificationManager {
     }
 }
 
+/// The UIKit delegate entry point. It registers the notification category and starts background
+/// services before the SwiftUI scene exists so a queued watch delivery is never missed.
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(
         _ application: UIApplication,
@@ -132,6 +156,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         center.delegate = self
         Task { @MainActor in
             RestNotificationManager.shared.registerCategory()
+            // Activate WatchConnectivity before the scene exists: a queued watch transfer can
+            // launch the app in the background, and the rest mirror must be listening for it.
+            WatchBackgroundBridge.start()
             // Belt and braces: an intent can run before SwiftUI's App.init on a background launch.
             IntentServices.register(LiveIntentDataProvider())
         }
@@ -143,6 +170,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        // A rest that ends with the app open is announced by the app's own chime, so the banner is
+        // shown without the notification's sound; everywhere else the system sound is kept.
+        if notification.request.content.categoryIdentifier
+            == RestNotificationManager.categoryIdentifier {
+            completionHandler([.banner, .list])
+            return
+        }
         completionHandler([.banner, .sound])
     }
 
@@ -152,9 +186,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         if response.notification.request.content.categoryIdentifier
+            == WatchRestNotifier.categoryIdentifier {
+            Task { @MainActor in
+                WatchRestReceiver.shared.noteNotificationTapped()
+            }
+            completionHandler()
+            return
+        }
+        if response.notification.request.content.categoryIdentifier
             == NudgeScheduler.categoryIdentifier {
             Task { @MainActor in
-                NudgeRouter.shared.requestReadiness()
+                NudgeRouter.shared.requestToday()
             }
             completionHandler()
             return

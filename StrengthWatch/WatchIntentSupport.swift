@@ -58,4 +58,5 @@ final class WatchIntentDataProvider: IntentDataProviding {
             mainLifts: newest.mainLifts
         )
     }
+
 }

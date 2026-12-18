@@ -1,0 +1,37 @@
+import Foundation
+
+/// The start window of an issued plan, and the countdown the phone shows for it.
+///
+/// The server stamps every ready plan with an `expires_at` (`issued_plan_ttl_seconds`, four
+/// hours by default) and refuses a start recorded outside that window with
+/// `410 plan_expired`. The phone therefore shows the time left and retires the plan when it
+/// runs out, instead of leaving a Start affordance that the server will reject at sync.
+public enum PlanExpiry {
+    /// How much time left starts warning the athlete, in seconds.
+    public static let warningThreshold: TimeInterval = 15 * 60
+
+    /// Parse the server's ISO-8601 timestamp, accepting both the `Z` and `+00:00` forms.
+    public static func date(from iso: String) -> Date? {
+        ISO8601DateFormatter().date(from: iso)
+    }
+
+    /// Seconds left before the window closes, or nil when the timestamp cannot be read.
+    public static func remaining(until iso: String, now: Date = Date()) -> TimeInterval? {
+        guard let expiry = date(from: iso) else { return nil }
+        return expiry.timeIntervalSince(now)
+    }
+
+    /// A compact countdown: `3 h 12 m`, `12 m`, `48 s`; anything at or below zero is `0 s`.
+    public static func text(for remaining: TimeInterval) -> String {
+        let seconds = max(0, Int(remaining.rounded(.down)))
+        if seconds >= 3600 {
+            let hours = seconds / 3600
+            let minutes = (seconds % 3600) / 60
+            return minutes == 0 ? "\(hours) h" : "\(hours) h \(minutes) m"
+        }
+        if seconds >= 60 {
+            return "\(seconds / 60) m"
+        }
+        return "\(seconds) s"
+    }
+}

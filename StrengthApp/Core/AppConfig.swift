@@ -1,6 +1,8 @@
 import Foundation
 import StrengthCore
 
+/// Build-time constants for the app: the development-only default server URL and the version
+/// string shown in Settings.
 enum AppConfig {
     #if DEBUG
     /// Simulator/development convenience only. Release starts empty so a wrong default never
@@ -17,6 +19,7 @@ enum AppConfig {
     }
 }
 
+/// The non-secret identity of one paired device: a stable id and the label the athlete sees.
 struct PairingDevice: Codable, Equatable {
     let deviceID: String
     let label: String
@@ -39,12 +42,13 @@ struct PairedWatch: Codable, Equatable {
 final class PairedStore {
     private let defaults: UserDefaults
     private let serverURLKey = "ios.serverURL"
+    private let serverIdKey = "ios.server.id"
     private let homeServerURLKey = "ios.server.homeURL"
     private let awayServerURLKey = "ios.server.awayURL"
     private let preferHomeKey = "ios.server.preferHome"
     private let deviceKey = "ios.paired.device"
     private let watchConfigVersionKey = "ios.watch.configVersion"
-    private let watchLinkKey = "ios.watch.link"
+    private let watchLinkKey = SharedDefaultsKeys.watchLink
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -55,6 +59,13 @@ final class PairedStore {
     var serverURL: String? {
         get { defaults.string(forKey: serverURLKey) }
         set { defaults.setValue(newValue, forKey: serverURLKey) }
+    }
+
+    /// The server's own identity, stored at pairing so caches follow the pairing rather than the
+    /// address used to reach it (plan §22.5 P0c).
+    var serverId: String? {
+        get { defaults.string(forKey: serverIdKey) }
+        set { defaults.setValue(newValue, forKey: serverIdKey) }
     }
 
     var homeServerURL: String? {

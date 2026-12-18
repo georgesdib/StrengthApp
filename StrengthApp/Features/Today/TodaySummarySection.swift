@@ -1,5 +1,6 @@
 import SwiftUI
 import StrengthCore
+import StrengthIntelligence
 
 /// The prose block at the top of Today: one factual passage and one encouragement, from the model
 /// the athlete configured for chat.
@@ -74,13 +75,29 @@ struct TodaySummarySection: View {
                 Text(value.encouragement)
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
+                ModelEstimateBlock(value.estimates)
             }
             .textSelection(.enabled)
             .accessibilityIdentifier("today-summary-card")
         case .unavailable(let reason), .failed(let reason):
-            Text(reason)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+            if let cue = model.today?.coaching {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Nudge")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(cue.title)
+                        .font(.subheadline.weight(.semibold))
+                    Text(cue.body)
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .textSelection(.enabled)
+                .accessibilityIdentifier("today-summary-cue")
+            } else {
+                Text(reason)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -101,8 +118,11 @@ struct TodaySummarySection: View {
     }
 
     private var sourceText: String {
-        summary.sendsFactsOffDevice
-            ? "\(summary.modelLabel) · your facts are sent to \(summary.modelLabel)"
-            : "\(summary.modelLabel) · nothing leaves this iPhone"
+        if summary.sendsFactsOffDevice {
+            return "\(summary.modelLabel) · your facts are sent to \(summary.modelLabel)"
+        }
+        return model.today?.coaching == nil
+            ? "\(summary.modelLabel) · nothing leaves this iPhone"
+            : "\(summary.modelLabel) · cue from your server"
     }
 }

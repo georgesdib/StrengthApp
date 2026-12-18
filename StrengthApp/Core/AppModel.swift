@@ -676,6 +676,22 @@ final class AppModel: ObservableObject {
         canPrescribe && canWriteWorkout
     }
 
+    /// The device ids that belong to the currently paired iPhone/watch session.
+    ///
+    /// A workout's `ownerDeviceId` records provenance, not ownership: either this iPhone or the
+    /// linked watch may be its recorded start device, and either device may write to it. The
+    /// server's device authorization and pairing checks remain authoritative.
+    var currentPairingDeviceIDs: Set<String> {
+        var deviceIDs: Set<String> = []
+        if let phoneDeviceID = device?.deviceID {
+            deviceIDs.insert(phoneDeviceID)
+        }
+        if let watchDeviceID = watchPairing.watchDeviceID {
+            deviceIDs.insert(watchDeviceID)
+        }
+        return deviceIDs
+    }
+
     /// Incremental HealthKit activity (C2). The history was promoted from an export, so this only
     /// ever carries what happened after the cutoff — the app never backfills.
     var canSyncActivity: Bool {

@@ -141,8 +141,9 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
   and a local end-of-rest notification, total elapsed time beside heart rate, one HealthKit
   workout, editable sRPE and optional productivity at finish, local-first outbox). A plan belongs
   to the iPhone/watch pairing; `owner_device_id` is provenance only, so the phone can log, rate
-  form, substitute, add work and finish even when the watch started the session. There is no
-  take-over button and no read-only mirror mode. Watch execution writes commit through the phone.
+  form, substitute, add work and finish even when the watch started the session, including through
+  Siri and Shortcuts intents. There is no take-over button and no read-only mirror mode. Watch
+  execution writes commit through the phone.
 - **Exercise Library** — searchable catalogue, read-only configuration, server-computed e1RM and
   paginated working-set history; the catalogue is cached on disk so browsing and exercise choice
   work offline, configuration is cached for the app session, e1RM/history are fetched on entry,

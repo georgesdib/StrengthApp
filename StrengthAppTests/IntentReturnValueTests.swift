@@ -181,6 +181,64 @@ final class IntentReturnValueTests: XCTestCase {
         XCTAssertEqual(correction.velocityMps, recorded.velocity)
     }
 
+    func testSharedWritePathAcceptsAWorkoutStartedByThePairedWatch() async throws {
+        let (model, defaults, suite) = await pairedModel(
+            workout: Fixtures.watchOwnedWorkout,
+            watchLink: watchLink(revoked: false)
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let workout = try await WorkoutWriteIntentSupport.activeWorkout(
+            model: model,
+            allowDurableOfflineCapture: false
+        )
+
+        XCTAssertEqual(workout.workoutId, "workout-1")
+        XCTAssertEqual(workout.ownerDeviceId, "watch-1")
+    }
+
+    func testSharedWritePathRejectsAWorkoutFromOutsideTheCurrentPairing() async throws {
+        let foreignWorkout = Fixtures.workoutInProgress.replacingOccurrences(
+            of: #""owner_device_id": "device-1""#,
+            with: #""owner_device_id": "foreign-device""#
+        )
+        let (model, defaults, suite) = await pairedModel(
+            workout: foreignWorkout,
+            watchLink: watchLink(revoked: false)
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        do {
+            _ = try await WorkoutWriteIntentSupport.activeWorkout(
+                model: model,
+                allowDurableOfflineCapture: false
+            )
+            XCTFail("A workout started by a device outside the pairing must be rejected.")
+        } catch let error as IntentServiceError {
+            XCTAssertEqual(
+                error,
+                .requestFailed(
+                    "This workout is not part of the currently paired iPhone and Apple Watch. Nothing was changed."
+                )
+            )
+        }
+    }
+
+    func testSharedWritePathAcceptsAWorkoutStartedByAnEarlierRevokedWatch() async throws {
+        let (model, defaults, suite) = await pairedModel(
+            workout: Fixtures.watchOwnedWorkout,
+            watchLink: watchLink(revoked: true)
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let workout = try await WorkoutWriteIntentSupport.activeWorkout(
+            model: model,
+            allowDurableOfflineCapture: false
+        )
+
+        XCTAssertEqual(workout.ownerDeviceId, "watch-1")
+    }
+
     func testExerciseProgressionWithoutAResolvedExerciseAsksForClarification() async throws {
         let provider = StubIntentProvider()
         IntentServices.register(provider)
@@ -225,6 +283,55 @@ final class IntentReturnValueTests: XCTestCase {
     }
 
     private func requireToolIntent<I: ToolIntent>(_: I) {}
+
+    private func pairedModel(
+        workout: String,
+        watchLink: PairedWatch
+    ) async -> (model: AppModel, defaults: UserDefaults, suite: String) {
+        let suite = "com.georgesdibpersonalteam.StrengthApp.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        let store = PairedStore(defaults: defaults)
+        store.serverURL = "http://127.0.0.1:8000"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        store.watchLink = watchLink
+        let today = #"{"date":"2026-11-07","active_workout":\#(workout)}"#
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(today.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let captureURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("intent-pairing-capture-\(UUID().uuidString).json")
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport),
+            tokens: InMemoryTokenStore(token: "token-abc"),
+            store: store,
+            healthKitDefaults: defaults,
+            offlineStore: OfflineCaptureStore(fileURL: captureURL),
+            phoneHealthKitWriter: FakePhoneHealthKitWorkoutWriter()
+        )
+        await model.onLaunch()
+        XCTAssertEqual(model.phase, .paired)
+        return (model, defaults, suite)
+    }
+
+    private func watchLink(revoked: Bool) -> PairedWatch {
+        PairedWatch(
+            deviceID: "watch-1",
+            label: "Apple Watch",
+            epoch: 1,
+            ackEpoch: 1,
+            configVersion: 1,
+            revoked: revoked,
+            lastAckAt: nil
+        )
+    }
 
     func testReadOnlyToolIntentsReturnDigestCards() {
         requireDigestCardOutput(TrainingOverviewToolIntent())

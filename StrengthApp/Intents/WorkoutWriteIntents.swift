@@ -20,7 +20,7 @@ enum WorkoutWriteIntentSupport {
             guard let workout = model.activeWorkout, workout.status == "in_progress" else {
                 throw IntentServiceError.requestFailed("No active workout is available to record offline.")
             }
-            return try phoneOwnedWorkout(workout, model: model)
+            return try workoutInCurrentPairing(workout, model: model)
         }
 
         let outcome = await model.refresh()
@@ -33,14 +33,14 @@ enum WorkoutWriteIntentSupport {
                         "No active workout is available to record offline."
                     )
                 }
-                return try phoneOwnedWorkout(workout, model: model)
+                return try workoutInCurrentPairing(workout, model: model)
             }
             throw IntentServiceError.requestFailed(outcome.message ?? "The current workout could not be refreshed.")
         }
         guard let workout = model.activeWorkout, workout.status == "in_progress" else {
             throw IntentServiceError.requestFailed("No active workout is running.")
         }
-        return try phoneOwnedWorkout(workout, model: model)
+        return try workoutInCurrentPairing(workout, model: model)
     }
 
     static func canRateForm(
@@ -52,10 +52,18 @@ enum WorkoutWriteIntentSupport {
             || (workout.sets ?? []).contains { $0.exerciseId == exerciseID }
     }
 
-    private static func phoneOwnedWorkout(_ workout: WorkoutDetail, model: AppModel) throws -> WorkoutDetail {
-        guard let device = model.device, workout.ownerDeviceId == device.deviceID else {
+    /// Validates that the workout's recorded start device belongs to the currently paired session.
+    ///
+    /// `ownerDeviceId` is provenance, not an ownership gate: the watch may start the session and
+    /// the phone still writes to it. Server authorization and pairing checks remain authoritative.
+    private static func workoutInCurrentPairing(
+        _ workout: WorkoutDetail,
+        model: AppModel
+    ) throws -> WorkoutDetail {
+        guard let ownerDeviceID = workout.ownerDeviceId,
+              model.currentPairingDeviceIDs.contains(ownerDeviceID) else {
             throw IntentServiceError.requestFailed(
-                "This workout is not confirmed as owned by this iPhone. Nothing was changed."
+                "This workout is not part of the currently paired iPhone and Apple Watch. Nothing was changed."
             )
         }
         return workout

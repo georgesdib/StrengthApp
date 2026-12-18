@@ -678,8 +678,9 @@ public struct WorkoutDetail: Codable, Identifiable {
     public let elapsedSeconds: Int?
     public let sessionRpe: Double?
     public let startedAt: String?
-    /// Who owns this session. Missing means ownership cannot be confirmed, which is never
-    /// permission to write.
+    /// The device that started this session (provenance only, not an ownership gate).
+    /// Missing means the start device cannot be confirmed; pairing membership is validated
+    /// separately.
     public let ownerDeviceId: String?
     /// The session's plan revision, as returned by the server on reads and plan edits.
     public let planRevision: Int?

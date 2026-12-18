@@ -22,4 +22,5 @@ refusal.
 Owner-confirmed closed 2026-12-18. The server, API and shared contracts are unchanged by this
 closure. The
 [Unified offline workout execution](https://github.com/georgesdib/strength-app/blob/development/docs/plans/UNIFIED-OFFLINE-EXECUTION.md)
-plan remains open at §22 for its own §16 device acceptance.
+plan's §22 was later closed by owner decision on 2026-12-18 with its §16 device acceptance
+waived.

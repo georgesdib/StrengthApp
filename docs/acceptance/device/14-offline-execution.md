@@ -5,6 +5,9 @@ _Part of the device acceptance record. Index: [DEVICE-ACCEPTANCE.md](../../../DE
 **Status:** closed. Physical-device user testing was done and owner-confirmed on 2026-11-25.
 This record states the outcome; it does not itemise every scenario.
 
+The §22 follow-up (below) was closed by owner decision on 2026-12-18; its physical-device pass
+was waived and not run.
+
 Scope: C1/C2 offline ledger, phone-committed watch execution, S5 pairing scope, the audit
 remediation, and follow-up findings 1/2/3/5.
 
@@ -26,10 +29,11 @@ The server was deployed first at `34e7f29` on 2026-11-23 (migrations `0076`–`0
 active). The app build was installed and user-tested against it.
 
 Owner sign-off: 2026-11-25.
-## §22 follow-up (2026-12-14) — device pass, not yet run
+## §22 follow-up (2026-12-14) — closed by owner decision; device pass not run
 
-**Status: open.** Everything below is committed and automated-tested; the physical pass has not
-been run, and §22 stays open until it is (§22.7 of the plan).
+**Status: closed by owner decision 2026-12-18; the physical pass was waived and not run.**
+Everything below is committed and automated-tested. The owner closed §22 without this pass; the
+checkboxes below remain the unrun checklist (§22.7 of the plan).
 
 **Automated evidence.** Client `scripts/ci.sh`: 777 passed, 4 skipped, 0 failures, zero compiler
 warnings. Server `check.sh full`: 2816 passed; ruff clean. Portfolio documentation tests pass.
@@ -101,5 +105,5 @@ warnings. Server `check.sh full`: 2816 passed; ruff clean. Portfolio documentati
 
 ### Results
 
-Record the date, the build, the devices and any failure here. One closing note per item is enough;
-the plan's §22 status changes only after this pass, per §22.7.
+No pass was run. The owner closed §22 by decision on 2026-12-18 and waived this pass; the plan's
+§22 status records that closure, per §22.7. The checkboxes above remain unrun.

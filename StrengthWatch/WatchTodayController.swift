@@ -57,6 +57,18 @@ final class WatchTodayController: ObservableObject {
         state = .ready(cache.summary)
     }
 
+    /// A still-valid server-issued plan can be shown and started without a live credential; the
+    /// workout queues locally and syncs after pairing. Expired or absent work is not offered.
+    private var validCachedPlan: WatchPlanCache? {
+        guard let cache = WatchSessionController.cachedPlan(), !cache.isExpired else {
+            return nil
+        }
+        return cache
+    }
+
+    private static let pairingNeededDetail =
+        "Not paired with your iPhone. You can start from this saved plan; it will sync after pairing."
+
     /// Names the server the watch tried before the reason, because "cannot reach it" is a very
     /// different problem when the address itself is stale or refused by the system.
     private func offlineDetail(_ baseURL: String, _ error: APIError?) -> String {
@@ -64,8 +76,13 @@ final class WatchTodayController: ObservableObject {
     }
 
     func credentialsUnavailable() {
-        lastPlan = nil
-        state = .missingCredentials
+        if let cache = validCachedPlan {
+            lastPlan = cache.summary
+            state = .offline(cache.summary, detail: Self.pairingNeededDetail)
+        } else {
+            lastPlan = nil
+            state = .missingCredentials
+        }
     }
 
     func refresh() async {
@@ -118,11 +135,19 @@ final class WatchTodayController: ObservableObject {
             ))
         } catch let api as APIError where api.isAuthenticationFailure {
             store.markCredentialsMissing()
-            lastPlan = nil
-            WatchSessionController.clearCachedPlan()
-            onPlanCacheCleared?()
-            state = .missingCredentials
             onCredentialsMissing()
+            // A valid saved plan survives credential death: the athlete may still start and
+            // continue locally, and the queued work syncs after pairing. Only absent or expired
+            // work drops to the unpaired empty state.
+            if let cache = validCachedPlan {
+                lastPlan = cache.summary
+                state = .offline(cache.summary, detail: Self.pairingNeededDetail)
+            } else {
+                lastPlan = nil
+                WatchSessionController.clearCachedPlan()
+                onPlanCacheCleared?()
+                state = .missingCredentials
+            }
         } catch let api as APIError {
             if case .transport = api {
                 // Keep the cache on transport failures.

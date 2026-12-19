@@ -1205,6 +1205,31 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   creation; the relay additionally refuses a revoked credential while still allowing the legacy
   fallback for a live credential whose token is missing.
 
+## Issue 34 — watch sessionless capture (2026-12-19)
+
+- **Capture no longer needs a live credential.** Watch start, log-set, finish, correction,
+  removal and form capture queue to the local ledger first and attempt a flush only when a usable
+  session exists. A start still requires a still-valid server-issued cached plan; absent or expired
+  work is not invented and only surfaces the pairing copy. The Today screen keeps that valid cached
+  plan after a 401/token wipe or revocation, so the athlete can start or continue and sees the
+  queued state instead of an empty screen.
+- **Visible queued state.** When the watch has pending work but no usable session, the session and
+  finish status text says it is saved on the watch and to pair the iPhone to sync. The manual Retry
+  shows the same message instead of doing nothing.
+- **Re-pair drains immediately.** Applying a usable credential (a new token or a re-pair with a new
+  watch device id) triggers a drain/reconcile without waiting for the next activation. A re-pair
+  mints a new watch device id and revokes the old one, so before sending, never-attempted local
+  entries adopt the current watch identity in one ledger write (including an explicit add-set
+  origin when the body already carries one). Attempted entries keep their original body and
+  idempotency key, because changing those under the same key would risk a same-key /
+  different-body conflict; they stay for reconciliation or explicit resolution.
+- **Tests.** `Issue34WatchSessionlessCaptureTests` covers a sessionless start from a cached plan,
+  a log-set relayed after a re-pair under the new watch identity and the same idempotency key,
+  and finish/correction/removal/form capture with no session and no network call. The watch
+  controller is watch-target code and is not linked into the iPhone test bundle, so these tests
+  exercise the engine seam it calls; the watch scheme compiles the controller with warnings as
+  errors.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

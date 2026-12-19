@@ -29,6 +29,9 @@ final class WatchSessionController: NSObject, ObservableObject {
     /// Called when the phone becomes reachable again, so queued execution work can flush
     /// immediately instead of waiting for the retry ladder.
     var onPhoneReachable: (() -> Void)?
+    /// Called when a credential application gives the watch a usable session (new token or a
+    /// re-pair with a new watch identity), so work captured while sessionless drains promptly.
+    var onCredentialsAvailable: (() -> Void)?
     /// Called when the phone finished or abandoned the workout this watch is running. Watch
     /// Connectivity is local, so this arrives even when both devices are offline.
     var onSessionEnd: ((WatchSessionEnd) -> Void)?
@@ -330,8 +333,11 @@ final class WatchSessionController: NSObject, ObservableObject {
         }
         deferredContext = nil
         let previous = store.stored
+        let couldSendBefore = store.canSend
         do {
             let decision = try store.apply(credential)
+            let canSendAfter = store.canSend
+            let identityChanged = previous?.deviceID != store.stored?.deviceID
             if Self.shouldClearHandoffCapability(
                 decision: decision,
                 previous: previous,
@@ -341,6 +347,9 @@ final class WatchSessionController: NSObject, ObservableObject {
             }
             lastError = nil
             refreshState()
+            if canSendAfter, !couldSendBefore || identityChanged {
+                onCredentialsAvailable?()
+            }
         } catch {
             lastError = error.localizedDescription
         }

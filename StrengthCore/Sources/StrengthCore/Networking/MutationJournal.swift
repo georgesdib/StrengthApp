@@ -88,6 +88,22 @@ public enum MutationKind: String, Codable, CaseIterable {
     case illness
     case explain
 
+    /// Whether the server route for this mutation honours `X-Preserved-Pairing`.
+    ///
+    /// Only the start and workout-mutation routes do. Sending the header on prescriptions,
+    /// HealthKit, illness or deload would imply preserved semantics the server does not apply:
+    /// those entries replay fresh under the current pairing.
+    public var honoursPreservedPairing: Bool {
+        switch self {
+        case .startWorkout, .addSet, .removeSet, .updateSet, .executionEvents,
+             .rateForm, .executionChange, .completeWorkout, .reconciliation,
+             .abandonWorkout:
+            return true
+        case .healthkitBodyweight, .healthkitActivity, .prescription, .illness, .explain:
+            return false
+        }
+    }
+
     public var label: String {
         switch self {
         case .healthkitBodyweight: return "HealthKit bodyweight"

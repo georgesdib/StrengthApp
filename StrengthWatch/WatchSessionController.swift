@@ -301,9 +301,9 @@ final class WatchSessionController: NSObject, ObservableObject {
         )
     }
 
-    /// Called by the 6.3 API layer after a 401 only. A 403 is a permission refusal, not
-    /// credential death, and must not wipe the token. The token is wiped immediately; the next
-    /// acknowledgement asks the phone for a new credential.
+    /// Called after a 401 or a coded `device_revoked` 403 — credential death, never an ordinary
+    /// permission refusal. The token is wiped immediately; the next acknowledgement asks the
+    /// phone for a new credential.
     func markCredentialsMissing() {
         store.markCredentialsMissing()
         clearHandoffCapability()
@@ -325,8 +325,11 @@ final class WatchSessionController: NSObject, ObservableObject {
             confirm: nil
         )
         // Defer a home-server change while this watch has a session to finish and sync.
+        // A revocation is never deferred: it must wipe the token immediately, even when the
+        // incoming context also names a different Home server.
         if let stored = store.stored,
            stored.homeBaseURL != credential.homeBaseURL,
+           credential.status != .revoked,
            !canApplyConfig() {
             deferredContext = context
             return

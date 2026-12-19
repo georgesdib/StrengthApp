@@ -76,7 +76,9 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
         let watchPairing: WatchPairingCoordinator
         let store: PairedStore
         let captureStore: OfflineCaptureStore
+        let journal: MutationJournal
         let captureURL: URL
+        private let journalURL: URL
         let transport: StubTransport
         private let defaults: UserDefaults
         private let suite: String
@@ -97,12 +99,15 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
             store.watchLink = link
             let captureURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("watch-handoff-coordinator-\(UUID().uuidString).json")
+            let journalURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("watch-handoff-journal-\(UUID().uuidString).json")
             let captureStore = OfflineCaptureStore(fileURL: captureURL)
             let offline = OfflineCaptureCoordinator(
                 offlineStore: captureStore, pairedStore: store
             )
             let transport = StubTransport(handler: handler ?? { _ in (200, Data("{}".utf8)) })
-            let client = IOSAPIClient(transport: transport)
+            let journal = MutationJournal(fileURL: journalURL)
+            let client = IOSAPIClient(transport: transport, journal: journal)
             let watchPairing = WatchPairingCoordinator(
                 client: client, store: store, connectivity: nil, defaults: defaults
             )
@@ -125,7 +130,9 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
             self.watchPairing = watchPairing
             self.store = store
             self.captureStore = captureStore
+            self.journal = journal
             self.captureURL = captureURL
+            self.journalURL = journalURL
             self.transport = transport
             self.defaults = defaults
             self.suite = suite
@@ -135,6 +142,7 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
             watchPairing.stop()
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: captureURL)
+            try? FileManager.default.removeItem(at: journalURL)
         }
     }
 
@@ -560,7 +568,7 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
         let harness = try Harness()
         defer { harness.cleanUp() }
         harness.host.handoffHostActiveWorkout = workout(Fixtures.workoutCompleted)
-        harness.host.pendingMutations = [PendingMutation(
+        try harness.journal.record(PendingMutation(
             operationId: "journal-1",
             deviceId: "device-1",
             serverURL: FaultTestData.baseURL,
@@ -570,7 +578,7 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
             bodyData: Data("{}".utf8),
             createdAt: Date(),
             state: .conflict
-        )]
+        ))
 
         await harness.coordinator.settleWatchReconciliation(completedStatus())
         XCTAssertTrue(
@@ -578,7 +586,7 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
             "an unresolved journal entry for the workout gates settlement"
         )
 
-        harness.host.pendingMutations = []
+        try harness.journal.remove(operationId: "journal-1")
         await harness.coordinator.settleWatchReconciliation(completedStatus())
         XCTAssertEqual(harness.transport.requests.count, 1)
     }

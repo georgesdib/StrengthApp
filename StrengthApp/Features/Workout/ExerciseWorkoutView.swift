@@ -570,6 +570,15 @@ struct ExerciseWorkoutView: View {
             editError = "Velocity must be a positive number."
             return
         }
+        if let violation = SetEntryValidation.validate(
+            reps: reps,
+            rir: rir,
+            loadKg: load,
+            velocityMps: velocity
+        ) {
+            editError = violation.message
+            return
+        }
         editError = nil
         let corrected = UpdateSetRequest(
             setId: setId,
@@ -743,6 +752,15 @@ struct ExerciseWorkoutView: View {
         if !draft.velocityText.trimmingCharacters(in: .whitespaces).isEmpty,
            (velocity ?? 0) <= 0 {
             addError = "Velocity must be a positive number."
+            return nil
+        }
+        if let violation = SetEntryValidation.validate(
+            reps: reps,
+            rir: rir,
+            loadKg: load,
+            velocityMps: velocity
+        ) {
+            addError = violation.message
             return nil
         }
         let repVelocities: [RepVelocity]?

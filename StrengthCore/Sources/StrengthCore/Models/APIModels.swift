@@ -50,6 +50,10 @@ public struct Capabilities: Codable, Equatable, Sendable {
     public let offline: Bool
     /// Additive INT-3 capability; nil on an older server that predates the route.
     public let intelligenceRead: Bool?
+    /// How long the server keeps idempotency receipts (days). Nil on an older server.
+    public let receiptRetentionDays: Int?
+    /// How long a completed session accepts late events from another device (days).
+    public let reconciliationWindowDays: Int?
 
     public init(
         prescription: Bool,
@@ -58,7 +62,9 @@ public struct Capabilities: Codable, Equatable, Sendable {
         offline: Bool,
         healthkitBodyweight: Bool? = nil,
         healthkitActivity: Bool? = nil,
-        intelligenceRead: Bool? = nil
+        intelligenceRead: Bool? = nil,
+        receiptRetentionDays: Int? = nil,
+        reconciliationWindowDays: Int? = nil
     ) {
         self.prescription = prescription
         self.workoutWrite = workoutWrite
@@ -67,6 +73,8 @@ public struct Capabilities: Codable, Equatable, Sendable {
         self.healthkitActivity = healthkitActivity
         self.offline = offline
         self.intelligenceRead = intelligenceRead
+        self.receiptRetentionDays = receiptRetentionDays
+        self.reconciliationWindowDays = reconciliationWindowDays
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -77,6 +85,8 @@ public struct Capabilities: Codable, Equatable, Sendable {
         case healthkitActivity
         case offline
         case intelligenceRead
+        case receiptRetentionDays
+        case reconciliationWindowDays = "reconciliationWindowDays"
     }
 }
 

@@ -761,12 +761,11 @@ public final class WatchExecutionEngine {
             )
             return apply(envelope, session: session)
         } catch let api as APIError {
-            // A 403 is a permission refusal, not credential death: keep the credential, the
-            // session and any queued work, and surface the server's own code and message.
+            // A revoked credential is credential death, not a permission refusal. Keep the
+            // session and queued work for re-pairing, but stop using the dead token.
             if api.isPermissionFailure { return permissionFailure(api) }
+            if api.isAuthenticationFailure { return .credentialsMissing }
             switch api {
-            case .unauthorized:
-                return .credentialsMissing
             case .server(let status, let code, _, _, _)
                 where status == 404 || code == "workout_not_found":
                 phase = .ended(.unavailable)
@@ -1555,7 +1554,12 @@ public final class WatchExecutionEngine {
             startedAt: startedAtText
         )
         let operation = OfflineOperation(
-            operationId: OperationID.derived("start:" + cache.issuedPlanId),
+            // The key is derived from the exact body the operation sends, including the
+            // athlete's recorded start instant. A later start of the same plan at a different
+            // instant therefore gets a new key instead of colliding with an old receipt hash.
+            operationId: OperationID.derived(
+                "start:" + cache.issuedPlanId + ":" + startedAtText
+            ),
             workoutId: cache.executionId,
             body: .start(request),
             createdAt: receivedAt,
@@ -2068,37 +2072,55 @@ public final class WatchExecutionEngine {
                 message: "Resolve the unsaved items before finishing."
             )
         }
-        let endedAt = stampedNow()
-        let operation = OfflineOperation(
-            // The server requires a UUID idempotency key. The session UUID is stable across
-            // retries of this one finish, so a lost response still deduplicates.
-            operationId: sessionRecord?.sessionUUID ?? workoutId,
-            workoutId: workoutId,
-            body: .completeWorkout(CompleteWorkoutRequest(
-                sessionRpe: sessionRpe,
-                notRecorded: sessionRpe == nil,
-                durationMin: nil,
-                notes: nil,
-                endedAt: ServerClock.encodedISO(endedAt),
-                productivity: productivity
-            )),
-            createdAt: endedAt
-        )
+        let requestedEndedAt = stampedNow()
+        let finishKey = sessionRecord?.sessionUUID ?? workoutId
         do {
             // Finishing during a rest closes it; finishing during an unlogged set drops the start
             // event for a set that never happened. Everything lands in one write.
             try mutate { capture in
+                // A queued or attempted finish keeps the exact body its idempotency key was
+                // minted for. Retrying with a new endedAt under the same key would change the
+                // request hash and turn an idempotent replay into an idempotency conflict.
+                let existing = capture.operations.first {
+                    $0.operationId == finishKey && $0.kind == .completeWorkout
+                }
+                let body: CompleteWorkoutRequest
+                let endedAt: Date
+                if let existing,
+                   case .completeWorkout(let recordedBody) = existing.body {
+                    body = recordedBody
+                    endedAt = recordedBody.endedAt.flatMap(ServerClock.parse)
+                        ?? requestedEndedAt
+                } else {
+                    body = CompleteWorkoutRequest(
+                        sessionRpe: sessionRpe,
+                        notRecorded: sessionRpe == nil,
+                        durationMin: nil,
+                        notes: nil,
+                        endedAt: ServerClock.encodedISO(requestedEndedAt),
+                        productivity: productivity
+                    )
+                    endedAt = requestedEndedAt
+                }
                 try self.closeRest(in: &capture, at: endedAt, workout: workout)
                 try self.closeExercise(in: &capture, at: endedAt, workout: workout)
                 if let active = capture.session?.activeSet {
                     self.dropEvents(localSetID: active.localSetID, from: &capture)
                 }
                 guard var record = capture.session else { return }
-                record.finish = FinishIntent(endedAt: endedAt, sessionRpe: sessionRpe)
+                record.finish = FinishIntent(endedAt: endedAt, sessionRpe: body.sessionRpe)
                 record.activeSet = nil
                 record.selectedItemIndex = nil
                 capture.session = record
-                if !capture.operations.contains(where: { $0.operationId == operation.operationId }) {
+                if existing == nil {
+                    let operation = OfflineOperation(
+                        // The server requires a UUID idempotency key. The session UUID is stable
+                        // across retries of this one finish, so a lost response still deduplicates.
+                        operationId: finishKey,
+                        workoutId: workoutId,
+                        body: .completeWorkout(body),
+                        createdAt: endedAt
+                    )
                     try self.appendOperation(operation, to: &capture)
                 }
             }
@@ -2464,6 +2486,11 @@ public final class WatchExecutionEngine {
             // server's message is surfaced. An older phone's 401 is likewise the phone's
             // credential failure, never a reason to invalidate the watch's own credential.
             if rejectedError.isPermissionFailure { return permissionFailure(rejectedError) }
+            if rejectedError.isDeviceRevoked {
+                // The server says this device's credential is dead; the phone relays that
+                // refusal, so stop the watch instead of retrying against a dead link.
+                return .credentialsMissing
+            }
             if ack.errorStatus == 401 {
                 refresh()
                 return .retry(at: now().addingTimeInterval(Self.handoffRetryDelay))
@@ -2471,7 +2498,11 @@ public final class WatchExecutionEngine {
             if isSameWorkoutConsumedStart(rejectedError, operation: operation),
                capture.session != nil,
                capture.activeWorkout?.workoutId == operation.workoutId {
-                _ = try? store.remove(operation.operationId)
+                do {
+                    _ = try store.remove(operation.operationId)
+                } catch {
+                    return .storage(message(for: error))
+                }
                 refresh()
                 lastError = conflicts.last.map(conflictDisplayError)
                 return .allSent
@@ -2479,7 +2510,11 @@ public final class WatchExecutionEngine {
             // A finish refused because the workout is already completed is a committed finish; an
             // abandoned workout stays a conflict for the athlete to resolve.
             if isCompletedFinishConflict(rejectedError, operation: operation) {
-                _ = try? store.remove(operation.operationId)
+                do {
+                    _ = try store.remove(operation.operationId)
+                } catch {
+                    return .storage(message(for: error))
+                }
                 markFinishServerCommitted()
                 refresh()
                 lastError = conflicts.last.map(conflictDisplayError)
@@ -3281,6 +3316,13 @@ public final class WatchExecutionEngine {
                 // commit receipt for earlier queued work (for example an add-set drained ahead of
                 // the abandon in a mixed-pair flush).
                 guard workout != nil || sessionRecord != nil else { break }
+                // A retried start that finally succeeded must not replace a newer live workout
+                // the athlete already started; the receipt is stale relative to that view.
+                if claimedOperation.kind == .start,
+                   let current = workout,
+                   current.workoutId != detail.workoutId {
+                    break
+                }
                 _ = try store.setActiveWorkout(detail)
                 workout = detail
                 if claimedOperation.kind == .addSet {
@@ -3460,7 +3502,13 @@ public final class WatchExecutionEngine {
         if isSameWorkoutConsumedStart(error, operation: operation),
            workout?.workoutId == operation.workoutId,
            sessionRecord != nil {
-            _ = try? store.remove(operation.operationId)
+            do {
+                _ = try store.remove(operation.operationId)
+            } catch {
+                // Leaving the acknowledged row in the queue would re-enter this recovery branch
+                // forever in the same pass. Surface the storage failure instead.
+                return .stop(.storage(message(for: error)))
+            }
             handedOffOperations.removeValue(forKey: operation.operationId)
             progress.sentAny = true
             ladder.succeeded()
@@ -3471,8 +3519,11 @@ public final class WatchExecutionEngine {
         // may also use that status for an abandoned session, so settle as committed only when its
         // details confirm the workout is completed.
         if isCompletedFinishConflict(error, operation: operation) {
-            // Also best effort; a retained row fails identically next pass and is reacknowledged.
-            _ = try? store.remove(operation.operationId)
+            do {
+                _ = try store.remove(operation.operationId)
+            } catch {
+                return .stop(.storage(message(for: error)))
+            }
             handedOffOperations.removeValue(forKey: operation.operationId)
             markFinishServerCommitted()
             progress.sentAny = true
@@ -3503,9 +3554,24 @@ public final class WatchExecutionEngine {
                     progress.collisionRetried.insert(retryKey)
                     return .retry(progress)
                 }
+            } catch let api as APIError {
+                if api.isAuthenticationFailure { return .stop(.credentialsMissing) }
+                switch api {
+                case .transport, .decoding:
+                    // The renumber read could not run; keep the set pending and retry when the
+                    // credential or connectivity returns instead of freezing a false conflict.
+                    return .stop(transient(api))
+                case .server(let status, _, _, _, _), .http(let status, _, _):
+                    if status >= 500 || status == 408 || status == 429 {
+                        return .stop(transient(api))
+                    }
+                    // A definitive refusal leaves the original set conflict to be reported.
+                default:
+                    break
+                }
             } catch {
-                // A read or ledger-write failure leaves the original conflict to be reported;
-                // the set stays in the ledger.
+                // A ledger write failure is not the server's set conflict; surface it.
+                return .stop(.storage(message(for: error)))
             }
         }
         // The server no longer emits `plan_item_mismatch` for new plans, but a replayed older plan
@@ -3774,10 +3840,8 @@ public final class WatchExecutionEngine {
         // A 403 is a permission refusal, not credential death: keep the credential, the session
         // and the queued operation, and surface the server's own code and message.
         if api.isPermissionFailure { return permissionFailure(api) }
+        if api.isAuthenticationFailure { return .credentialsMissing }
         switch api {
-        case .unauthorized, .forbidden:
-            // .forbidden is handled above as a permission refusal; only 401 invalidates.
-            return .credentialsMissing
         case .server(let status, let code, let text, _, _):
             if status == 401 { return .credentialsMissing }
             if status >= 500 || status == 408 || status == 429 {

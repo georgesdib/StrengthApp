@@ -486,7 +486,7 @@ extraction (#30) and both drain/replay slices (#31) follow the decision record
 | Per-operation replay and failure/conflict semantics: acknowledgement, local set mapping, add-set renumbering, abandon settlement, execution-change rejection and retry classification | `OfflineReplayCoordinator` | Created by `AppModel`; holds no store and no published state; calls `OfflineCaptureCoordinator`'s transaction API and `AppModel.replay` is the immutable dependency. |
 | Serialized drain scheduling, pass ordering, start binding, retry/backoff, queue-room flush and operation retry/discard actions | `OfflineDrainCoordinator` | Created by `AppModel`; owns the single drain task and retry task/attempt state; holds no store and no published state; calls `OfflineReplayCoordinator` and `AppModel.drain` is the immutable dependency. |
 | `@Published` active workout, execution view, plan preview, exercise/progress state, `recoveryIssue`, `isSaving`, the session-reducer adapter and the coordinator host hooks | `AppModel` | AppModel supplies all coordinator hosts; `isSaving` keeps its `didSet` drain trigger and `apply`/`execute` stay the state adapter. The `syncOfflineCapture`, `retryOfflineOperation` and `discardOfflineOperation` action facades forward to `AppModel.drain`. No coordinator state is mirrored. |
-| Credential revocation, explicit forget, 401-only forget policy, forget/restore ordering and journal preservation | `CredentialCoordinator` | Its capture bridge points at `OfflineCaptureCoordinator` since #28. |
+| Credential revocation, explicit forget, 401/`device_revoked` forget policy, forget/restore ordering and journal preservation | `CredentialCoordinator` | Its capture bridge points at `OfflineCaptureCoordinator` since #28. |
 | Cold WatchConnectivity capture writes | `WatchHandoffInbox` | Deliberate second file writer; `WatchBackgroundBridge` may append before an `AppModel` exists. Phone paths re-read the store before deciding from the outbox. |
 
 The five views named by the decision record (`TodayView`, `ActiveWorkoutView`,
@@ -1067,13 +1067,14 @@ Every phone execution mutation now takes one durable path (OFFLINE-EXECUTION-REL
   and drain behaviour.
 
 
-## Credential wipe, 403 permission failure and preserved replay (2026-12-19)
+## Credential wipe, revoked 403 and preserved replay (2026-12-19, amended by issue #40)
 
 Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the original issue
 `StrengthApp#13`).
 
-- **Credential invalidation preserves work.** Only HTTP 401 (or explicit Forget) clears the token,
-  device identity, watch link/session and authenticated read surfaces. `AppModel` no longer
+- **Credential invalidation preserves work.** HTTP 401 or a coded `403 device_revoked` (or explicit
+  Forget) clears the token, device identity, watch link/session and authenticated read surfaces.
+  `AppModel` no longer
   discards the mutation journal or calls `offlineStore.clear()`; the capture, outbox and journal
   are stamped with `serverId` and the pairing device id and stay on disk indefinitely until an
   explicit **Discard offline work** action (also available from Settings while unpaired). Forget
@@ -1092,11 +1093,14 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   `OfflineCredentialWipeTests`,
   `OfflineRecoveryTests`, `WatchHandoffReceiverTests` and `WatchRelayGatewayTests` stay the
   model-level parity gates.
-- **403 is permission, not death.** The client decodes a 403 envelope into the server-error form
-  with its message/code and `APIError.isPermissionFailure`; `isAuthenticationFailure` is only
-  401. No read or mutation 403 clears credentials, changes phase to pairing or drops work. The
-  watch reports a 403 as a permission stop and keeps its ledger; it is never treated as
-  `credentialsMissing`.
+- **Revoked 403 is death; other 403s are permission.** The client decodes coded 403s into the
+  server-error form with message/code. `isAuthenticationFailure` is true for 401 and
+  `403 device_revoked` (codeless `device revoked` is accepted for legacy servers);
+  `isPermissionFailure` excludes `device_revoked`. No permission 403 clears credentials,
+  changes phase to pairing or drops work. A revoked credential keeps queued journal/outbox
+  entries pending so the preserved pass retries after re-pairing; the watch reports
+  `device_revoked` as `credentialsMissing` and keeps its ledger, while other coded 403s are
+  permission stops.
 - **Capture without a live session.** A preserved active workout and a still-valid cached
   server-issued plan remain available while unpaired, and set/correction/removal/form/finish/
   abandon/plan-change capture works with the stored pairing identity instead of a live session.
@@ -1109,13 +1113,18 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   server accepts the old pairing's plans/origins and resolves receipts across the preserved
   lineage, while requests without the header keep the strict checks. The header is outside the
   body and carries no credential.
-- **Held finish semantics.** `FinishIntent` stores `pending | phoneHeld | serverCommitted`
+- **Held finish semantics.** The drain sends a held finish even when the server reports no active
+  workout (same-pairing double completions are idempotent server-side), and a queued watch
+  finish keeps its exact request body across retries. `FinishIntent` stores `pending | phoneHeld | serverCommitted`
   (legacy `serverAcked` still decodes/encodes for older builds, true only for commit). Both the
   durable handoff and live-relay held paths record `phoneHeld`, never a server commit; a held
   finish is never resent while uncommitted and reconciles to committed from an authoritative
   completion. The old test asserting held ⇒ `serverAcked == true` was replaced.
-- **Tests.** `OfflineCredentialWipeTests` covers 401/403 read preservation, session-less start
-  and set capture, forget/discard and quarantine; `IOSAPIClientTests` covers the 401/403 split;
+- **Tests.** `OfflineCredentialWipeTests` covers 401, permission 403 and `device_revoked` read
+  preservation, session-less start and set capture, forget/discard and quarantine;
+  `Issue40ContractTests` drives the shared edge-contract fixture (revoked, preserved-unknown,
+  idempotency-key-invalid, plan-consumed and double-finish cases); `IOSAPIClientTests` covers the
+  401/403 split;
   the new fault-matrix row covers held ack + credential wipe + re-pair; watch tests cover the
   held/committed state, relaunch, authoritative completion and 403 handling. Server tests live
   in `strength-training-app/tests/test_ios_preserved_replay.py`.
@@ -1163,8 +1172,9 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   are gone and surface as conflicts.
 - **Phone-owned relay 401.** Relayed execution writes commit with the phone's credential, so a 401
   on that path is the phone's auth failure: the phone runs its own invalidation path and returns a
-  retryable reply, and the watch keeps its own credential and operation. A 403 is a permission
-  refusal that keeps the operation pending. The relayed bootstrap read still carries the watch
+  retryable reply, and the watch keeps its own credential and operation. A coded 403 other than
+  `device_revoked` is a permission refusal that keeps the operation pending;
+  `device_revoked` is credential death. The relayed bootstrap read still carries the watch
   token, so its 401 remains faithful to the watch.
 - **Persisted, counted conflicts.** Conflict operations keep their status and code in the ledger and
   survive relaunch. `pendingCount` includes unresolved conflicts for the active (or just-finished)
@@ -1342,6 +1352,34 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   refresh and the stale-401 session guard; `WatchHandoffReceiverTests` covers the held and direct
   watch set-completion set-id paths. The phone's `WatchPairingTests`, relay and offline coordinator
   suites stay green.
+
+## Issue 34 residuals and issue 40 contract edges (2026-12-19)
+
+- **Capture, errors and handoff.** Watch set capture no longer requires a live credential;
+  controller-local refusal/conflict messages survive `sync()`, a start without a session or
+  cached plan sets its error instead of returning silently, and handoff drains work with no
+  watch credential. Collision renumbering keeps the set pending when its read is unreachable
+  instead of freezing a conflict. The background handoff inbox uses the remembered persisted
+  set index, the durable memory is shared with the live path, and it no longer evicts entries at
+  256. A storage failure while marking an operation attempted is surfaced rather than swallowed.
+- **Deterministic bodies and keys.** A watch start key includes its recorded `startedAt`; a
+  retried finish reuses its queued body instead of changing the hash under the same key; a
+  successful retried start cannot overwrite a newer live workout view; an acknowledged-row
+  removal failure stops the pass instead of resending forever.
+- **Settlement and heartbeats.** Watch settlement reads the mutation journal fresh and can settle
+  a completed session after its summary was dismissed. Equal-timestamp conflicting status
+  heartbeats are ignored, and the watch publishes strictly increasing heartbeat instants so a
+  backwards clock cannot freeze the phone's status view. The watch window settles only when the
+  phone has no pending outbox or journal work for that workout.
+- **HealthKit and revocation.** An unexpected HealthKit session end reports a foreground-only
+  banner; a watch-owned Health save waits for the server-committed finish and finalizes when the
+  commit arrives. `403 device_revoked` is credential death (wipe and preserve), while other coded
+  403s remain permission refusals; a revoked credential context is never deferred behind a
+  home-server change.
+- **Remaining for follow-up in issue #34:** the watch ledger still does not carry a server
+  identity/owner stamp for cross-server quarantine; collision renumbering still needs a direct
+  `today` read (no phone-relay fallback); and `plan_consumed` recovery still requires
+  `details.workout_id`. These are preserved/retryable, not silent data loss.
 
 ## Status and accepted limitations
 

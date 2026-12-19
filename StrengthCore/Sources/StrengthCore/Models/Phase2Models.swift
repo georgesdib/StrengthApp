@@ -686,6 +686,9 @@ public struct WorkoutDetail: Codable, Identifiable, Sendable {
     public let planRevision: Int?
     /// Last recorded activity, for a descriptive idle warning.
     public let lastActivityAt: String?
+    /// Present only when the server stored an explicit plan-attribution index as extra work
+    /// because the frozen plan no longer names that exercise at the requested slot.
+    public let attributionDropped: AttributionDrop?
 
     public init(
         workoutId: String,
@@ -701,7 +704,8 @@ public struct WorkoutDetail: Codable, Identifiable, Sendable {
         startedAt: String?,
         ownerDeviceId: String? = nil,
         planRevision: Int? = nil,
-        lastActivityAt: String? = nil
+        lastActivityAt: String? = nil,
+        attributionDropped: AttributionDrop? = nil
     ) {
         self.workoutId = workoutId
         self.prescriptionId = prescriptionId
@@ -717,6 +721,7 @@ public struct WorkoutDetail: Codable, Identifiable, Sendable {
         self.ownerDeviceId = ownerDeviceId
         self.planRevision = planRevision
         self.lastActivityAt = lastActivityAt
+        self.attributionDropped = attributionDropped
     }
 
     public var id: String { workoutId }
@@ -739,8 +744,28 @@ public struct WorkoutDetail: Codable, Identifiable, Sendable {
             forms: forms ?? self.forms,
             elapsedSeconds: elapsedSeconds,
             sessionRpe: sessionRpe,
-            startedAt: startedAt
+            startedAt: startedAt,
+            ownerDeviceId: ownerDeviceId,
+            planRevision: planRevision,
+            lastActivityAt: lastActivityAt,
+            attributionDropped: attributionDropped
         )
+    }
+}
+
+/// The server's signal that one explicit plan slot was dropped from a stored set.
+///
+/// The set itself is preserved as extra work; the athlete is told instead of the
+/// attribution being silently rewritten.
+public struct AttributionDrop: Codable, Equatable, Sendable {
+    public let exerciseId: String
+    public let planItemIndex: Int?
+    public let setIndex: Int?
+
+    public init(exerciseId: String, planItemIndex: Int?, setIndex: Int?) {
+        self.exerciseId = exerciseId
+        self.planItemIndex = planItemIndex
+        self.setIndex = setIndex
     }
 }
 

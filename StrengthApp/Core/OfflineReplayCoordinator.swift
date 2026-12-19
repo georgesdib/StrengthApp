@@ -133,6 +133,11 @@ final class OfflineReplayCoordinator: ObservableObject {
                 with: updated,
                 notingLocalSetMapping: mapping
             )
+            if updated.attributionDropped != nil {
+                mutations.setMutationError(
+                    "The set was saved as extra work: the plan slot it named no longer matches."
+                )
+            }
             if let mapping, isWatchCapturedOperation(operation) {
                 watchPairing.recordSetID(
                     deviceId: operation.deviceId,
@@ -418,6 +423,21 @@ final class OfflineReplayCoordinator: ObservableObject {
     func handleReplayFailure(
         _ error: Error, operation: OfflineOperation
     ) -> Bool {
+        if let api = error as? APIError, api.isAuthenticationFailure {
+            // Credential death is not a conflict in the captured work. Keep the operation
+            // pending so the preserved-replay pass after re-pairing retries it exactly once,
+            // report the credential failure, and stop this pass before sending more.
+            let reason = api.errorDescription ?? message(for: error)
+            _ = try? offline.updateState(
+                operationId: operation.operationId,
+                state: .pending,
+                error: reason
+            )
+            offline.refreshCaptureFromStore()
+            offline.setSyncError(reason)
+            host?.replayHostHandle(error)
+            return true
+        }
         if error is APIError, !Self.shouldQueueOffline(error) {
             let api = error as? APIError
             let reason = replayFailureMessage(for: operation, error: error)
@@ -440,9 +460,6 @@ final class OfflineReplayCoordinator: ObservableObject {
                     workoutID: operation.workoutId,
                     message: api?.errorDescription ?? reason
                 )
-            }
-            if let api, api.isAuthenticationFailure {
-                host?.replayHostHandle(error)
             }
             offline.setSyncError(reason)
             mutations.setMutationError(reason)

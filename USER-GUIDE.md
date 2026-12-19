@@ -123,7 +123,10 @@ the public Internet.
    the exercise stays open until you end it, and starting a set in another exercise leaves the
    first one open, which is how a superset is recorded. The exercise screen shows this exercise's
    recent completed sets, so the next load and reps can be judged against real history.
-5. Enter load, reps and RIR. When the plan gives the lift a velocity target, it is shown beside
+5. Enter load, reps and RIR. Values the server would reject are refused on the phone before
+   the set is queued: reps and load cannot be negative, RIR must be 0–6 when recorded, and an
+   unrecorded RIR is left empty. An unsubmitted entry is kept on the phone and restored if the app
+   is closed and reopened. When the plan gives the lift a velocity target, it is shown beside
    RIR on the phone and the watch; optional mean and per-rep velocity are offered, and bodyweight
    work is not asked for them. The rest
    is anchored at your **first edit** of the sheet, so the time you spend entering numbers is rest,

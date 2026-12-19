@@ -49,8 +49,14 @@ public enum APIError: LocalizedError, Equatable {
                 ? "Could not reach the server. Check that it is running and that this iPhone is on the same network."
                 : message
         case .http(let status, let message, let fields):
+            if status == 403 && message == "device revoked" {
+                return "This device is no longer paired. Pair it again."
+            }
             return Self.httpDescription(status: status, message: message, fields: fields)
-        case .server(let status, _, let message, let fields, _):
+        case .server(let status, let code, let message, let fields, _):
+            if status == 403 && code == "device_revoked" {
+                return "This device is no longer paired. Pair it again."
+            }
             return Self.httpDescription(status: status, message: message, fields: fields)
         case .journal(let message):
             return message
@@ -83,22 +89,41 @@ public enum APIError: LocalizedError, Equatable {
         }
     }
 
+    /// True when the server says this device's own credential is no longer valid.
+    ///
+    /// The connection contract is an authorization decision, not a transient outage: a revoked
+    /// phone/watch must drop the credential, keep captured work, and re-pair. New servers send a
+    /// stable `device_revoked` code; the codeless 403 message is accepted for older servers.
+    public var isDeviceRevoked: Bool {
+        switch self {
+        case .server(let status, let code, _, _, _):
+            return status == 403 && code == "device_revoked"
+        case .http(let status, let message, _):
+            return status == 403 && message == "device revoked"
+        default:
+            return false
+        }
+    }
+
     public var isAuthenticationFailure: Bool {
         switch self {
         case .unauthorized: return true
+        case .server(let status, _, _, _, _), .http(let status, _, _):
+            return status == 401 || isDeviceRevoked
         default: return false
         }
     }
 
     /// True for a 403 permission refusal, which must never invalidate the credential or discard
-    /// captured work. Server 403 envelopes are decoded into `.server(403, ...)`; the bare
-    /// `.forbidden` case remains for callers/tests that construct it directly.
+    /// captured work. `device_revoked` is credential death, not a permission refusal. Server 403
+    /// envelopes are decoded into `.server(403, ...)`; the bare `.forbidden` case remains for
+    /// callers/tests that construct it directly.
     public var isPermissionFailure: Bool {
         switch self {
         case .forbidden:
             return true
         case .http(let status, _, _), .server(let status, _, _, _, _):
-            return status == 403
+            return status == 403 && !isDeviceRevoked
         default:
             return false
         }
@@ -1577,6 +1602,7 @@ public final class IOSAPIClient {
         let preserved = entry.isPreserved
             && entry.serverId != nil
             && entry.serverId == preservedServerId
+        let attachPreservedHeader = preserved && entry.kind.honoursPreservedPairing
         guard sameSession || preserved else {
             throw APIError.journal("The pending operation belongs to a different server or device.")
         }
@@ -1586,7 +1612,7 @@ public final class IOSAPIClient {
                 bodyData: entry.bodyData,
                 session: session,
                 idempotencyKey: entry.operationId,
-                preservedPairingDeviceId: preserved
+                preservedPairingDeviceId: attachPreservedHeader
                     ? (entry.preservedPairingDeviceId ?? entry.deviceId)
                     : nil
             )
@@ -1717,14 +1743,15 @@ public final class IOSAPIClient {
         switch error {
         case .http(let status, _, _):
             if status >= 500 || status == 401 || status == 403 { return }
-            try? journal.remove(entry)
-        case .server(let status, let code, _, _, _):
+            // Captured work is never silently deleted. A definitive server refusal stays
+            // visible as a conflict for the athlete to inspect or discard.
+            try? journal.markConflict(entry)
+        case .server(let status, _, _, _, _):
             if status >= 500 || status == 401 || status == 403 { return }
-            if code == "idempotency_conflict" {
-                try? journal.markConflict(entry)
-            } else {
-                try? journal.remove(entry)
-            }
+            // Every 4xx response is preserved as a visible conflict, including
+            // preserved_pairing_unknown, idempotency_key_invalid and idempotency_conflict.
+            // Unknown future codes follow the same safe default.
+            try? journal.markConflict(entry)
         case .unauthorized, .forbidden:
             // Preserve the entry: credential invalidation must not destroy captured work.
             return

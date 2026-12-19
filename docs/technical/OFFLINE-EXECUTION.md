@@ -1230,6 +1230,30 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   exercise the engine seam it calls; the watch scheme compiles the controller with warnings as
   errors.
 
+## Issue 34 — live-relay body and key stability (2026-12-19)
+
+- **One body per add-set key.** The phone's live relay now consults and updates the same persisted
+  operation-id-to-index map the durable handoff path uses before every add-set attempt, including
+  retries without durable handoff. A retry after a lost acknowledgement therefore sends the
+  identical renumbered body under the original idempotency key, and the server receipt absorbs it
+  instead of answering an idempotency conflict. The in-memory server-set-id map remains only a
+  lookup for later corrections and telemetry enrichment; it is not the replay identity.
+- **Held-live keeps the attempted body.** A holdable live-relay failure queues the exact effective
+  body that was sent (including its renumbered index) and marks the phone outbox entry attempted.
+  The drain then skips renumbering for that entry and repeats the same key/body. A held entry is
+  no longer built from the watch's pre-renumber request with `attemptedAt == nil`.
+- **OK relay with no body is not a conflict.** `IOSAPIClient.relayed<T>` treats an `ok: true`
+  reply with a nil payload as a retryable decode failure rather than a 400 `relay_failed`
+  conflict. Start, correction, removal, execution-events, abandon and bootstrap therefore keep
+  the queued operation pending and retry under the same key; a phone that committed the write but
+  failed to encode its reply can no longer strand it as refused. The held-specific add-set, form
+  and finish paths keep their nil-as-held handling.
+- **Tests.** `WatchRelayTests` covers the retryable result for every generic relayed operation,
+  `WatchRelayGatewayTests` covers a lost live-relay add-set acknowledgement replaying the same
+  renumbered body, `WatchHandoffReceiverTests` covers a held-live add-set keeping the renumbered
+  body and attempted state before its replay, and `Issue34WatchSessionlessCaptureTests` covers a
+  committed correction whose relay reply carries no body.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

@@ -249,6 +249,15 @@ enum WatchConnectivityError: LocalizedError {
     }
 }
 
+/// A failed live-relay add-set that carries the exact request body the phone sent.
+///
+/// The body may have been renumbered before the send. A holdable failure must preserve that body
+/// under the same idempotency key, not the watch's original pre-renumber request.
+private struct RelayedAddSetFailure: Error {
+    let underlying: Error
+    let body: AddSetRequest
+}
+
 /// Coordinates the phone side of the Apple Watch pairing: minting credentials, pushing the issued
 /// plan, and merging the sets and ratings the watch relays back.
 @MainActor
@@ -299,9 +308,10 @@ final class WatchPairingCoordinator: ObservableObject {
     /// timestamps and provenance. The second argument is the authenticated watch device id from
     /// the envelope, used when the operation itself omits its device id.
     var holdHandoffOperation: ((WatchHandoffOperation, String) async -> HeldReply)?
-    /// Called after a relay attempt failed holdably and the phone took ownership of the handoff
-    /// operation. The outbox entry is already attempted, so its replay must keep the exact request
-    /// body the server may have stored a receipt for rather than renumbering an add-set.
+    /// Called after a relay attempt failed holdably and the phone took ownership of the operation
+    /// through either the handoff or a live-relay hold callback. The outbox entry is marked
+    /// attempted so its replay keeps the exact request body the server may have stored a receipt
+    /// for rather than renumbering an add-set.
     var onHandoffOperationAttempted: ((String) -> Void)?
     /// True when the phone's outbox already holds this operation id, so a re-delivery is
     /// acknowledged as accepted without appending or committing a second copy.
@@ -1749,16 +1759,19 @@ final class WatchPairingCoordinator: ObservableObject {
                 return try await relayRateForm(request, session: commitSession, coders: coders)
             }
         } catch {
+            let addSetFailure = error as? RelayedAddSetFailure
+            let relayError = addSetFailure?.underlying ?? error
             if let held = await heldResponse(
                 for: request,
-                error: error,
+                error: relayError,
                 coders: RelayCoders(),
                 handoff: handoff,
-                handoffSenderId: handoffSenderId
+                handoffSenderId: handoffSenderId,
+                addSetBody: addSetFailure?.body
             ) {
                 return held
             }
-            let api = error as? APIError
+            let api = relayError as? APIError
             // Every relayed operation now uses the phone's credential, so a 401 here says the
             // phone needs to pair again, not that the watch token is dead. Keep the watch
             // operation retryable and let the phone's own invalidation path handle its credential.
@@ -1770,7 +1783,7 @@ final class WatchPairingCoordinator: ObservableObject {
                 return WatchRelayResponse(
                     requestId: request.requestId,
                     ok: false,
-                    errorMessage: message(for: error),
+                    errorMessage: message(for: relayError),
                     retryable: true,
                     errorCode: "phone_authentication_required"
                 )
@@ -1780,8 +1793,8 @@ final class WatchPairingCoordinator: ObservableObject {
             return WatchRelayResponse(
                 requestId: request.requestId,
                 ok: false,
-                errorMessage: message(for: error),
-                retryable: Self.isRetryable(error),
+                errorMessage: message(for: relayError),
+                retryable: Self.isRetryable(relayError),
                 errorCode: api?.code,
                 errorStatus: api?.statusCode,
                 errorFields: fields.isEmpty ? nil : fields,
@@ -1805,7 +1818,8 @@ final class WatchPairingCoordinator: ObservableObject {
         error: Error,
         coders: RelayCoders,
         handoff: WatchHandoffOperation? = nil,
-        handoffSenderId: String? = nil
+        handoffSenderId: String? = nil,
+        addSetBody: AddSetRequest? = nil
     ) async -> WatchRelayResponse? {
         guard Self.isHoldable(error) else { return nil }
         if let handoff {
@@ -1830,10 +1844,12 @@ final class WatchPairingCoordinator: ObservableObject {
         case .addSet:
             guard let key = request.idempotencyKey,
                   let workoutId = request.workoutId,
-                  let body = try? coders.payload(AddSetRequest.self, from: request),
+                  let body = addSetBody
+                    ?? (try? coders.payload(AddSetRequest.self, from: request)),
                   case .held(let held)? = await holdAddSet?(
                       body, key, request.deviceID, workoutId
                   ) else { return nil }
+            onHandoffOperationAttempted?(key)
             return relayHeld(request, payload: held.flatMap { coders.encode($0) })
         case .rateForm:
             guard let key = request.idempotencyKey,
@@ -1953,9 +1969,8 @@ final class WatchPairingCoordinator: ObservableObject {
         var body = try coders.payload(AddSetRequest.self, from: request)
         // The watch captured it; the phone remains the authenticated committer.
         body = body.withOriginDeviceId(request.deviceID)
-        if let handoff,
-           let remembered = rememberedHandoffAddSetIndex(
-               operationId: handoff.operationId, workoutId: workoutId
+        if let remembered = rememberedHandoffAddSetIndex(
+               operationId: key, workoutId: workoutId
            ),
            body.setIndex != nil {
             // A re-send after a lost acknowledgement repeats the body the first attempt sent; the
@@ -1982,25 +1997,30 @@ final class WatchPairingCoordinator: ObservableObject {
                 if assigned != index {
                     body = body.withSetIndex(assigned)
                 }
-                if let handoff {
-                    rememberHandoffAddSetIndex(
-                        assigned,
-                        operationId: handoff.operationId,
-                        workoutId: workoutId
-                    )
-                }
+                rememberHandoffAddSetIndex(
+                    assigned,
+                    operationId: key,
+                    workoutId: workoutId
+                )
             }
         }
         let knownServerSetIDs = Set(
             (currentWorkout?()?.sets ?? []).compactMap(\.setId).filter { $0 > 0 }
         )
-        let value = try await client.addSet(
-            workoutId: workoutId,
-            body: body,
-            session: session,
-            idempotencyKey: key,
-            journaling: false
-        )
+        let value: WorkoutDetail
+        do {
+            value = try await client.addSet(
+                workoutId: workoutId,
+                body: body,
+                session: session,
+                idempotencyKey: key,
+                journaling: false
+            )
+        } catch {
+            // A holdable failure must queue the body actually sent, not the watch's pre-renumber
+            // request. The outer relay catch owns the hold/error response and needs this body.
+            throw RelayedAddSetFailure(underlying: error, body: body)
+        }
         if let setId = AddSetTargetResolver.serverSetID(
             for: body,
             originDeviceId: request.deviceID,

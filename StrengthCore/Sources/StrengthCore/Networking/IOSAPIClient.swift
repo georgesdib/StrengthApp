@@ -415,13 +415,11 @@ public final class IOSAPIClient {
             payload: payload
         )
         guard let data = response.payload else {
-            throw APIError.server(
-                status: 400,
-                code: "relay_failed",
-                message: response.errorMessage ?? "The phone could not relay the request.",
-                fields: [:],
-                details: [:]
-            )
+            // The phone answered ok, so the operation may already be committed; only its body
+            // failed to travel (the phone encodes it with `try?`). A missing body is therefore a
+            // retryable decode failure, never a 400 conflict that preserves committed work as
+            // refused. Held-tolerant operations return nil without a body in their own methods.
+            throw APIError.decoding
         }
         do {
             return try decoder.decode(T.self, from: data)

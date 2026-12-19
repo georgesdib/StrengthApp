@@ -95,6 +95,16 @@ an older phone can keep using it. Retired legacy codes
 (`plan_consumed`, `plan_item_mismatch`) now stop as visible, resolvable watch conflicts rather than
 being silently rewritten.
 
+## Relay body stability (2026-12-19)
+
+The phone pins an add-set's merged set index by the watch operation id and persists it, for live
+relay as well as durable handoff. A retry after a lost acknowledgement sends the same renumbered
+body under the same idempotency key; a holdable failure queues that effective body and marks the
+outbox entry attempted so the drain does not renumber it again. An `ok: true` relay reply with a
+nil payload (for example the phone could not encode its response) is a retryable decode failure
+for start, correction, removal, execution events, abandon and bootstrap, never a
+`relay_failed` conflict that preserves committed work as refused.
+
 ## Security and identity
 
 - Execution writes from a new watch carry no token. Only the bootstrap read may still carry the

@@ -2,8 +2,8 @@ _Part of the device acceptance record. Index: [DEVICE-ACCEPTANCE.md](../../../DE
 
 # Credential wipe, offline preservation and preserved replay (2026-12-19)
 
-**Status:** **automated verification complete 2026-12-19; no physical-device pass performed or
-claimed.** This record covers the offline data-loss fix described in StrengthApp issue #13 and
+**Status:** **automated verification complete 2026-12-19; physical-device pass owner-confirmed
+2026-12-19.** This record covers the offline data-loss fix described in StrengthApp issue #13 and
 the portfolio [credential-wipe plan](https://github.com/georgesdib/strength-app/blob/development/docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md).
 
 ## Verified scenarios (iPhone simulator)
@@ -38,7 +38,8 @@ the portfolio [credential-wipe plan](https://github.com/georgesdib/strength-app/
 - Server `bash check.sh full`: 2,901 tests passed; fast lane ruff plus mapped tests passed.
 - Portfolio Markdown link check and docs taxonomy checks passed.
 
-## Not performed
+## Physical-device acceptance
 
-No physical iPhone or Apple Watch scenario was run for this record. The automated simulator
-matrix is the evidence; physical-device acceptance remains optional and is not claimed.
+The owner confirmed the physical iPhone/Apple Watch pass on 2026-12-19. No itemised
+per-scenario device results were recorded for this pass; the automated simulator matrix above
+remains the per-scenario evidence, and this record claims only the owner's confirmation.

@@ -611,7 +611,7 @@ public final class WatchExecutionEngine {
         reps: Int?,
         rir: Int?,
         velocityMps: Double?,
-        session: IOSSession
+        session: IOSSession?
     ) async -> WatchFlushStop {
         guard phase == .active || phase == .finishing else {
             return .conflict(code: "not_active", message: "This session cannot take corrections.")
@@ -656,6 +656,7 @@ public final class WatchExecutionEngine {
             lastError = text
             return .storage(text)
         }
+        guard let session else { return .credentialsMissing }
         return await flush(session: session)
     }
 
@@ -666,7 +667,7 @@ public final class WatchExecutionEngine {
     ///
     /// - Returns: The stop of the flush attempt started by the append.
     @discardableResult
-    public func removeLastSet(session: IOSSession) async -> WatchFlushStop {
+    public func removeLastSet(session: IOSSession?) async -> WatchFlushStop {
         guard phase == .active || phase == .finishing else {
             return .conflict(code: "not_active", message: "This session cannot take removals.")
         }
@@ -711,6 +712,7 @@ public final class WatchExecutionEngine {
             lastError = text
             return .storage(text)
         }
+        guard let session else { return .credentialsMissing }
         return await flush(session: session)
     }
 
@@ -822,7 +824,7 @@ public final class WatchExecutionEngine {
     public func rateForm(
         exerciseId: String,
         rating: Int,
-        session: IOSSession
+        session: IOSSession?
     ) async -> WatchFlushStop {
         guard phase == .active, let workout, (1...5).contains(rating) else {
             return .conflict(code: "not_active", message: "This session cannot take a rating.")
@@ -854,6 +856,7 @@ public final class WatchExecutionEngine {
             return .storage(message(for: error))
         }
         guard queued else { return .nothingToSend }
+        guard let session else { return .credentialsMissing }
         return await flush(session: session)
     }
 
@@ -1411,26 +1414,42 @@ public final class WatchExecutionEngine {
     /// mean the server committed the start. A definitive refusal clears the optimistic session and
     /// returns `false`.
     ///
-    /// - Parameter clock: Best-effort server clock from the controller's HealthKit start; when nil
-    ///   the local clock is used and a later reconcile/receipt can correct the view.
+    /// - Parameters:
+    ///   - session: The live watch credential. Nil captures a start from the saved plan while the
+    ///     watch has no credential; the queued start syncs when a session returns.
+    ///   - deviceID: The local watch identity used when no session is available (a token wipe
+    ///     keeps the stored identity) or when the session has none.
+    ///   - clock: Best-effort server clock from the controller's HealthKit start; when nil the
+    ///     local clock is used and a later reconcile/receipt can correct the view.
     @discardableResult
     public func start(
         issuedPlanID: String,
-        session: IOSSession,
+        session: IOSSession?,
+        deviceID: String? = nil,
         clock: ServerClock? = nil
     ) async -> Bool {
         guard !issuedPlanID.isEmpty else {
             lastError = "This plan cannot be started on the watch."
             return false
         }
+        let identity = session?.deviceID ?? deviceID
         phase = .starting
         lastError = nil
         let receivedAt = now()
         if let cache = cachedPlan,
            canStartLocal(cache, issuedPlanID: issuedPlanID, at: receivedAt) {
             return await startOffline(
-                cache, session: session, receivedAt: receivedAt, clock: clock
+                cache,
+                session: session,
+                deviceID: identity,
+                receivedAt: receivedAt,
+                clock: clock
             )
+        }
+        guard let session else {
+            phase = .ready
+            lastError = "This workout cannot start on the watch without a saved plan."
+            return false
         }
         do {
             let detail = try await client.startWorkout(
@@ -1477,7 +1496,11 @@ public final class WatchExecutionEngine {
             if let cache = cachedPlan,
                canStartLocal(cache, issuedPlanID: issuedPlanID, at: now()) {
                 return await startOffline(
-                    cache, session: session, receivedAt: receivedAt, clock: clock
+                    cache,
+                    session: session,
+                    deviceID: session.deviceID ?? identity,
+                    receivedAt: receivedAt,
+                    clock: clock
                 )
             }
             phase = .ready
@@ -1497,7 +1520,8 @@ public final class WatchExecutionEngine {
     /// offset when no server clock was available.
     private func startOffline(
         _ cache: WatchPlanCache,
-        session: IOSSession,
+        session: IOSSession?,
+        deviceID: String?,
         receivedAt: Date,
         clock: ServerClock? = nil
     ) async -> Bool {
@@ -1505,7 +1529,7 @@ public final class WatchExecutionEngine {
         let startedAtText = ServerClock.encodedISO(startedAt)
         let record = WatchSessionRecord(
             sessionUUID: UUID().uuidString.lowercased(),
-            deviceId: session.deviceID,
+            deviceId: deviceID,
             startedAt: startedAt,
             planRevision: 0,
             clockOffsetSeconds: clock?.offset ?? 0
@@ -1522,7 +1546,7 @@ public final class WatchExecutionEngine {
             elapsedSeconds: 0,
             sessionRpe: nil,
             startedAt: startedAtText,
-            ownerDeviceId: session.deviceID,
+            ownerDeviceId: deviceID,
             planRevision: 0
         )
         let request = StartWorkoutRequest(
@@ -1535,7 +1559,7 @@ public final class WatchExecutionEngine {
             workoutId: cache.executionId,
             body: .start(request),
             createdAt: receivedAt,
-            deviceId: session.deviceID,
+            deviceId: deviceID,
             clockOffsetSeconds: clock?.offset ?? 0
         )
         handedOffOperations.removeAll()
@@ -1565,7 +1589,7 @@ public final class WatchExecutionEngine {
         nextRetryAt = nil
         // Drain promptly: handoff queues the start for the phone, and a mixed pair uses the live
         // relay in the same pass. A transport failure leaves the operation queued and active.
-        _ = await flush(session: session)
+        if let session { _ = await flush(session: session) }
         // A definitive refusal during the drain settles the rejected start and clears the
         // optimistic session; report that honestly rather than a started session that is gone.
         if phase == .ready, sessionRecord == nil { return false }
@@ -2030,7 +2054,7 @@ public final class WatchExecutionEngine {
     public func finish(
         sessionRpe: Double?,
         productivity: Int? = nil,
-        session: IOSSession
+        session: IOSSession?
     ) async -> WatchFlushStop {
         guard phase == .active || phase == .finishing, sessionRecord != nil else {
             return .conflict(code: "not_active", message: "This session cannot be finished.")
@@ -2083,6 +2107,7 @@ public final class WatchExecutionEngine {
             return .storage(message(for: error))
         }
         phase = .finishing
+        guard let session else { return .credentialsMissing }
         return await flush(session: session)
     }
 
@@ -2914,6 +2939,56 @@ public final class WatchExecutionEngine {
         return await task.value
     }
 
+    /// Aligns never-attempted local work with the current watch identity after a re-pair.
+    ///
+    /// A re-pair mints a new watch device id and revokes the old one, while the wrist keeps its
+    /// ledger. Work that never left the watch has no server receipt and no phone owner, so it
+    /// follows the watch to the new identity and sends under the new origin. Attempted entries
+    /// keep their original body and idempotency key; mutating those would risk a same-key /
+    /// different-body conflict, so they stay for reconciliation or explicit resolution.
+    ///
+    /// - Parameter deviceID: The current watch credential's device id. Nil or empty is ignored.
+    /// - Returns: True when the stored identity or a queued entry changed.
+    @discardableResult
+    public func adoptLocalDeviceIdentity(_ deviceID: String?) -> Bool {
+        guard let deviceID, !deviceID.isEmpty else { return false }
+        let current: OfflineCapture
+        do {
+            current = try store.load()
+        } catch {
+            return false
+        }
+        let needsUpdate = current.session?.deviceId != deviceID
+            || current.operations.contains { operation in
+                operation.state == .pending && operation.attemptedAt == nil
+                    && operation.deviceId != deviceID
+            }
+        guard needsUpdate else { return false }
+        do {
+            let updated = try store.perform { capture in
+                if var record = capture.session {
+                    record.deviceId = deviceID
+                    capture.session = record
+                }
+                for index in capture.operations.indices {
+                    let operation = capture.operations[index]
+                    guard operation.state == .pending,
+                          operation.attemptedAt == nil else { continue }
+                    capture.operations[index].deviceId = deviceID
+                    if case .addSet(let body) = operation.body,
+                       body.originDeviceId != nil {
+                        capture.operations[index].body =
+                            .addSet(body.withOriginDeviceId(deviceID))
+                    }
+                }
+            }
+            apply(updated)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private func hasReplayableWork() -> Bool {
         guard let capture = try? store.load() else { return false }
         return capture.operations.contains { $0.isReplayable }
@@ -2946,6 +3021,7 @@ public final class WatchExecutionEngine {
     /// persistence point stays inside the step that owns it, so the queue and the adopted active
     /// workout never disagree.
     private func performFlush(session: IOSSession) async -> WatchFlushStop {
+        adoptLocalDeviceIdentity(session.deviceID)
         if let stop = flushGateStop() { return stop }
         if durableHandoffEnabled {
             return await performHandoffFlush(session: session)

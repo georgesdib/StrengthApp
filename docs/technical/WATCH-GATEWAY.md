@@ -108,14 +108,18 @@ being silently rewritten.
 - A revoked watch stops sending on both the durable handoff and the live relay. The phone rejects
   live relay from a revoked/stale link and quarantines held watch work in its outbox as a conflict
   instead of replaying it with the phone credential.
+- Re-pairing mints a new watch device id. Never-attempted watch entries adopt the current identity
+  before their first send; attempted entries keep their captured origin and idempotency key, so a
+  replay never changes a body under an existing key.
 - The watch never authors substitutions or additions; those remain phone-authored execution
   events.
 
 ## Availability
 
 The plan push carries the frozen plan and the current execution view. If the phone is
-unreachable, the watch shows the waiting/timeout copy and keeps its queued work; it does not
-start a session offline. Offline-on-both-devices remains a documented limitation.
+unreachable, the watch keeps its queued work and can continue a preserved active workout or start
+from a still-valid cached server-issued plan while unpaired or revoked. Capture is local-first and
+syncs when a usable credential returns. Offline-on-both-devices remains a documented limitation.
 
 When a phone-authored execution change was queued while offline, the phone replays it on the
 next foreground and pushes the accepted execution view to the watch after the replay. The active

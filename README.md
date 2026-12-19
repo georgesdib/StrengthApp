@@ -16,13 +16,13 @@ refresh/reconnect reconciliation, idle and ended-elsewhere messaging and the mir
 controls. Physical Apple Watch acceptance was owner-confirmed 2026-11-14. The AFC-2i session
 report is implemented.
 
-The offline-execution workstreams are closed: unified offline execution §1–§22 (§1–§21
-closed 2026-11-23; §22 closed by owner decision 2026-12-18 with its device pass waived),
+The offline-execution and watch-relay workstreams are closed: unified offline execution §1–§22
+(§1–§21 closed 2026-11-23; §22 closed by owner decision 2026-12-18 with its device pass waived),
 offline-execution reliability WP0–WP6 (closed 2026-12-18; WP6 closed by owner decision without
-itemised device scenario results), and the credential-wipe preservation, drain/correction residual
-and watch relay error-fidelity/conflict fixes (automated simulator verification, 2026-12-19). See
-the [offline execution guide](docs/technical/OFFLINE-EXECUTION.md) and the
-[device acceptance records](DEVICE-ACCEPTANCE.md).
+itemised device scenario results), and the credential-wipe preservation, drain/correction residual,
+watch relay error-fidelity/conflict and live-relay gating/revocation fixes (automated simulator
+verification, 2026-12-19). See the [offline execution guide](docs/technical/OFFLINE-EXECUTION.md)
+and the [device acceptance records](DEVICE-ACCEPTANCE.md).
 
 A small native SwiftUI client for the owner's local `strength-coach` server. Phase 2 adds the
 online strength workflow: a server-issued prescription, start-by-id, active workout set logging
@@ -203,7 +203,7 @@ queued optimistically with catalogue prefill, while other plan editing remains s
 
 ## Tests
 
-The unit-test target (`StrengthAppTests`, 985 tests) covers Keychain save/load/delete/replace, API
+The unit-test target (`StrengthAppTests`, 997 tests) covers Keychain save/load/delete/replace, API
 client decoding from fixtures, 401/403 mapping, bounded GET retries, no POST retry, base-URL/code/
 label validation, the AppModel pairing/forget/auth-failure flows, the same-origin redirect policy
 (cross-port, scheme-changing, host, userinfo and delegate rejection), Phase 2 request bodies and
@@ -236,9 +236,9 @@ capture files, retry, explicit discard, write failures, recovery conflicts, tele
 visibility, and ensuring a failed read is never overwritten.
 
 Later suites add unified offline execution, the fault-injection matrix, credential-wipe
-preservation, watch relay error fidelity and conflict settlement, and training-intelligence
-coverage. `scripts/ci.sh` runs all 985 tests with 4 known simulator skips and zero compiler
-warnings.
+preservation, watch relay error fidelity/conflict settlement and live-relay gating, and
+training-intelligence coverage. `scripts/ci.sh` runs all 997 tests with 4 known simulator skips
+and zero compiler warnings.
 
 ### Building and testing from the command line
 
@@ -264,9 +264,9 @@ xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
   -derivedDataPath .build/DerivedData build
 
-# Build the watch app on its own (use an available watch simulator id).
+# Build the watch app on its own (default watch simulator: Apple Watch Ultra 4 (49mm)).
 xcodebuild -project StrengthApp.xcodeproj -scheme StrengthWatch \
-  -destination 'platform=watchOS Simulator,id=<watch-simulator-id>' \
+  -destination 'platform=watchOS Simulator,name=Apple Watch Ultra 4 (49mm)' \
   -derivedDataPath .build/DerivedData build
 
 # Run every unit test.
@@ -282,7 +282,9 @@ xcodebuild test -project StrengthApp.xcodeproj -scheme StrengthApp \
 ```
 
 `./scripts/ci.sh` wraps the watch build, the app build and the unit-test command above and is
-what CI runs. Set `WATCH_DESTINATION` to override the first available Apple Watch simulator.
+what CI runs. The iPhone leg defaults to iPhone 18 Pro and the watch leg defaults to Apple Watch
+Ultra 4 (49mm), falling back to the first available Apple Watch; override them with `DESTINATION`
+and `WATCH_DESTINATION`.
 
 Install and launch the built app by hand (the UI test does this itself when it is enabled):
 
@@ -434,8 +436,9 @@ workarounds for shells whose sandbox denies what the toolchain expects.
 [`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml) runs on every push to `main`,
 on pull requests targeting `main`, and on manual dispatch. A GitHub-hosted `xcode-27` runner
 selects Xcode 27.3, then builds the app and runs the `StrengthAppTests` unit-test target on a
-simulator. UI tests are excluded: they need a live server, a one-use pairing code and seeded data,
-none of which belong in CI.
+simulator. It prefers iPhone 18 Pro and Apple Watch Ultra 4, falling back to the first available
+iPhone/Apple Watch when those devices are absent. UI tests are excluded: they need a live server,
+a one-use pairing code and seeded data, none of which belong in CI.
 
 The same work is one local command:
 

@@ -15,7 +15,7 @@ enum AppConfig {
     static var versionText: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-        return "\(version ?? "1.0") (\(build ?? "1"))"
+        return "\(version ?? "?") (\(build ?? "?"))"
     }
 }
 

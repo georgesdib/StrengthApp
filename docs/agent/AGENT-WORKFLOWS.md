@@ -145,34 +145,40 @@ need removing for it. Push the watch app with `scripts/install-watch.sh` and exp
 to keep listing it as not installed. An Xcode Run is still worth avoiding: it installs build number 1
 / stamp `dev`, a downgrade a paid-team registry ignores.
 
-It refuses to install a bundle older than the watch sources (StrengthWatch, StrengthCore,
-WatchInfo.plist, the project) unless FORCE=1 is set: an install that silently pushed a stale bundle looks exactly like "the fix did not work".
+It refuses to install a bundle older than the watch sources (StrengthWatch, the watch-linked
+StrengthCore and StrengthIntents sources, Package.swift, WatchInfo.plist, the project) unless
+FORCE=1 is set: an install that silently pushed a stale bundle looks exactly like "the fix did not work".
 
-It also refuses to reinstall a byte-identical bundle (FORCE=1 overrides). Every install replaces the
-watch app, and a replacement clears its HealthKit authorisation, so re-pushing unchanged code costs
-a re-grant for nothing. The bundle carries a build stamp — the commit, not the clock, so the same
-tree produces the same bundle — which the watch's Settings screen shows and which the watch sends to
-the phone with its status heartbeat. That answers "did the install actually reach the wrist?", which
-the iPhone's Watch app handoff cannot: on a personal team it always refuses, and with a paid team it
-pushes silently whenever the watch is reachable.
+It also skips a bundle whose watch content identity is already verified as installed (FORCE=1
+overrides). Every actual install replaces the watch app, and a replacement clears its HealthKit
+authorisation, so re-pushing unchanged content costs a re-grant for nothing. The watch bundle
+carries a content stamp — a hash of the watch inputs, not the clock, so the same tree produces the
+same bundle — which the watch's Settings screen shows and which the watch sends to the phone with
+its status heartbeat. That answers "did the install actually reach the wrist?", which the iPhone's
+Watch app handoff cannot: on a personal team it always refuses, and with a paid team it pushes
+silently whenever the watch is reachable.
 
 Both installers pass the same `CFBundleVersion` (`scripts/watch-build-number.sh`) to the app and its
 embedded watch app: `1.<commits touching watch-relevant paths>`, excluding the explicit phone-only
-StrengthCore files. The build-number default stays `1`, so a plain Xcode build is unchanged. The
-number moves only when watch source or support files move; the whole Xcode project is deliberately
-excluded from the counter, because it contains every target and an iPhone-only project edit must
-not bump the watch build number.
+files. The watch paths are StrengthWatch, the watch-linked StrengthCore and StrengthIntents sources,
+Package.swift and the watch support files; StrengthIntelligence is iPhone-only and not counted.
+The build-number default stays `1`, so a plain Xcode build is unchanged. The number moves only when
+watch source or support files move; the whole Xcode project is deliberately excluded from the
+counter, because it contains every target and an iPhone-only project edit must not bump the watch
+build number.
 
 The authoritative content identity is `scripts/watch-build-identity.sh`. It hashes the watch
-sources, watch-dependent `StrengthCore` sources and package files, `WatchInfo.plist`, the watch
-entitlements, the `StrengthWatch` target settings (parsed from Xcode's trailing-comma JSON dialect;
-project-level watch settings included) and the build configuration. Release metadata
+sources, the watch-linked StrengthCore and StrengthIntents sources and package files,
+`WatchInfo.plist`, the watch entitlements, the `StrengthWatch` target settings (parsed from
+Xcode's trailing-comma JSON dialect; project-level watch settings included) and the build
+configuration. StrengthIntelligence is iPhone-only and not a watch input. Release metadata
 (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` and the build stamps) is excluded, so a release
 version bump never looks like watch content. It contains no commit id and no clock, so the same
 watch inputs always produce the same `STRENGTH_WATCH_STAMP`; an iPhone-only change cannot move it.
 The working tree is hashed directly, so a dirty watch edit changes the identity without a generic
-`-dirty` suffix. The phone-only files excluded from both the identity and the version are listed in
-the script; keep the two lists in step when a new phone-only StrengthCore file is added.
+`-dirty` suffix. The two iOS-only StrengthCore files excluded from both the identity and the
+counter are listed in the script; keep the two lists in step when another iOS-only StrengthCore
+file is added.
 
 `CFBundleVersion` remains a monotonic compatibility field derived from `HEAD`; uncommitted watch
 work is pushed with `install-watch.sh`, which needs no version delta. Stamping
@@ -184,11 +190,12 @@ it calls `xcrun devicectl device info apps`, checks the installed bundle identif
 number (the marketing version is not part of the skip decision), and skips only when the build
 matches and the recorded watch content stamp also matches. A missing app, a different build, a
 failed query or an installed app with no reliable build identity installs rather than skipping;
-`FORCE=1` still forces an install. The stamp deliberately ignores phone-only StrengthCore files and
-version metadata, so a phone-only or version-only rebuild can reuse the installed watch app instead
-of replacing it and clearing its HealthKit authorisation. `scripts/test-watch-inputs.sh` checks the
-identity invariant (including iOS-only, mixed and version-metadata commits), the installed-state
-parser and the build counter; `scripts/ci.sh` runs it before either scheme is built.
+`FORCE=1` still forces an install. The stamp deliberately ignores phone-only files (including the
+iPhone-only StrengthIntelligence target) and version metadata, so a phone-only or version-only
+rebuild can reuse the installed watch app instead of replacing it and clearing its HealthKit
+authorisation. `scripts/test-watch-inputs.sh` checks the identity invariant (including iOS-only,
+StrengthIntelligence, mixed and version-metadata commits), the installed-state parser and the build
+counter; `scripts/ci.sh` runs it before either scheme is built.
 
 Release versions: `MARKETING_VERSION` (CFBundleShortVersionString) is the release version, the same
 on StrengthApp, StrengthWatch and StrengthWidgets, and equals the annotated `vX.Y` tag on main. It

@@ -119,7 +119,8 @@ Repair, in order (paid team only):
 
 On a personal team steps 2–4 cannot work: the Watch app rejects the install whatever its version,
 and no amount of retrying changes that. `scripts/install-watch.sh` is then the only way onto the
-wrist; it replaces the app on every run, so the watch asks for HealthKit authorisation again.
+wrist; when watch content changed it replaces the app, so the watch asks for HealthKit authorisation
+again (an already-installed matching content stamp is skipped).
 
 After the install the phone's Settings shows `Watch build: w…` (not `dev`) and the watch app
 reports the same build. Removing the wrist copy can clear its stored credential; the phone re-sends

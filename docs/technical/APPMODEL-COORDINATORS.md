@@ -73,6 +73,14 @@ plan, exercise, health and session state, supplies `WatchHandoffCoordinatorHosti
 its watch callbacks and push call sites to `AppModel.watchHandoff`. The decision lock's
 reload-before-decide helpers remain on `OfflineCaptureCoordinator`.
 
+**As landed in #31 replay slice:** `OfflineReplayCoordinator` owns per-operation replay and
+failure/conflict semantics (acknowledgement, local set mapping, add-set renumbering, abandon
+settlement and execution-change rejection). It holds no `OfflineCaptureStore`, owns no
+`@Published` property and is not observed by a view; `AppModel` keeps the workout, execution,
+plan and recovery state, supplies `OfflineReplayCoordinatorHosting`, and keeps the drain
+loop/scheduling, start binding, retry and discard entry points until the second #31 PR moves them
+to `OfflineDrainCoordinator`.
+
 ## Capture-store ownership
 
 **Decision.** The offline capture coordinator (#28) is the sole owner of the `OfflineCaptureStore`
@@ -172,6 +180,7 @@ reconciled with the slices under #22.
 ## Status
 
 Accepted 2026-12-19 for #22 (#26). #27 landed as the pilot and #28 as the capture/recovery slice,
-#29 as the pending-mutation slice and #30 as the watch handoff slice on 2026-12-19; the pattern
-held and #31 onwards follow this record. This record itself changes no production code; the
-landed implementation and ownership split are recorded in `OFFLINE-EXECUTION.md`.
+#29 as the pending-mutation slice and #30 as the watch handoff slice on 2026-12-19; #31 landed
+its replay slice on 2026-12-19 and its drain orchestration slice follows. This record itself
+changes no production code; the landed implementation and ownership split are recorded in
+`OFFLINE-EXECUTION.md`.

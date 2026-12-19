@@ -4,36 +4,26 @@ import StrengthCore
 
 @MainActor
 final class WatchRelayGatewayTests: XCTestCase {
-    func testPhoneExecutesTheRelayedBootstrapWithTheWatchToken() async throws {
+    func testRelayedBootstrapUsesThePairedOriginAndPhoneCredential() async throws {
+        var captured: URLRequest?
         let transport = StubTransport { request in
-            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer watch-token")
+            captured = request
             return (200, Data(Fixtures.bootstrap.utf8))
         }
-        let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
-        let coordinator = WatchPairingCoordinator(
-            client: IOSAPIClient(transport: transport),
-            store: PairedStore(defaults: defaults)
-        )
+        let coordinator = makeCoordinator(transport: transport)
         let request = WatchRelayRequest(
             operation: .bootstrap,
-            baseURL: "http://home.local:8000",
+            baseURL: "http://watch-chosen.local:9000",
             token: "watch-token",
             deviceID: "watch-1"
         )
-        let encoded = try XCTUnwrap(WatchRelayCoding.encodeRequest(request))
-        let reply = expectation(description: "relay reply")
-        var response: WatchRelayResponse?
-        coordinator.watchConnectivityDidReceiveMessage(
-            ["kind": "relay", "request": encoded]
-        ) { dictionary in
-            response = (dictionary["response"] as? String)
-                .flatMap(WatchRelayCoding.decodeResponse)
-            reply.fulfill()
-        }
-        await fulfillment(of: [reply], timeout: 5)
-        let value = try XCTUnwrap(response)
+        let value = try await sendRelay(request, coordinator: coordinator)
         XCTAssertTrue(value.ok)
         XCTAssertEqual(value.requestId, request.requestId)
+        XCTAssertEqual(captured?.url?.host, "home.local")
+        XCTAssertEqual(
+            captured?.value(forHTTPHeaderField: "Authorization"), "Bearer phone-token"
+        )
         let bootstrap = try JSONDecoder.withSnakeCase.decode(
             BootstrapResponse.self, from: try XCTUnwrap(value.payload)
         )
@@ -42,19 +32,7 @@ final class WatchRelayGatewayTests: XCTestCase {
 
     func testAPhoneThatCannotReachTheServerHoldsTheSet() async throws {
         let transport = StubTransport { _ in (500, Data()) }
-        let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
-        let coordinator = WatchPairingCoordinator(
-            client: IOSAPIClient(transport: transport),
-            store: PairedStore(defaults: defaults)
-        )
-        coordinator.updateSession(
-            IOSSession(
-                baseURL: URL(string: "http://home.local:8000")!,
-                token: "phone-token",
-                deviceID: "phone-1"
-            ),
-            homeBaseURL: "http://home.local:8000"
-        )
+        let coordinator = makeCoordinator(transport: transport)
         let workout = try JSONDecoder.withSnakeCase.decode(
             WorkoutDetail.self, from: Data(Fixtures.workoutWithSet.utf8)
         )
@@ -111,19 +89,7 @@ final class WatchRelayGatewayTests: XCTestCase {
 
     func testAPhoneThatCannotReachTheServerHoldsTheFinish() async throws {
         let transport = StubTransport { _ in (500, Data()) }
-        let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
-        let coordinator = WatchPairingCoordinator(
-            client: IOSAPIClient(transport: transport),
-            store: PairedStore(defaults: defaults)
-        )
-        coordinator.updateSession(
-            IOSSession(
-                baseURL: URL(string: "http://home.local:8000")!,
-                token: "phone-token",
-                deviceID: "phone-1"
-            ),
-            homeBaseURL: "http://home.local:8000"
-        )
+        let coordinator = makeCoordinator(transport: transport)
         var heldKey: String?
         coordinator.holdFinish = { _, key, workoutId in
             heldKey = key
@@ -169,19 +135,7 @@ final class WatchRelayGatewayTests: XCTestCase {
         let transport = StubTransport { _ in
             (409, Data(#"{"error":"not active","code":"workout_not_active"}"#.utf8))
         }
-        let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
-        let coordinator = WatchPairingCoordinator(
-            client: IOSAPIClient(transport: transport),
-            store: PairedStore(defaults: defaults)
-        )
-        coordinator.updateSession(
-            IOSSession(
-                baseURL: URL(string: "http://home.local:8000")!,
-                token: "phone-token",
-                deviceID: "phone-1"
-            ),
-            homeBaseURL: "http://home.local:8000"
-        )
+        let coordinator = makeCoordinator(transport: transport)
         var held = false
         coordinator.holdFinish = { _, _, _ in
             held = true
@@ -222,19 +176,7 @@ final class WatchRelayGatewayTests: XCTestCase {
     }
     func testARejectedRelayIsNotHeld() async throws {
         let transport = StubTransport { _ in (409, Data(#"{"error":"closed","code":"reconciliation_window_closed"}"#.utf8)) }
-        let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
-        let coordinator = WatchPairingCoordinator(
-            client: IOSAPIClient(transport: transport),
-            store: PairedStore(defaults: defaults)
-        )
-        coordinator.updateSession(
-            IOSSession(
-                baseURL: URL(string: "http://home.local:8000")!,
-                token: "phone-token",
-                deviceID: "phone-1"
-            ),
-            homeBaseURL: "http://home.local:8000"
-        )
+        let coordinator = makeCoordinator(transport: transport)
         var held = false
         coordinator.holdAddSet = { _, _, _, _ in
             held = true
@@ -505,11 +447,121 @@ final class WatchRelayGatewayTests: XCTestCase {
         XCTAssertTrue(probe.messages.isEmpty, "403 is a permission refusal, not credential death")
     }
 
-    private func makeCoordinator(transport: HTTPTransport) -> WatchPairingCoordinator {
+    func testARevokedWatchCannotWriteThroughTheLiveRelay() async throws {
+        let transport = StubTransport { _ in (200, Data(Fixtures.workoutWithSet.utf8)) }
+        let coordinator = makeCoordinator(
+            transport: transport, link: FaultTestData.watchLink(revoked: true)
+        )
+        let request = WatchRelayRequest(
+            operation: .start,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-1",
+            issuedPlanId: "plan-1",
+            idempotencyKey: "watch-revoked-start"
+        )
+
+        let response = try await sendRelay(request, coordinator: coordinator)
+
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.retryable, false)
+        XCTAssertEqual(response.errorStatus, 403)
+        XCTAssertEqual(response.errorCode, "watch_not_authorized")
+        XCTAssertTrue(transport.requests.isEmpty, "the revoked watch never reaches the server")
+    }
+
+    func testALiveRelayFromStaleOrUnknownDevicesIsRejected() async throws {
+        let senderIDs: [String?] = ["watch-stale", nil, "watch-2"]
+        for senderID in senderIDs {
+            let transport = StubTransport { _ in (200, Data(Fixtures.workoutWithSet.utf8)) }
+            let coordinator = makeCoordinator(transport: transport)
+            let request = WatchRelayRequest(
+                operation: .start,
+                baseURL: "http://home.local:8000",
+                token: "watch-token",
+                deviceID: senderID,
+                issuedPlanId: "plan-1",
+                idempotencyKey: "watch-stale-start"
+            )
+
+            let response = try await sendRelay(request, coordinator: coordinator)
+
+            XCTAssertFalse(response.ok)
+            XCTAssertEqual(response.retryable, false)
+            XCTAssertEqual(response.errorStatus, 403)
+            XCTAssertEqual(response.errorCode, "watch_not_authorized")
+            XCTAssertTrue(transport.requests.isEmpty)
+        }
+    }
+
+    func testALiveRelayWithoutAPairedLinkIsRejected() async throws {
+        let transport = StubTransport { _ in (200, Data(Fixtures.workoutWithSet.utf8)) }
         let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
         let coordinator = WatchPairingCoordinator(
             client: IOSAPIClient(transport: transport),
             store: PairedStore(defaults: defaults)
+        )
+        coordinator.updateSession(
+            IOSSession(
+                baseURL: URL(string: "http://home.local:8000")!,
+                token: "phone-token",
+                deviceID: "phone-1"
+            ),
+            homeBaseURL: "http://home.local:8000"
+        )
+        let request = WatchRelayRequest(
+            operation: .start,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-1",
+            issuedPlanId: "plan-1",
+            idempotencyKey: "watch-unpaired-start"
+        )
+
+        let response = try await sendRelay(request, coordinator: coordinator)
+
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.retryable, false)
+        XCTAssertEqual(response.errorStatus, 403)
+        XCTAssertTrue(transport.requests.isEmpty)
+    }
+
+    func testARelayedBootstrapPhoneCredentialFailureStaysRetryableAndReportsThePhoneFailure() async throws {
+        let transport = StubTransport { _ in (401, Data()) }
+        let coordinator = makeCoordinator(transport: transport)
+        let probe = AuthProbe()
+        let failed = expectation(description: "phone authentication failure")
+        coordinator.onAuthenticationFailure = { message in
+            probe.messages.append(message ?? "")
+            failed.fulfill()
+        }
+        let request = WatchRelayRequest(
+            operation: .bootstrap,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-1"
+        )
+
+        let response = try await sendRelay(request, coordinator: coordinator)
+
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.retryable, true)
+        XCTAssertNil(response.errorStatus, "the phone's 401 is not the watch's credential failure")
+        XCTAssertEqual(response.errorCode, "phone_authentication_required")
+        await fulfillment(of: [failed], timeout: 5)
+        XCTAssertEqual(probe.messages.count, 1)
+    }
+
+    private func makeCoordinator(
+        transport: HTTPTransport,
+        link: PairedWatch = FaultTestData.watchLink()
+    ) -> WatchPairingCoordinator {
+        let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
+        let store = PairedStore(defaults: defaults)
+        store.watchLink = link
+        let coordinator = WatchPairingCoordinator(
+            client: IOSAPIClient(transport: transport),
+            store: store
         )
         coordinator.updateSession(
             IOSSession(

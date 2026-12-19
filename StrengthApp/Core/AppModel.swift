@@ -1276,6 +1276,9 @@ final class AppModel: ObservableObject {
                 await self?.syncOfflineCapture()
             }
         }
+        watchPairing.onWatchRevoked = { [weak self] deviceID in
+            self?.quarantineWatchOperations(from: deviceID)
+        }
     }
 
     func onLaunch() async {
@@ -5379,6 +5382,8 @@ final class AppModel: ObservableObject {
         _ operation: WatchHandoffOperation,
         watchDeviceID: String
     ) async -> WatchPairingCoordinator.HeldReply {
+        guard watchPairing.link?.revoked != true,
+              watchPairing.link?.deviceID == watchDeviceID else { return .declined }
         guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return .declined }
         // A phone mutation is in flight. Declining makes the watch keep the operation and re-send;
         // holding now could let a finish or abandon clear the capture, or let this operation
@@ -5457,6 +5462,41 @@ final class AppModel: ObservableObject {
             offlineCapture = try offlineStore.markAttempted(operationId)
         } catch {
             // The operation may already have been acknowledged or removed.
+        }
+    }
+
+    /// Quarantines saved work that a watch handed over before its credential was revoked.
+    ///
+    /// The entries stay visible as conflicts so the athlete can inspect or discard them, but they
+    /// are no longer replayable and will not be committed with this phone's credential. Removing
+    /// them instead would drop the local set rows and active-workout overlays that earlier
+    /// acknowledgements already promised the watch, leaving the phone view inconsistent.
+    private func quarantineWatchOperations(from deviceID: String) {
+        guard !deviceID.isEmpty else { return }
+        guard currentOutboxOperations().contains(where: {
+            $0.deviceId == deviceID && $0.state == .pending
+        }) else { return }
+        do {
+            var quarantined = 0
+            let updated = try offlineStore.perform { capture in
+                for index in capture.operations.indices
+                where capture.operations[index].deviceId == deviceID
+                    && capture.operations[index].state == .pending {
+                    capture.operations[index].state = .conflict
+                    capture.operations[index].ackState = .conflict
+                    capture.operations[index].lastError =
+                        "The Apple Watch credential was revoked before this operation was sent."
+                    capture.operations[index].lastErrorStatus = 403
+                    capture.operations[index].lastErrorCode = "watch_revoked"
+                    quarantined += 1
+                }
+            }
+            offlineCapture = updated
+            if quarantined > 0 {
+                offlineSyncError = "The Apple Watch credential was revoked; its unsent operations were stopped."
+            }
+        } catch {
+            offlineSyncError = message(for: error)
         }
     }
 

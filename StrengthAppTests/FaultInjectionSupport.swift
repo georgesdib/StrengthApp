@@ -202,6 +202,12 @@ final class FaultWatchConnectivity: WatchConnectivitySession, WatchHandoffTransp
         delegate?.watchConnectivityDidReceiveFile(fileURL, metadata: metadata)
     }
 
+    /// Delivers a watch acknowledgement or context to the phone side.
+    func receiveApplicationContext(_ context: [String: Any]) {
+        receivedApplicationContext = context
+        delegate?.watchConnectivityDidReceive(context)
+    }
+
     /// Drops every captured message, modelling an acknowledgement lost on the way to the watch.
     func clearMessages() {
         userInfos.removeAll()

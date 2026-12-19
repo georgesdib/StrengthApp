@@ -354,6 +354,8 @@ final class WatchSessionController: NSObject, ObservableObject {
         }
         if stored.revoked {
             clearHandoffCapability()
+            // Never deliver work queued before revocation once the credential is gone.
+            pendingHandoffTransfers.removeAll()
             state = .revoked
         } else if store.hasToken {
             state = .ready(host: URL(string: stored.homeBaseURL)?.host ?? stored.homeBaseURL)
@@ -382,8 +384,8 @@ final class WatchSessionController: NSObject, ObservableObject {
         }
     }
 
-    /// Drops the persisted durable-handoff capability so the watch falls back to the live relay
-    /// until the phone advertises support again.
+    /// Drops the persisted durable-handoff capability until the phone advertises support again.
+    /// A live credential can still use the relay fallback; a revoked one cannot send at all.
     private func clearHandoffCapability() {
         UserDefaults.standard.removeObject(forKey: Self.handoffCapabilityKey)
         guard handoffCapability != nil else { return }
@@ -470,6 +472,10 @@ final class WatchSessionController: NSObject, ObservableObject {
     /// Sends handoff transfers that were queued before WatchConnectivity finished activating, in
     /// the order the engine produced them.
     private func flushPendingHandoffTransfers() {
+        guard !store.isRevoked else {
+            pendingHandoffTransfers.removeAll()
+            return
+        }
         guard let session, session.activationState == .activated,
               !pendingHandoffTransfers.isEmpty else { return }
         let transfers = pendingHandoffTransfers
@@ -488,6 +494,17 @@ final class WatchSessionController: NSObject, ObservableObject {
 
 extension WatchSessionController: WatchRelayTransport {
     func send(_ request: WatchRelayRequest) async throws -> WatchRelayResponse {
+        // Revocation is terminal for every channel. The live relay would otherwise let the wrist
+        // keep asking the phone to commit operations with the phone's own credential.
+        guard !store.isRevoked else {
+            throw APIError.server(
+                status: 403,
+                code: "watch_revoked",
+                message: "This Apple Watch was revoked. Pair it again from the iPhone.",
+                fields: [:],
+                details: [:]
+            )
+        }
         guard let session, session.activationState == .activated else {
             throw APIError.transport("WatchConnectivity is not active.")
         }
@@ -509,10 +526,10 @@ extension WatchSessionController: WatchRelayTransport {
 
 extension WatchSessionController: WatchHandoffTransport {
     /// True once the phone advertised durable handoff support and this watch still holds a live
-    /// pairing. A revoked or missing credential drops back to the live relay until the phone
-    /// advertises support again.
+    /// token. A revoked credential stops sending on every channel instead of falling back to the
+    /// live relay; a missing token keeps the legacy relay fallback available.
     var supportsDurableHandoff: Bool {
-        guard let stored = store.stored, !stored.revoked, store.hasToken else { return false }
+        guard store.canSend else { return false }
         return handoffCapability?.supported == true
     }
 
@@ -525,6 +542,7 @@ extension WatchSessionController: WatchHandoffTransport {
 
     /// Queues one operation as a user-info transfer, or holds it until activation completes.
     func sendHandoffUserInfo(_ userInfo: [String: Any]) {
+        guard store.canSend else { return }
         guard let session, session.activationState == .activated else {
             pendingHandoffTransfers.append(.userInfo(userInfo))
             return
@@ -534,6 +552,7 @@ extension WatchSessionController: WatchHandoffTransport {
 
     /// Queues one ordered file batch, or holds its bytes until activation completes.
     func sendHandoffFile(_ data: Data, metadata: [String: Any]) {
+        guard store.canSend else { return }
         guard let session, session.activationState == .activated else {
             pendingHandoffTransfers.append(.file(data: data, metadata: metadata))
             return

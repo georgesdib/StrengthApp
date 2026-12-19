@@ -279,6 +279,28 @@ final class WatchHandoffReceiverTests: XCTestCase {
         XCTAssertEqual(server.committedKeys, [operation.operationId])
     }
 
+    func testRevocationDuringABatchStopsTheRemainingOperations() async throws {
+        let server = FaultServerTransport(activeWorkoutJSON: Fixtures.workoutInProgress)
+        let harness = HandoffCoordinatorHarness(server: server)
+        defer { harness.cleanUp() }
+        let first = FaultTestData.addSetOperation(id: "batch-first", setIndex: 2)
+        let second = FaultTestData.addSetOperation(id: "batch-second", setIndex: 3)
+        server.gateKey = first.operationId
+
+        harness.connectivity.receiveUserInfo(FaultTestData.message([first, second]))
+        await waitUntil(timeout: 5) { server.gatedRequestArrived }
+        XCTAssertTrue(server.gatedRequestArrived, "the first operation is in flight")
+
+        await harness.coordinator.revoke()
+        await server.gateRelease.openGate()
+        await waitUntil(timeout: 5) { server.committedKeys == [first.operationId] }
+        try? await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(harness.coordinator.phase, .revoked)
+        XCTAssertEqual(server.committedKeys, [first.operationId])
+        XCTAssertTrue(harness.connectivity.acks.isEmpty)
+    }
+
     func testFileDeliveredEnvelopeIsProcessedInOrder() async throws {
         let server = FaultServerTransport()
         let harness = HandoffCoordinatorHarness(server: server)
@@ -424,6 +446,39 @@ final class WatchHandoffReceiverTests: XCTestCase {
             FaultTestData.watchDeviceID
         )
         XCTAssertTrue(harness.model.pendingOfflineOperations.isEmpty)
+    }
+
+    func testRevocationQuarantinesHeldWatchWorkAndStopsReplay() async throws {
+        let server = FaultServerTransport(activeWorkoutJSON: Fixtures.workoutInProgress)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        await harness.launch()
+        server.offlinePosts = true
+        let operation = FaultTestData.addSetOperation()
+
+        harness.connectivity.receiveUserInfo(FaultTestData.message([operation]))
+        let acks = await waitForAcks(harness.connectivity, count: 1)
+        XCTAssertEqual(acks.first?.status, .accepted)
+        XCTAssertEqual(harness.model.pendingOfflineOperations.first?.state, .pending)
+
+        harness.connectivity.receiveApplicationContext(WatchAcknowledgement(
+            ackEpoch: 1,
+            configVersion: 1,
+            deviceID: FaultTestData.watchDeviceID,
+            status: .revoked
+        ).dictionary)
+
+        XCTAssertEqual(harness.model.watchPairing.phase, .revoked)
+        let quarantined = try XCTUnwrap(harness.model.pendingOfflineOperations.first)
+        XCTAssertEqual(quarantined.state, .conflict)
+        XCTAssertEqual(quarantined.lastErrorStatus, 403)
+        XCTAssertEqual(quarantined.lastErrorCode, "watch_revoked")
+        XCTAssertTrue(harness.model.hasPendingOfflineCapture)
+
+        server.offlinePosts = false
+        await harness.model.syncOfflineCapture()
+        XCTAssertTrue(server.committedKeys.isEmpty, "quarantined watch work is never replayed")
+        XCTAssertEqual(harness.model.pendingOfflineOperations.first?.state, .conflict)
     }
 
     func testWatchStartSetsAndFinishReplayInOrder() async throws {

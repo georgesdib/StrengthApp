@@ -1103,6 +1103,16 @@ final class AppModelTests: XCTestCase {
         store.serverURL = "http://127.0.0.1:8000"
         store.homeServerURL = "http://127.0.0.1:8000"
         store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        store.watchLink = PairedWatch(
+            deviceID: "watch-1",
+            label: "Apple Watch",
+            epoch: 1,
+            ackEpoch: 1,
+            configVersion: 1,
+            revoked: false,
+            lastAckAt: nil,
+            homeBaseURL: "http://127.0.0.1:8000"
+        )
         let captureURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("app-model-relay-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: captureURL) }

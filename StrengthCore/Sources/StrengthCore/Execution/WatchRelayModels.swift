@@ -1,8 +1,7 @@
 import Foundation
 
-/// One watch operation relayed through the phone. The watch token and the watch's original
-/// operation id travel with the request so the server's ownership and idempotency checks see the
-/// watch as the execution device and a retry cannot duplicate a write.
+/// One watch operation relayed through the phone, carrying the watch's original operation id so
+/// a retry cannot duplicate a write.
 public enum WatchRelayOperation: String, Codable, Sendable, Hashable {
     case bootstrap
     case start
@@ -15,8 +14,12 @@ public enum WatchRelayOperation: String, Codable, Sendable, Hashable {
     case rateForm
 }
 
-/// One watch operation relayed through the phone, carrying the watch token and the watch's own
-/// operation id.
+/// One watch operation relayed through the phone, carrying the watch's own operation id.
+///
+/// `baseURL` and `token` remain part of the wire format so mixed watch/phone builds keep
+/// decoding each other, but the current phone ignores both: it always commits against its own
+/// paired Home origin with its own credential, and only the bootstrap read still sends the watch
+/// token for an older phone. Execution writes from a new watch carry an empty token.
 public struct WatchRelayRequest: Codable, Sendable {
     public let requestId: String
     public let operation: WatchRelayOperation

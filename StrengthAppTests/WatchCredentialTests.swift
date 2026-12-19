@@ -514,6 +514,32 @@ final class WatchCredentialTests: XCTestCase {
         XCTAssertFalse(allDefaults.contains("second-token"))
     }
 
+    func testStoreReportsWhetherTheCredentialMaySend() throws {
+        let suite = "WatchCredentialTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = WatchCredentialStore(defaults: defaults, tokens: InMemoryTokenStore())
+
+        XCTAssertFalse(store.isRevoked)
+        XCTAssertFalse(store.canSend)
+
+        _ = try store.apply(context())
+        XCTAssertFalse(store.isRevoked)
+        XCTAssertTrue(store.canSend)
+
+        _ = try store.apply(context(epoch: 2, token: nil, status: .revoked))
+        XCTAssertTrue(store.isRevoked)
+        XCTAssertFalse(store.canSend)
+
+        _ = try store.apply(context(epoch: 3, token: "new-token"))
+        XCTAssertFalse(store.isRevoked)
+        XCTAssertTrue(store.canSend)
+
+        store.markCredentialsMissing()
+        XCTAssertFalse(store.isRevoked)
+        XCTAssertFalse(store.canSend)
+    }
+
     func testTokenlessProbeStoresMetadataAndAcknowledgesMissing() throws {
         let suite = "WatchCredentialTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

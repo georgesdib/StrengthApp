@@ -337,8 +337,10 @@ public final class IOSAPIClient {
     }
 
     /// Relay one operation to the paired phone after the direct path failed at the transport.
-    /// The watch token and original idempotency key are preserved so the server sees the watch
-    /// as the execution device and a later direct retry cannot duplicate the write.
+    /// The phone commits with its own credential; a new watch sends no token for execution
+    /// writes. Only the bootstrap read keeps the watch token for compatibility with older phone
+    /// builds. The original idempotency key is preserved so a later direct retry cannot
+    /// duplicate the write.
     /// Send one relayed operation and validate the phone's answer, leaving the body to the caller.
     ///
     /// A phone that cannot reach the server answers retryable, which is a transport failure: the
@@ -357,7 +359,7 @@ public final class IOSAPIClient {
         let request = WatchRelayRequest(
             operation: operation,
             baseURL: session.baseURL.absoluteString,
-            token: session.token,
+            token: operation == .bootstrap ? session.token : "",
             deviceID: session.deviceID,
             workoutId: workoutId,
             issuedPlanId: issuedPlanId,

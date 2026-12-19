@@ -15,7 +15,7 @@ private final class RecordingRelay: WatchRelayTransport {
 
 @MainActor
 final class WatchRelayTests: XCTestCase {
-    func testTransportFailureFallsBackToThePhoneWithTheWatchToken() async throws {
+    func testTransportFailureFallsBackToThePhoneWithoutTheWatchTokenForWrites() async throws {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let workout = try decoder.decode(
@@ -46,10 +46,35 @@ final class WatchRelayTests: XCTestCase {
         XCTAssertEqual(started.workoutId, workout.workoutId)
         let request = try XCTUnwrap(relay.requests.first)
         XCTAssertEqual(request.operation, .start)
-        XCTAssertEqual(request.token, "watch-token")
+        XCTAssertEqual(request.token, "", "a relayed write must not carry the watch token")
         XCTAssertEqual(request.deviceID, "watch-1")
         XCTAssertEqual(request.idempotencyKey, "start-key")
         XCTAssertEqual(request.issuedPlanId, "plan-1")
+    }
+
+    func testTransportFailureFallsBackToThePhoneWithTheWatchTokenForBootstrap() async throws {
+        let relay = RecordingRelay()
+        relay.response = WatchRelayResponse(
+            requestId: "request-1", ok: true, payload: Data(Fixtures.bootstrap.utf8)
+        )
+        let transport = StubTransport { _ in throw APIError.transport("offline") }
+        let client = IOSAPIClient(transport: transport)
+        client.relay = relay
+        let session = IOSSession(
+            baseURL: URL(string: "http://home.local:8000")!,
+            token: "watch-token",
+            deviceID: "watch-1"
+        )
+
+        _ = try await client.bootstrap(session: session)
+
+        let request = try XCTUnwrap(relay.requests.first)
+        XCTAssertEqual(request.operation, .bootstrap)
+        XCTAssertEqual(
+            request.token, "watch-token",
+            "an older phone needs the watch token for the relayed bootstrap read"
+        )
+        XCTAssertEqual(request.deviceID, "watch-1")
     }
 
     func testPhoneRelayRequirementSkipsTheDirectPath() async throws {

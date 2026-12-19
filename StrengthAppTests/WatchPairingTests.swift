@@ -174,6 +174,11 @@ final class WatchPairingTests: XCTestCase {
         XCTAssertEqual(coordinator.phase, .paired)
         XCTAssertEqual(coordinator.link?.ackEpoch, 1)
         XCTAssertEqual(store.watchLink?.ackEpoch, 1)
+        XCTAssertEqual(connectivity.updates.last?["status"] as? String, "ready")
+        XCTAssertNil(
+            connectivity.updates.last?["token"],
+            "the acknowledged token is overwritten out of the application-context slot"
+        )
 
         let persisted = UserDefaults(suiteName: suite)!
             .data(forKey: "ios.watch.link")
@@ -185,6 +190,122 @@ final class WatchPairingTests: XCTestCase {
         XCTAssertEqual(connectivity.updates.count, updatesBeforeProbe + 1)
         XCTAssertNil(connectivity.updates.last?["token"])
         XCTAssertEqual(connectivity.updates.last?["epoch"] as? Int, 1)
+    }
+
+    func testDuplicateAcknowledgementDoesNotRepeatTheTokenlessContext() async {
+        let (store, defaults, suite) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let connectivity = FakeWatchConnectivity()
+        let (coordinator, _, mintCount) = makeCoordinator(
+            store: store, connectivity: connectivity
+        )
+        coordinator.start(session: phoneSession, homeBaseURL: store.homeServerURL)
+        await coordinator.pair()
+
+        let ack = WatchAcknowledgement(
+            ackEpoch: 1, configVersion: 1, deviceID: "watch-1", status: .ready
+        )
+        connectivity.receive(ack.dictionary)
+        let updatesAfterFirstAck = connectivity.updates.count
+        XCTAssertNil(connectivity.updates.last?["token"])
+
+        connectivity.receive(ack.dictionary)
+
+        XCTAssertEqual(connectivity.updates.count, updatesAfterFirstAck)
+        XCTAssertEqual(mintCount(), 1)
+        XCTAssertEqual(coordinator.phase, .paired)
+    }
+
+    func testRevokedAcknowledgementClearsTheTokenBearingContext() async {
+        let (store, defaults, suite) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let connectivity = FakeWatchConnectivity()
+        let (coordinator, _, _) = makeCoordinator(
+            store: store, connectivity: connectivity
+        )
+        coordinator.start(session: phoneSession, homeBaseURL: store.homeServerURL)
+        await coordinator.pair()
+        XCTAssertEqual(connectivity.updates.last?["token"] as? String, "watch-token-1")
+
+        connectivity.receive(WatchAcknowledgement(
+            ackEpoch: 1, configVersion: 1, deviceID: "watch-1", status: .revoked
+        ).dictionary)
+
+        XCTAssertEqual(coordinator.phase, .revoked)
+        XCTAssertEqual(coordinator.link?.revoked, true)
+        XCTAssertEqual(connectivity.updates.last?["status"] as? String, "revoked")
+        XCTAssertNil(connectivity.updates.last?["token"])
+    }
+
+    func testDelayedReadyAcknowledgementDoesNotResurrectARevokedLink() async {
+        let (store, defaults, suite) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let connectivity = FakeWatchConnectivity()
+        let (coordinator, _, mintCount) = makeCoordinator(
+            store: store, connectivity: connectivity
+        )
+        coordinator.start(session: phoneSession, homeBaseURL: store.homeServerURL)
+        await coordinator.pair()
+        let ready = WatchAcknowledgement(
+            ackEpoch: 1, configVersion: 1, deviceID: "watch-1", status: .ready
+        )
+        connectivity.receive(ready.dictionary)
+        await coordinator.revoke()
+        let updatesAfterRevoke = connectivity.updates.count
+
+        connectivity.receive(ready.dictionary)
+
+        XCTAssertEqual(coordinator.phase, .revoked)
+        XCTAssertEqual(coordinator.link?.revoked, true)
+        XCTAssertEqual(connectivity.updates.count, updatesAfterRevoke)
+        XCTAssertEqual(mintCount(), 1)
+    }
+
+    func testRevokeFailsClosedWhenTheServerDoesNotConfirm() async {
+        let (store, defaults, suite) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let connectivity = FakeWatchConnectivity()
+        var deleteCount = 0
+        var deleteFails = true
+        let transport = StubTransport { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "POST", path == "/api/ios/v1/devices/watch" {
+                return (201, self.mintBody(epoch: 1))
+            }
+            if request.httpMethod == "DELETE", path.hasPrefix("/api/ios/v1/devices/") {
+                deleteCount += 1
+                if deleteFails {
+                    throw URLError(.timedOut)
+                }
+                return (200, Data(#"{"device_id":"watch-1","revoked_at":"2026-11-10T20:01:00+00:00","already_revoked":false}"#.utf8))
+            }
+            return (404, Data())
+        }
+        let coordinator = WatchPairingCoordinator(
+            client: IOSAPIClient(transport: transport),
+            store: store,
+            connectivity: connectivity
+        )
+        coordinator.start(session: phoneSession, homeBaseURL: store.homeServerURL)
+        await coordinator.pair()
+        connectivity.receive(WatchAcknowledgement(
+            ackEpoch: 1, configVersion: 1, deviceID: "watch-1", status: .ready
+        ).dictionary)
+
+        await coordinator.revoke()
+
+        XCTAssertEqual(coordinator.phase, .revoked)
+        XCTAssertEqual(coordinator.link?.revoked, true)
+        XCTAssertEqual(connectivity.updates.last?["status"] as? String, "revoked")
+        XCTAssertNil(connectivity.updates.last?["token"])
+        XCTAssertTrue(coordinator.errorMessage?.contains("did not confirm") == true)
+        XCTAssertEqual(deleteCount, 1)
+
+        deleteFails = false
+        await coordinator.foreground(session: phoneSession, homeBaseURL: store.homeServerURL)
+
+        XCTAssertEqual(deleteCount, 2, "foreground retries the idempotent server revocation")
+        XCTAssertNil(coordinator.errorMessage)
     }
 
     func testWatchAPICallsUseHomeWhenPhoneSessionIsAway() async throws {

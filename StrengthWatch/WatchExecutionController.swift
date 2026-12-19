@@ -1542,6 +1542,7 @@ final class WatchExecutionController: ObservableObject {
 
     private func currentSession() -> IOSSession? {
         guard let stored = credentialStore.stored,
+              !stored.revoked,
               let token = credentialStore.loadToken(),
               let baseURL = URL(string: stored.homeBaseURL) else { return nil }
         return IOSSession(baseURL: baseURL, token: token, deviceID: stored.deviceID)

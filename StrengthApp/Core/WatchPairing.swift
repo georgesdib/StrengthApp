@@ -288,6 +288,10 @@ final class WatchPairingCoordinator: ObservableObject {
     /// Called after the phone durably appended a handoff operation, so the phone drains the outbox
     /// without delaying the acknowledgement on a server round trip.
     var onHandoffOperationAccepted: (() -> Void)?
+    /// Called when the watch link becomes revoked, locally or by the watch's own acknowledgement,
+    /// so the phone can quarantine work the revoked watch already handed over. The argument is
+    /// the device id of the watch that lost authorisation.
+    var onWatchRevoked: ((String) -> Void)?
     @Published private(set) var isMinting = false
     @Published private(set) var isRevoking = false
     @Published private(set) var errorMessage: String?
@@ -304,6 +308,10 @@ final class WatchPairingCoordinator: ObservableObject {
     private var session: IOSSession?
     private var homeBaseURL: String?
     private var pendingToken: String?
+    /// Whether the WatchConnectivity application-context slot currently holds a token sent to the
+    /// watch. The slot is a single retained value, so an acknowledgement must overwrite it with a
+    /// tokenless context; this flag avoids sending that overwrite on every duplicate ack.
+    private var applicationContextContainsToken = false
     private var retryTask: Task<Void, Never>?
     private var mintTask: Task<Void, Never>?
     private var retryAttempts = 0
@@ -334,6 +342,9 @@ final class WatchPairingCoordinator: ObservableObject {
     private static let watchBuildKey = "watch.build.last.v1"
     private static let handoffAddSetIndexKey = "watch.handoff.addSetIndexes.v1"
     private static let handoffAddSetIndexLimit = 256
+    private static let revocationUnconfirmedMessage =
+        "The Apple Watch is disabled on this iPhone, but the Home Server did not confirm "
+        + "revocation. Check the server or pair the watch again."
     private let defaults: UserDefaults
     private var rememberedHandoffAddSets: [RememberedHandoffAddSet] = []
 
@@ -791,7 +802,7 @@ final class WatchPairingCoordinator: ObservableObject {
     }
 
     func revoke() async {
-        guard !isMinting, !isRevoking, let current = link else { return }
+        guard !isMinting, !isRevoking, let current = link, !current.revoked else { return }
         guard let session = homeSession else {
             errorMessage = "Set a valid Home Server before revoking the watch."
             updatePhase()
@@ -803,13 +814,19 @@ final class WatchPairingCoordinator: ObservableObject {
             isRevoking = false
             updatePhase()
         }
+        // Fail closed locally before the server round trip: the link must stop authorising the
+        // live relay immediately, and the watch is told to drop its token even if the server
+        // answer is lost or the request never reaches it.
+        await markRevoked(current)
         do {
             _ = try await client.revokeDevice(deviceId: current.deviceID, session: session)
-            await markRevoked(current)
+            errorMessage = nil
         } catch let error as APIError where Self.isNotFound(error) {
-            await markRevoked(current)
+            errorMessage = nil
         } catch {
-            errorMessage = message(for: error)
+            // The server may have revoked the watch before its response was lost, or may still
+            // have it active. Either way this iPhone stays closed and retries on foreground.
+            errorMessage = Self.revocationUnconfirmedMessage
         }
     }
 
@@ -841,6 +858,7 @@ final class WatchPairingCoordinator: ObservableObject {
         }
         if link?.revoked == true {
             await sendRevokedContext()
+            await confirmServerRevocation()
             updatePhase()
             return
         }
@@ -882,8 +900,28 @@ final class WatchPairingCoordinator: ObservableObject {
         store.watchLink = next
         pendingToken = nil
         cancelRetry()
+        onWatchRevoked?(next.deviceID)
         updatePhase()
         await sendRevokedContext()
+    }
+
+    /// Retries the idempotent server revocation for a link this iPhone already treats as revoked.
+    /// This closes the window where the revoke request failed or its response was lost, and
+    /// covers a revocation learned from the watch, without ever re-enabling the watch locally.
+    private func confirmServerRevocation() async {
+        guard let current = link, current.revoked, let session = homeSession else { return }
+        do {
+            _ = try await client.revokeDevice(deviceId: current.deviceID, session: session)
+            if errorMessage == Self.revocationUnconfirmedMessage {
+                errorMessage = nil
+            }
+        } catch let error as APIError where Self.isNotFound(error) {
+            if errorMessage == Self.revocationUnconfirmedMessage {
+                errorMessage = nil
+            }
+        } catch {
+            // Keep the local failure visible; the next foreground retries.
+        }
     }
 
     private func reconcileWithServer() async {
@@ -971,12 +1009,13 @@ final class WatchPairingCoordinator: ObservableObject {
             connectivity.activate()
             return
         }
+        let token = pendingToken
         let context = WatchCredentialContext(
             epoch: link.epoch,
             configVersion: store.watchConfigVersion,
             homeBaseURL: homeBaseURL.absoluteString,
             deviceID: link.deviceID,
-            token: pendingToken,
+            token: token,
             issuedAt: Self.timestamp(),
             status: .ready,
             startScene: WorkoutAutomation.shared.startScene?.jsonString,
@@ -984,6 +1023,7 @@ final class WatchPairingCoordinator: ObservableObject {
         )
         do {
             try connectivity.updateApplicationContext(context.dictionary)
+            applicationContextContainsToken = token != nil
             scheduleRetry()
         } catch {
             errorMessage = message(for: error)
@@ -1020,6 +1060,13 @@ final class WatchPairingCoordinator: ObservableObject {
     }
 
     private func sendRevokedContext() async {
+        writeRevokedContext()
+    }
+
+    /// Writes the tokenless revoked context to the application-context slot. Synchronous so an
+    /// acknowledgement can clear a token-bearing slot without spawning a task that another ack
+    /// could race.
+    private func writeRevokedContext() {
         guard let link, let homeBaseURL = validHomeBaseURL(), let connectivity else { return }
         guard connectivity.activationState == .activated else { return }
         let context = WatchCredentialContext(
@@ -1031,7 +1078,43 @@ final class WatchPairingCoordinator: ObservableObject {
             issuedAt: Self.timestamp(),
             status: .revoked
         )
-        try? connectivity.updateApplicationContext(context.dictionary)
+        do {
+            try connectivity.updateApplicationContext(context.dictionary)
+            applicationContextContainsToken = false
+        } catch {
+            // The next activation, foreground or retry overwrites the slot again.
+        }
+    }
+
+    /// Overwrites a token-bearing application-context slot with the same tokenless ready context
+    /// after the watch acknowledges the credential. The watch already holds the token in its own
+    /// Keychain, so this only removes the extra copy from the shared slot. A newer pending token
+    /// is never clobbered; its own acknowledgement will clear it.
+    private func sendTokenlessContextIfNeeded(for current: PairedWatch) {
+        guard applicationContextContainsToken, pendingToken == nil else { return }
+        guard let link, !link.revoked,
+              link.deviceID == current.deviceID,
+              let homeBaseURL = validHomeBaseURL(),
+              let connectivity else { return }
+        guard connectivity.activationState == .activated else { return }
+        let context = WatchCredentialContext(
+            epoch: link.epoch,
+            configVersion: store.watchConfigVersion,
+            homeBaseURL: homeBaseURL.absoluteString,
+            deviceID: link.deviceID,
+            token: nil,
+            issuedAt: Self.timestamp(),
+            status: .ready,
+            startScene: WorkoutAutomation.shared.startScene?.jsonString,
+            endScene: WorkoutAutomation.shared.endScene?.jsonString
+        )
+        do {
+            try connectivity.updateApplicationContext(context.dictionary)
+            applicationContextContainsToken = false
+        } catch {
+            errorMessage = message(for: error)
+            scheduleRetry()
+        }
     }
 
     private func processReceivedContext() {
@@ -1057,6 +1140,9 @@ final class WatchPairingCoordinator: ObservableObject {
     ) {
         switch ack.status {
         case .ready:
+            // A revoked link is terminal until this phone mints and adopts a new credential. A
+            // delayed ready acknowledgement from the old credential must not resurrect it.
+            guard !current.revoked else { return }
             if ack.ackEpoch < current.epoch {
                 // Same lineage, but the watch's acknowledgement is older than the current
                 // credential. If we are already paired, this is a delayed/duplicate ack and
@@ -1084,6 +1170,7 @@ final class WatchPairingCoordinator: ObservableObject {
             cancelRetry()
             errorMessage = nil
             reconcileConfiguration(ack)
+            sendTokenlessContextIfNeeded(for: next)
         case .missing:
             guard !current.revoked else { return }
             if ack.ackEpoch < current.epoch {
@@ -1102,6 +1189,10 @@ final class WatchPairingCoordinator: ObservableObject {
             store.watchLink = next
             pendingToken = nil
             cancelRetry()
+            onWatchRevoked?(next.deviceID)
+            if applicationContextContainsToken {
+                writeRevokedContext()
+            }
             updatePhase()
         }
     }
@@ -1325,6 +1416,14 @@ final class WatchPairingCoordinator: ObservableObject {
             guard let liveLink = link, !liveLink.revoked,
                   liveLink.deviceID == senderId else { return }
             let ack = await processHandoffOperation(operation, senderId: senderId)
+            // The operation may have suspended on a server call or a hold. If the link was
+            // revoked or replaced meanwhile, do not acknowledge the work to a sender that no
+            // longer owns it; quarantine anything the hold appended in that window.
+            guard let liveLink = link, !liveLink.revoked,
+                  liveLink.deviceID == senderId else {
+                onWatchRevoked?(senderId)
+                return
+            }
             sendHandoffAck(ack)
         }
     }
@@ -1568,8 +1667,9 @@ final class WatchPairingCoordinator: ObservableObject {
         return !(setsRegressed || formsRegressed)
     }
 
-    /// Commits one watch operation with the phone's credential. The watch token that travelled
-    /// with the request is not used for execution writes; the watch keeps it for reads only.
+    /// Commits one watch operation with the phone's credential at the phone's paired Home origin.
+    /// Neither the watch token nor the watch-supplied base URL that travelled with the request is
+    /// used; the watch keeps its token for its direct path.
     ///
     /// Dispatch order is the enum order; each operation is handed to a dedicated helper so the
     /// authorisation choice, idempotency key and success side effects stay next to the call they
@@ -1583,26 +1683,19 @@ final class WatchPairingCoordinator: ObservableObject {
         handoffSenderId: String? = nil
     ) async -> WatchRelayResponse {
         do {
-            let baseURL = try IOSAPIClient.validatedBaseURL(request.baseURL)
-            let watchSession = IOSSession(
-                baseURL: baseURL, token: request.token, deviceID: request.deviceID
-            )
-            // The phone is the only writer. Its own session commits execution writes; the
-            // watch token is kept only for reads such as the bootstrap clock.
-            let commitSession: IOSSession
-            if request.operation == .bootstrap {
-                commitSession = watchSession
-            } else {
-                guard let phoneSession = homeSession else {
-                    throw APIError.transport("The iPhone session is unavailable.")
-                }
-                commitSession = phoneSession
+            // The phone is the only writer and always commits against its own paired Home
+            // origin with its own credential. A watch-supplied origin or token is never used,
+            // including for bootstrap: a relay request cannot make the phone call a watch-chosen
+            // URL or forward a watch-chosen credential. The bootstrap read still returns the
+            // server clock the watch needs before a start.
+            guard let commitSession = homeSession else {
+                throw APIError.transport("The iPhone session is unavailable.")
             }
             let coders = RelayCoders()
             switch request.operation {
             case .bootstrap:
                 return try await relayBootstrap(
-                    request, watchSession: watchSession, coders: coders
+                    request, session: commitSession, coders: coders
                 )
             case .start:
                 return try await relayStart(
@@ -1642,12 +1735,10 @@ final class WatchPairingCoordinator: ObservableObject {
                 return held
             }
             let api = error as? APIError
-            // Relayed execution writes use the phone's credential. A 401 here says the phone needs
-            // to pair again, not that the watch token is dead; keep the watch operation retryable
-            // and let the phone's own invalidation path handle its credential. The bootstrap read
-            // is the one relayed operation that carries the watch token, so its 401 stays faithful
-            // and reaches the watch's own credential handling.
-            if request.operation != .bootstrap, let api, api.isAuthenticationFailure {
+            // Every relayed operation now uses the phone's credential, so a 401 here says the
+            // phone needs to pair again, not that the watch token is dead. Keep the watch
+            // operation retryable and let the phone's own invalidation path handle its credential.
+            if let api, api.isAuthenticationFailure {
                 let failure = api.errorDescription
                 Task { @MainActor [weak self] in
                     self?.onAuthenticationFailure?(failure)
@@ -1786,14 +1877,14 @@ final class WatchPairingCoordinator: ObservableObject {
         }
     }
 
-    /// Reads the bootstrap clock. This is the one operation that may use the watch's own token:
-    /// it is a read, and it is the only way the watch learns the server clock before a start.
+    /// Reads the bootstrap clock for the watch. It uses the phone's pinned Home session like every
+    /// other relayed operation; the watch token and watch-supplied origin are ignored.
     private func relayBootstrap(
         _ request: WatchRelayRequest,
-        watchSession: IOSSession,
+        session: IOSSession,
         coders: RelayCoders
     ) async throws -> WatchRelayResponse {
-        let value = try await client.bootstrap(session: watchSession)
+        let value = try await client.bootstrap(session: session)
         return relaySuccess(request, payload: coders.encode(value))
     }
 
@@ -2143,6 +2234,31 @@ final class WatchPairingCoordinator: ObservableObject {
 }
 
 extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
+    /// Whether a live-relay request belongs to the current pairing. The watch-supplied device id
+    /// must match the live, non-revoked link. Every watch build that can use the live relay has
+    /// sent its device id since the relay was introduced, so a missing id is rejected rather
+    /// than treated as trusted; a stale watch from an older pairing is rejected the same way.
+    private func canExecuteLiveRelay(_ request: WatchRelayRequest) -> Bool {
+        guard let current = link, !current.revoked else { return false }
+        return request.deviceID == current.deviceID
+    }
+
+    /// The non-retryable reply for a live relay whose sender is not the current live watch. A 403
+    /// is a permission refusal on the wrist, so its queued work is kept, not discarded, and the
+    /// watch does not keep retrying it on its own.
+    private func rejectedLiveRelayResponse(
+        for request: WatchRelayRequest
+    ) -> WatchRelayResponse {
+        WatchRelayResponse(
+            requestId: request.requestId,
+            ok: false,
+            errorMessage: "This Apple Watch is not authorized for this iPhone. Pair it again.",
+            retryable: false,
+            errorCode: "watch_not_authorized",
+            errorStatus: 403
+        )
+    }
+
     func watchConnectivityDidReceiveMessage(
         _ message: [String: Any],
         replyHandler: @escaping ([String: Any]) -> Void
@@ -2151,6 +2267,14 @@ extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
         if kind == "relay",
            let encoded = message["request"] as? String,
            let request = WatchRelayCoding.decodeRequest(encoded) {
+            guard canExecuteLiveRelay(request) else {
+                let response = rejectedLiveRelayResponse(for: request)
+                replyHandler([
+                    "kind": "relay_reply",
+                    "response": WatchRelayCoding.encodeResponse(response) ?? "",
+                ])
+                return
+            }
             Task { @MainActor in
                 let response = await self.relay(request)
                 replyHandler([

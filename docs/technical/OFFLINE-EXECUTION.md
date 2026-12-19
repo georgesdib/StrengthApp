@@ -312,7 +312,8 @@ remains the only committer.
    that advertises only the baseline handoff set (start, add-set, telemetry,
    finish, form) leaves the watch's corrections, removals and abandon queued
    until the phone is updated. A revoked or missing pairing clears the cached
-   capability.
+   capability. A revoked credential stops sending on both channels; a live
+   credential with a missing token may still use the relay fallback.
 
 The watch never signs execution writes with its own credential: its token is
 read-only for execution. It records, hands over and reads; the phone commits.
@@ -894,7 +895,8 @@ and set identity are unchanged; the phone remains the only server committer.
 - **Capability and rollback.** The phone advertises durable-handoff support over WatchConnectivity.
   While a watch has not heard it (a mixed pair or a rollback), the existing live relay remains the
   path. A revoked or missing pairing clears the cached capability, so the watch never hands work
-  to a phone that revoked it.
+  to a phone that revoked it. A revoked watch also refuses the relay and opens no new network
+  session; the phone rejects a live relay from any sender that is not its live non-revoked link.
 - **Phone receiver (WP2).** `WatchPairingCoordinator` receives user-info and file handoffs in one
   serial FIFO drain, verifies the envelope comes from the current non-revoked paired watch, drops
   stale, revoked or unknown senders without appending or committing, deduplicates by operation
@@ -1086,6 +1088,36 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   The watch lists each conflict with the server's message and code and offers **Retry** (same
   operation identity; safe to replay) or **Discard** (after confirmation; removes the local effect
   and reconciles with the server).
+
+## Issue 15 — live-relay authorisation (2026-12-19)
+
+- **Live relay gated at receive.** The phone accepts a live-relay message only when the current
+  watch link is live and non-revoked and the request's device id matches it. A missing, stale or
+  revoked sender gets a non-retryable 403 `watch_not_authorized`; the wrist keeps its queued work.
+  Every watch build that can use the relay has sent its device id since the relay was introduced,
+  so a missing id is rejected rather than trusted.
+- **Phone-owned bootstrap.** The relayed bootstrap now uses the phone's pinned Home session like
+  every other relayed operation. The watch-supplied base URL and token are ignored, so a relay
+  message cannot make the phone call a watch-chosen origin or forward a watch-chosen credential.
+  A relayed bootstrap 401 is therefore the phone's credential failure (retryable, reported to the
+  phone), the same as a write.
+- **Token-free writes.** A new watch sends an empty token on live-relay writes; the token remains
+  only on the bootstrap read for compatibility with older phones. The phone already ignored it for
+  writes. A new phone ignores both the watch-supplied origin and token, so an older watch still
+  works; a new watch still decodes against an older phone.
+- **Tokenless context after ack.** Once the watch acknowledges a credential, the phone overwrites
+  the single application-context slot with a tokenless ready context. Duplicate acks do not resend
+  it and a newer pending token is never clobbered; the watch policy ignores the tokenless context
+  and keeps its own Keychain token.
+- **Fail-closed revocation.** The phone marks the link revoked and tells the watch before the
+  server round trip. A failed or lost server confirmation leaves the link closed locally and is
+  retried on foreground; a delayed ready acknowledgement cannot resurrect a revoked link. Held
+  watch operations in the phone outbox are quarantined as conflicts (`watch_revoked`, 403)
+  instead of replaying under the phone credential.
+- **Watch stops sending.** A revoked watch refuses live-relay and durable-handoff sends and opens
+  no new network session. The credential store's live-token test governs handoff and session
+  creation; the relay additionally refuses a revoked credential while still allowing the legacy
+  fallback for a live credential whose token is missing.
 
 ## Status and accepted limitations
 

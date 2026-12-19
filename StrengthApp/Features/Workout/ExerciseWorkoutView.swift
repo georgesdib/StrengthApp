@@ -6,6 +6,7 @@ import StrengthCore
 struct ExerciseWorkoutView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var offline: OfflineCaptureCoordinator
+    @ObservedObject private var mutations: PendingMutationCoordinator
     let exerciseId: String
     let planIndex: Int?
     /// The execution row when the caller already has it (a substitution or an addition).
@@ -45,6 +46,7 @@ struct ExerciseWorkoutView: View {
     ) {
         _model = ObservedObject(wrappedValue: model)
         _offline = ObservedObject(wrappedValue: model.offline)
+        _mutations = ObservedObject(wrappedValue: model.mutations)
         self.exerciseId = exerciseId
         self.planIndex = planIndex
         self.row = row
@@ -581,7 +583,7 @@ struct ExerciseWorkoutView: View {
         // its add-set was acknowledged. Exercise and set index are not identity: guessing a
         // committed twin can edit a different set when identical work exists.
         if setId < 0,
-           let serverId = model.serverSetId(forLocalSetId: setId, deviceId: set.originDeviceId) {
+           let serverId = mutations.serverSetId(forLocalSetId: setId, deviceId: set.originDeviceId) {
             saved = await model.updateSet(
                 workoutId: workout.workoutId,
                 body: UpdateSetRequest(
@@ -594,7 +596,7 @@ struct ExerciseWorkoutView: View {
                 idempotencyKey: UUID().uuidString.lowercased()
             )
         } else if setId < 0 {
-            saved = model.correctPendingSet(localSetId: setId, body: corrected)
+            saved = mutations.correctPendingSet(localSetId: setId, body: corrected)
             if !saved, set.originDeviceId != nil,
                !offline.pendingOperations.contains(where: {
                    $0.localSetId == setId && $0.kind == .addSet
@@ -616,7 +618,7 @@ struct ExerciseWorkoutView: View {
         if saved {
             editingSet = nil
         } else {
-            editError = model.mutationError
+            editError = mutations.mutationError
         }
     }
 
@@ -811,7 +813,7 @@ struct ExerciseWorkoutView: View {
             provisionalRestAnchor = nil
             showingLog = false
         } else {
-            addError = model.mutationError
+            addError = mutations.mutationError
         }
     }
 
@@ -841,7 +843,7 @@ struct ExerciseWorkoutView: View {
                 idempotencyKey: UUID().uuidString.lowercased()
             )
             if !saved {
-                endError = model.mutationError ?? "The form rating could not be saved."
+                endError = mutations.mutationError ?? "The form rating could not be saved."
                 return
             }
         }
@@ -877,7 +879,7 @@ struct ExerciseWorkoutView: View {
             )
         }
         if !ok {
-            removeError = model.mutationError
+            removeError = mutations.mutationError
         }
     }
 

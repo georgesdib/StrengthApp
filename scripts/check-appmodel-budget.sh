@@ -18,10 +18,10 @@
 # The root defaults to the StrengthApp repository containing this script.
 set -euo pipefail
 
-# Pinned 2026-12-19 after #23; lowered after #27 and #28. Lower only.
-CODE_LINE_BUDGET=5692
-PUBLISHED_BUDGET=91
-FUNC_BUDGET=257
+# Pinned 2026-12-19 after #23; lowered after #27, #28 and #29. Lower only.
+CODE_LINE_BUDGET=5326
+PUBLISHED_BUDGET=85
+FUNC_BUDGET=251
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$script_dir/.." && pwd)"

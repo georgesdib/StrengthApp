@@ -43,7 +43,7 @@ A new document goes in its shelf directory. [`scripts/check-docs-taxonomy.sh`](.
   fault-injection harness.
 - [APPMODEL-COORDINATORS.md](technical/APPMODEL-COORDINATORS.md) — the A1c decision record for
   coordinator-owned state, offline capture-store ownership, view observation and Swift 6 isolation
-  (issues #22 and #26).
+  (issues #22, #26 and #29).
 - [WATCH-GATEWAY.md](technical/WATCH-GATEWAY.md) — WP8 relay envelope, direct-first fallback,
   identity, idempotency and waiting states.
 - [SIRI-EVALUATIONS.md](technical/SIRI-EVALUATIONS.md) — the INT-9 case matrix: read-only, write,

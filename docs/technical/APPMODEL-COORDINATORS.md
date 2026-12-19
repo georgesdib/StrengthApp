@@ -56,6 +56,15 @@ supplies `OfflineCaptureCoordinatorHosting`, and keeps read-only computed facade
 `credentials.capture` now points at the capture coordinator. Direct observation was added to the
 five named views and `RootView`; the two intent files use the facades.
 
+**As landed in #29:** `PendingMutationCoordinator` owns the pending-mutation journal mirror and
+mutation presentation state (`mutationError`, `mutationFailureAmbiguous`, `pendingMutations`,
+`executionChangeRejection`, `recoveryMessage`, `isRecovering`), the journal replay/retry loop and
+the local-first queue entry points. `AppModel` keeps the active workout, execution view,
+`recoveryIssue`, the `isSaving` lock with its `didSet` drain trigger, the session-reducer adapter
+and the drain scheduling, and supplies `PendingMutationCoordinatorHosting`. `TodayView`,
+`ActiveWorkoutView`, `ExerciseWorkoutView` and `PrescriptionPreviewView` observe `model.mutations`
+directly; intents and tests use the read-only AppModel facades.
+
 ## Capture-store ownership
 
 **Decision.** The offline capture coordinator (#28) is the sole owner of the `OfflineCaptureStore`
@@ -104,9 +113,11 @@ on the `AppModel` side:
    and the inbox hold a phone-side `OfflineCaptureStore`. **As landed in #27:**
    `CredentialCoordinator` owns credential/forget orchestration; `AppModel` still owns the capture
    store, `reloadOfflineCaptureFromStore` and `currentOutboxOperations`, as the table shows.
-   **As landed in #28:** `OfflineCaptureCoordinator` is the store owner and helper home;
-   `AppModel.offlineStore` is deleted and remaining capture mutations use the coordinator's
-   store-private transaction API until #29–#31 move them.
+**As landed in #28:** `OfflineCaptureCoordinator` is the store owner and helper home;
+`AppModel.offlineStore` is deleted and remaining capture mutations use the coordinator's
+store-private transaction API until #30–#31 move them. **As landed in #29:** the pending-mutation
+coordinator records phone operations through that same transaction API; it holds no
+`OfflineCaptureStore` and adds no second store writer.
 
 ## Swift 6 isolation
 
@@ -150,6 +161,6 @@ reconciled with the slices under #22.
 ## Status
 
 Accepted 2026-12-19 for #22 (#26). #27 landed as the pilot and #28 as the capture/recovery slice
-on 2026-12-19; the pattern held and #29 onwards follow this record. This record itself changes no
-production code; the landed implementation and ownership split are recorded in
-`OFFLINE-EXECUTION.md`.
+and #29 as the pending-mutation slice on 2026-12-19; the pattern held and #30 onwards follow this
+record. This record itself changes no production code; the landed implementation and ownership
+split are recorded in `OFFLINE-EXECUTION.md`.

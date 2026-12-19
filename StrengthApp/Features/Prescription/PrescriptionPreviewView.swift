@@ -6,11 +6,13 @@ import StrengthCore
 struct PrescriptionPreviewView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var offline: OfflineCaptureCoordinator
+    @ObservedObject private var mutations: PendingMutationCoordinator
     var onStarted: () -> Void
 
     init(model: AppModel, onStarted: @escaping () -> Void) {
         _model = ObservedObject(wrappedValue: model)
         _offline = ObservedObject(wrappedValue: model.offline)
+        _mutations = ObservedObject(wrappedValue: model.mutations)
         self.onStarted = onStarted
     }
 
@@ -263,7 +265,7 @@ struct PrescriptionPreviewView: View {
     /// The start failure: this view's own, else the model's last mutation error.
     @ViewBuilder
     private var errorSection: some View {
-        if let error = localError ?? model.mutationError {
+        if let error = localError ?? mutations.mutationError {
             Section {
                 Text(error).foregroundStyle(.red)
             }
@@ -327,7 +329,7 @@ struct PrescriptionPreviewView: View {
                 onStarted()
                 dismiss()
             } else {
-                localError = model.mutationError
+                localError = mutations.mutationError
             }
         }
     }

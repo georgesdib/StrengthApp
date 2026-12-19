@@ -12,6 +12,7 @@ private struct WorkoutReportTarget: Identifiable {
 struct ActiveWorkoutView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var offline: OfflineCaptureCoordinator
+    @ObservedObject private var mutations: PendingMutationCoordinator
     @Environment(\.dismiss) private var dismiss
 
     @State private var exerciseId = ""
@@ -48,6 +49,7 @@ struct ActiveWorkoutView: View {
     init(model: AppModel) {
         _model = ObservedObject(wrappedValue: model)
         _offline = ObservedObject(wrappedValue: model.offline)
+        _mutations = ObservedObject(wrappedValue: model.mutations)
     }
 
     private var workout: WorkoutDetail? { model.activeWorkout }
@@ -127,7 +129,7 @@ struct ActiveWorkoutView: View {
                             }
                         }
 
-                        if let rejection = model.executionChangeRejection,
+                        if let rejection = mutations.executionChangeRejection,
                            rejection.workoutID == workout.workoutId {
                             Section("Plan change not applied") {
                                 Text(rejection.message)
@@ -138,11 +140,11 @@ struct ActiveWorkoutView: View {
                                 .foregroundStyle(.secondary)
                                 HStack {
                                     Button("Discard change", role: .destructive) {
-                                        Task { await model.discardRejectedExecutionChanges() }
+                                        Task { await mutations.discardRejectedExecutionChanges() }
                                     }
                                     .disabled(model.isSaving)
                                     Button("Dismiss") {
-                                        model.dismissExecutionChangeRejection()
+                                        mutations.dismissExecutionChangeRejection()
                                     }
                                 }
                             }
@@ -163,13 +165,13 @@ struct ActiveWorkoutView: View {
                                             .foregroundStyle(.secondary)
                                         HStack {
                                             Button("Retry now") {
-                                                Task { await model.retryPendingMutations() }
+                                                Task { await mutations.retryPendingMutations() }
                                             }
-                                            .disabled(model.isRecovering || model.isSaving)
+                                            .disabled(mutations.isRecovering || model.isSaving)
                                             Button("Discard", role: .destructive) {
-                                                model.discardPendingMutation(entry)
+                                                mutations.discardPendingMutation(entry)
                                             }
-                                            .disabled(model.isRecovering || model.isSaving)
+                                            .disabled(mutations.isRecovering || model.isSaving)
                                         }
                                         .font(.caption)
                                     }
@@ -193,9 +195,9 @@ struct ActiveWorkoutView: View {
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                         Button("Discard", role: .destructive) {
-                                            model.discardPendingMutation(entry)
+                                            mutations.discardPendingMutation(entry)
                                         }
-                                        .disabled(model.isRecovering || model.isSaving)
+                                        .disabled(mutations.isRecovering || model.isSaving)
                                         .font(.caption)
                                     }
                                 }
@@ -217,13 +219,13 @@ struct ActiveWorkoutView: View {
                                             .foregroundStyle(.secondary)
                                         HStack {
                                             Button("Retry now") {
-                                                Task { await model.retryPendingMutations() }
+                                                Task { await mutations.retryPendingMutations() }
                                             }
-                                            .disabled(model.isRecovering || model.isSaving)
+                                            .disabled(mutations.isRecovering || model.isSaving)
                                             Button("Discard", role: .destructive) {
-                                                model.discardPendingMutation(entry)
+                                                mutations.discardPendingMutation(entry)
                                             }
-                                            .disabled(model.isRecovering || model.isSaving)
+                                            .disabled(mutations.isRecovering || model.isSaving)
                                         }
                                         .font(.caption)
                                     }
@@ -720,7 +722,7 @@ struct ActiveWorkoutView: View {
 
     private func removePendingSet(_ localSetId: Int) async {
         if !(await model.cancelOfflineSet(localSetId: localSetId)) {
-            addError = model.mutationError
+            addError = mutations.mutationError
         }
     }
 
@@ -734,7 +736,7 @@ struct ActiveWorkoutView: View {
             exerciseId: exerciseId,
             idempotencyKey: key
         )) {
-            executionError = model.mutationError
+            executionError = mutations.mutationError
         }
     }
 
@@ -762,7 +764,7 @@ struct ActiveWorkoutView: View {
             rirTarget: rirTarget,
             idempotencyKey: key
         )) {
-            executionError = model.mutationError
+            executionError = mutations.mutationError
         }
     }
 
@@ -798,10 +800,10 @@ struct ActiveWorkoutView: View {
             }
         } else {
             finishAcknowledged = false
-            finishError = model.mutationError
+            finishError = mutations.mutationError
             // A lost response is ambiguous: lock the body and retry the exact operation.
             // A definitive 4xx can still be corrected with a new body.
-            if model.mutationFailureAmbiguous {
+            if mutations.mutationFailureAmbiguous {
                 finishLocked = true
             }
         }
@@ -813,7 +815,7 @@ struct ActiveWorkoutView: View {
         if await model.abandonWorkout(idempotencyKey: abandonKey) {
             dismiss()
         } else {
-            abandonError = model.mutationError
+            abandonError = mutations.mutationError
         }
     }
 

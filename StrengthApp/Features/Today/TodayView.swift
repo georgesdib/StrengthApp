@@ -6,6 +6,7 @@ import StrengthCore
 struct TodayView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var offline: OfflineCaptureCoordinator
+    @ObservedObject private var mutations: PendingMutationCoordinator
     @State private var lastIssueKey: String?
     @State private var lastIssueIllnessRecovery: Bool?
     @State private var lastIssueIllnessAck: Bool?
@@ -30,6 +31,7 @@ struct TodayView: View {
     init(model: AppModel) {
         _model = ObservedObject(wrappedValue: model)
         _offline = ObservedObject(wrappedValue: model.offline)
+        _mutations = ObservedObject(wrappedValue: model.mutations)
     }
 
     var body: some View {
@@ -112,14 +114,14 @@ struct TodayView: View {
                     }
                 }
 
-                if let error = model.mutationError {
+                if let error = mutations.mutationError {
                     Section {
                         Label(error, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
                     }
                 }
 
-                if let rejection = model.executionChangeRejection {
+                if let rejection = mutations.executionChangeRejection {
                     Section("Plan change not applied") {
                         Label(rejection.message, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
@@ -128,11 +130,11 @@ struct TodayView: View {
                             .foregroundStyle(.secondary)
                         HStack {
                             Button("Discard change", role: .destructive) {
-                                Task { await model.discardRejectedExecutionChanges() }
+                                Task { await mutations.discardRejectedExecutionChanges() }
                             }
                             .disabled(model.isSaving)
                             Button("Dismiss") {
-                                model.dismissExecutionChangeRejection()
+                                mutations.dismissExecutionChangeRejection()
                             }
                         }
                     }
@@ -168,12 +170,12 @@ struct TodayView: View {
                     }
                 }
 
-                if !model.pendingMutations.isEmpty {
+                if !mutations.pendingMutations.isEmpty {
                     Section("Pending operation") {
                         Text("A request was sent but not confirmed. It is kept with its original operation ID and will be retried against the server.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                        ForEach(model.pendingMutations) { entry in
+                        ForEach(mutations.pendingMutations) { entry in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.kind.label)
                                     .font(.subheadline)
@@ -193,15 +195,15 @@ struct TodayView: View {
                                 }
                             }
                         }
-                        if let message = model.recoveryMessage {
+                        if let message = mutations.recoveryMessage {
                             Text(message).foregroundStyle(.red)
                         }
                         Button {
-                            Task { await model.retryPendingMutations() }
+                            Task { await mutations.retryPendingMutations() }
                         } label: {
                             HStack {
                                 Spacer()
-                                if model.isRecovering {
+                                if mutations.isRecovering {
                                     ProgressView()
                                 } else {
                                     Text("Retry pending operation")
@@ -209,9 +211,9 @@ struct TodayView: View {
                                 Spacer()
                             }
                         }
-                        .disabled(model.isRecovering || model.isSaving)
+                        .disabled(mutations.isRecovering || model.isSaving)
                         Button("Discard pending operation", role: .destructive) {
-                            model.discardPendingMutations()
+                            mutations.discardPendingMutations()
                         }
                         .disabled(model.isSaving)
                     }
@@ -385,7 +387,7 @@ struct TodayView: View {
                 Section("Training") {
                     trainingContent
                 }
-                .disabled(!model.pendingMutations.isEmpty)
+                .disabled(!mutations.pendingMutations.isEmpty)
 
                 Section("Server") {
                     LabeledContent("Date", value: model.today?.date
@@ -888,7 +890,7 @@ struct TodayView: View {
         // If the last request's response was lost, Start is not a new plan request: retry the
         // exact operation and body rather than creating a different plan.
         if case .failed = model.prescriptionState,
-           model.mutationFailureAmbiguous,
+           mutations.mutationFailureAmbiguous,
            lastIssueKey != nil {
             retryIssue()
             return

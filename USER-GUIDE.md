@@ -432,8 +432,10 @@ and training data still comes from the server's recorded sets.
 - **Model estimates** — labelled model numbers beside the plan's values, on by default.
 - **Diagnostics** — copies the build stamps, server route, watch-link state, sync state and
   HealthKit state as text for a bug report. It contains no tokens, pairing codes or health values.
-- **Forget this device** — removes the local token; the server-side device record is managed
-  separately with the server CLI.
+- **Forget this device** — removes the local token and session identity; captured offline work is
+  kept so it can sync after pairing the same server again. Use **Discard offline work** to delete
+  that preserved work explicitly. The server-side device record is managed separately with the
+  server CLI. While unpaired, **Pair this device** is available from Today or Settings.
 
 ### Today summary
 

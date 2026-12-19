@@ -294,6 +294,140 @@ final class OfflineFaultMatrixLifecycleTests: XCTestCase {
         XCTAssertEqual(server.committedKeys, ["week-phone"])
     }
 
+    /// Held watch finish, a 401 credential wipe during a read, then re-pairing on the same
+    /// server: the preserved outbox syncs once with the preserved-pairing header; nothing is
+    /// lost or duplicated.
+    func testHeldAckCredentialWipeAndRePairSyncsOnce() async throws {
+        let clock = TestClock(FaultTestData.clock)
+        let server = FaultServerTransport(
+            activeWorkoutJSON: Fixtures.workoutInProgress, now: clock.provider
+        )
+        let connectivity = FaultWatchConnectivity()
+        let phone = try FaultPhoneEnvironment(
+            server: server, clock: clock, connectivity: connectivity
+        )
+        defer { phone.cleanUp() }
+        await phone.launch()
+
+        let watch = try FaultWatchEnvironment(clock: clock)
+        defer { watch.cleanUp() }
+        let engine = watch.makeEngine(handoff: nil)
+        try await watch.startLocal(engine)
+        watch.bind(engine, to: connectivity)
+        try watch.recordIsolatedSet(engine)
+        try watch.acceptOperations(engine, kind: .addSet)
+
+        server.offlinePosts = true
+        engine.handoffTransport = connectivity
+        _ = await engine.finish(sessionRpe: 8, session: watch.watchSession())
+        let acks = await awaitFaultAcks(connectivity, count: 1)
+        XCTAssertEqual(acks.last?.status, .accepted)
+        XCTAssertEqual(acks.last?.held, true, "the phone owns the finish")
+        XCTAssertTrue(server.committedKeys.isEmpty)
+        let heldFinish = try XCTUnwrap(
+            try phone.capture.store.load().operations.first { $0.kind == .completeWorkout }
+        )
+        let heldIDs = try phone.capture.store.load().operations.map(\.operationId)
+        XCTAssertFalse(
+            engine.sessionRecord?.finish?.isServerCommitted ?? true,
+            "a held finish is not server-committed"
+        )
+        XCTAssertTrue(
+            try watch.capture.store.load().operations
+                .filter { $0.kind == .completeWorkout }.isEmpty,
+            "the watch removed its ledger row after the held ack"
+        )
+
+        server.unauthorizedReads = true
+        await phone.model.refresh()
+        XCTAssertEqual(phone.model.phase, .pairing)
+        XCTAssertNil(phone.pairedStore.device)
+        XCTAssertEqual(
+            try phone.capture.store.load().operations.map(\.operationId),
+            heldIDs,
+            "the 401 keeps the held work in the phone outbox"
+        )
+
+        server.unauthorizedReads = false
+        server.offlinePosts = false
+        server.requiredPreservedPairing = "device-1"
+        phone.model.pairingCodeText = server.pairCode
+        await phone.model.pair()
+        XCTAssertEqual(phone.model.phase, .paired)
+        await phone.model.syncOfflineCapture()
+
+        XCTAssertTrue(phone.model.pendingOfflineOperations.isEmpty)
+        XCTAssertEqual(
+            server.committedKeys.sorted(), heldIDs.sorted(),
+            "every held operation committed once, nothing lost or duplicated"
+        )
+        XCTAssertEqual(
+            server.postKeys.filter { $0 == heldFinish.operationId }.count, 1,
+            "the finish reached the server exactly once"
+        )
+        XCTAssertEqual(
+            server.requests.last {
+                $0.value(forHTTPHeaderField: "Idempotency-Key") == heldFinish.operationId
+            }?.value(forHTTPHeaderField: "X-Preserved-Pairing"),
+            "device-1"
+        )
+        XCTAssertNotNil(server.completedWorkout)
+    }
+
+    /// Same row through the explicit Forget credential wipe: preserved held work survives and
+    /// syncs once after re-pairing the same server.
+    func testHeldAckExplicitForgetAndRePairSyncsOnce() async throws {
+        let clock = TestClock(FaultTestData.clock)
+        let server = FaultServerTransport(
+            activeWorkoutJSON: Fixtures.workoutInProgress, now: clock.provider
+        )
+        let connectivity = FaultWatchConnectivity()
+        let phone = try FaultPhoneEnvironment(
+            server: server, clock: clock, connectivity: connectivity
+        )
+        defer { phone.cleanUp() }
+        await phone.launch()
+
+        let watch = try FaultWatchEnvironment(clock: clock)
+        defer { watch.cleanUp() }
+        let engine = watch.makeEngine(handoff: nil)
+        try await watch.startLocal(engine)
+        watch.bind(engine, to: connectivity)
+        try watch.recordIsolatedSet(engine)
+        try watch.acceptOperations(engine, kind: .addSet)
+
+        server.offlinePosts = true
+        engine.handoffTransport = connectivity
+        _ = await engine.finish(sessionRpe: 8, session: watch.watchSession())
+        let acks = await awaitFaultAcks(connectivity, count: 1)
+        XCTAssertEqual(acks.last?.held, true)
+        let heldFinish = try XCTUnwrap(
+            try phone.capture.store.load().operations.first { $0.kind == .completeWorkout }
+        )
+        let heldIDs = try phone.capture.store.load().operations.map(\.operationId)
+
+        phone.model.forgetDevice()
+        XCTAssertEqual(phone.model.phase, .pairing)
+        XCTAssertNil(phone.pairedStore.device)
+        XCTAssertEqual(
+            try phone.capture.store.load().operations.map(\.operationId), heldIDs,
+            "forget keeps the held work and its journal"
+        )
+
+        server.offlinePosts = false
+        server.requiredPreservedPairing = "device-1"
+        phone.model.pairingCodeText = server.pairCode
+        await phone.model.pair()
+        await phone.model.syncOfflineCapture()
+
+        XCTAssertTrue(phone.model.pendingOfflineOperations.isEmpty)
+        XCTAssertEqual(server.committedKeys.sorted(), heldIDs.sorted(), "one commit per operation")
+        XCTAssertEqual(
+            server.postKeys.filter { $0 == heldFinish.operationId }.count, 1,
+            "the finish reached the server exactly once"
+        )
+        XCTAssertNotNil(server.completedWorkout)
+    }
     private func finishPhoneSession(_ phone: FaultPhoneEnvironment) async throws {
         let outcome = await phone.model.completeWorkoutWithOutcome(
             CompleteWorkoutRequest(

@@ -90,6 +90,9 @@ public enum WatchFlushStop: Equatable, Sendable {
     case retry(at: Date)
     case retryWindowSpent
     case credentialsMissing
+    /// A 403 permission refusal. The credential stays valid and queued work is preserved; the
+    /// caller surfaces the server's message without pairing or clearing the ledger.
+    case permission(code: String, message: String)
     case conflict(code: String, message: String)
     case storage(String)
 
@@ -107,6 +110,7 @@ extension WatchFlushStop: CustomStringConvertible {
         case .retry(let at): return "retry(at: \(at))"
         case .retryWindowSpent: return "retryWindowSpent"
         case .credentialsMissing: return "credentialsMissing"
+        case .permission(let code, let message): return "permission(\(code): \(message))"
         case .conflict(let code, let message): return "conflict(\(code): \(message))"
         case .storage(let message): return "storage(\(message))"
         }
@@ -690,6 +694,13 @@ public final class WatchExecutionEngine {
         workout != nil && (phase == .active || phase == .finishing)
     }
 
+    /// True when the watch finished locally but the phone owns the finish and the server has not
+    /// confirmed it. Such a session still reconciles so it can become server-committed; a
+    /// committed finish has nothing left to learn from the server.
+    public var isFinishAwaitingServerCommit: Bool {
+        phase == .finished && sessionRecord?.finish?.deliveryState == .phoneHeld
+    }
+
     // MARK: - Restore
 
     /// Reconciles with the server (contract §10.3/§11.5): flush pending work, then compare
@@ -710,6 +721,11 @@ public final class WatchExecutionEngine {
             }
         case .readOnly, .ended:
             break
+        case .finished:
+            // A phone-held finish is locally finished but not server-committed, so it must still
+            // learn the server's authoritative completion. The phone owns the finish and the
+            // watch's ledger row is already gone, so nothing is resent or duplicated here.
+            guard sessionRecord?.finish?.deliveryState == .phoneHeld else { return .nothingToSend }
         default:
             return .nothingToSend
         }
@@ -719,8 +735,11 @@ public final class WatchExecutionEngine {
             )
             return apply(envelope, session: session)
         } catch let api as APIError {
+            // A 403 is a permission refusal, not credential death: keep the credential, the
+            // session and any queued work, and surface the server's own code and message.
+            if api.isPermissionFailure { return permissionFailure(api) }
             switch api {
-            case .unauthorized, .forbidden:
+            case .unauthorized:
                 return .credentialsMissing
             case .server(let status, let code, _, _, _)
                 where status == 404 || code == "workout_not_found":
@@ -756,6 +775,12 @@ public final class WatchExecutionEngine {
         let visitsApplied = mergeRemoteVisits(payload.visits)
         let ratingsApplied = mergeRemoteRatings(payload.ratings)
         let executionApplied = applyExecutionIfNeeded(payload.execution)
+        // A phone-pushed completed payload is an authoritative completion: a finish the phone
+        // owned becomes server-committed and no longer reports as waiting to sync.
+        if payload.status.lowercased() == "completed",
+           settleFinishFromAuthoritativeCompletion() {
+            return true
+        }
         guard payload.planRevision > (sessionRecord?.planRevision ?? 0) else {
             return setsApplied || visitsApplied || ratingsApplied || executionApplied
         }
@@ -920,9 +945,23 @@ public final class WatchExecutionEngine {
         _ envelope: ExecutionAnalyticsResponse,
         session: IOSSession
     ) -> WatchFlushStop {
+        // An authoritative completion settles a locally finished session as server-committed and
+        // drops any pending finish row the server already holds. A session with no finish intent
+        // keeps the existing "ended elsewhere" handling below.
+        if envelope.status.lowercased() == "completed",
+           settleFinishFromAuthoritativeCompletion() {
+            markOnline(session)
+            return .allSent
+        }
         guard envelope.status == "in_progress" else {
             phase = .ended(WatchEndedReason(status: envelope.status))
             return .nothingToSend
+        }
+        markOnline(session)
+        // A phone-held finish stays locally finished while the phone has not committed; the
+        // server's in-progress status is expected and must not rewrite the finished session.
+        if phase == .finished {
+            return .allSent
         }
         _ = applyExecutionIfNeeded(envelope.execution)
         // owner_device_id is provenance only; any pairing device may write.
@@ -932,7 +971,6 @@ public final class WatchExecutionEngine {
         }
         isStale = envelope.stale ?? false
         applyRevisionIfNeeded(envelope)
-        markOnline(session)
         return .allSent
     }
 
@@ -1266,7 +1304,7 @@ public final class WatchExecutionEngine {
             return
         }
         if let finish = capture.session?.finish {
-            phase = finish.serverAcked ? .finished : .finishing
+            phase = finish.isLocallyFinished ? .finished : .finishing
         } else if let status = capture.session?.remotelyEndedStatus {
             phase = .ended(WatchEndedReason(status: status))
         } else {
@@ -2258,11 +2296,14 @@ public final class WatchExecutionEngine {
     /// Applies an accepted acknowledgement: removes the operation, adopts any committed snapshot
     /// and keeps the local view stable when the phone only holds the work.
     ///
-    /// Two cases need explicit care. An accepted abandon never adopts its result as an active
-    /// workout: the receipt (a `WorkoutDetail` from the relay) would otherwise recreate the session
-    /// the athlete just discarded. A correction or removal receipt merges through the stale-safe
-    /// receipt path, then re-applies pending local set mutations and, for a removal, forces the
-    /// target row and its mapping gone even if the receipt predates the removal.
+    /// A finish acknowledgement records `phoneHeld` when the phone took ownership and
+    /// `serverCommitted` only when the ack proves a server commit; the phase becomes `.finished`
+    /// either way, but only `serverCommitted` may be reported as saved. Two other cases need
+    /// explicit care. An accepted abandon never adopts its result as an active workout: the
+    /// receipt (a `WorkoutDetail` from the relay) would otherwise recreate the session the athlete
+    /// just discarded. A correction or removal receipt merges through the stale-safe receipt path,
+    /// then re-applies pending local set mutations and, for a removal, forces the target row and
+    /// its mapping gone even if the receipt predates the removal.
     private func acceptHandoffAck(
         _ ack: WatchHandoffAck,
         for operation: OfflineOperation,
@@ -2321,9 +2362,13 @@ public final class WatchExecutionEngine {
         }
         let isFinish = operation.kind == .completeWorkout
         if isFinish, var current = record, var finish = current.finish {
-            finish.serverAcked = true
-            current.finish = finish
-            record = current
+            let next = finishDeliveryState(for: ack)
+            // A duplicate or out-of-order acknowledgement never regresses a server commit.
+            if next == .serverCommitted || finish.deliveryState != .serverCommitted {
+                finish.deliveryState = next
+                current.finish = finish
+                record = current
+            }
         }
         do {
             let updated = try store.perform { stored in
@@ -2345,6 +2390,17 @@ public final class WatchExecutionEngine {
             lastError = text
             return .storage(text)
         }
+    }
+
+    /// The finish delivery state an accepted handoff acknowledgement proves.
+    ///
+    /// A held acknowledgement is phone ownership only; a committed acknowledgement carries
+    /// `held == false` or a committed `WorkoutDetail` body. An accepted ack that carries neither
+    /// cannot prove the server committed the finish, so it is treated as phone-held.
+    private func finishDeliveryState(for ack: WatchHandoffAck) -> FinishDeliveryState {
+        if ack.held == true { return .phoneHeld }
+        if ack.held == false || ack.result != nil { return .serverCommitted }
+        return .phoneHeld
     }
 
     /// Folds a committed receipt into the watch's current view without regressing it.
@@ -2870,7 +2926,13 @@ public final class WatchExecutionEngine {
             }
         }
         if operation.kind == .completeWorkout {
-            markFinishAcknowledged()
+            if detail == nil {
+                // A nil result from completeWorkoutHeld means the phone took ownership of the
+                // finish: it is on the iPhone and waiting to sync, not server-committed.
+                markFinishPhoneHeld()
+            } else {
+                markFinishServerCommitted()
+            }
         }
     }
 
@@ -2945,8 +3007,8 @@ public final class WatchExecutionEngine {
             return .retry(progress)
         }
         // A finish whose first response was lost comes back as 409 workout_not_active: the
-        // server already holds the session. Acknowledge it instead of stranding the watch on the
-        // progress screen with nothing left in the queue.
+        // server already holds the session, so the finish is settled as server-committed instead
+        // of stranding the watch on the progress screen with nothing left in the queue.
         if operation.kind == .completeWorkout,
            let api = error as? APIError,
            case let .server(status, code, _, _, _) = api,
@@ -2954,7 +3016,7 @@ public final class WatchExecutionEngine {
             // Also best effort; a retained row fails identically next pass and is reacknowledged.
             _ = try? store.remove(operation.operationId)
             handedOffOperations.removeValue(forKey: operation.operationId)
-            markFinishAcknowledged()
+            markFinishServerCommitted()
             progress.sentAny = true
             ladder.succeeded()
             nextRetryAt = nil
@@ -3136,25 +3198,96 @@ public final class WatchExecutionEngine {
         }
     }
 
-    private func markFinishAcknowledged() {
+    /// Marks the finish as server-committed and the session finished. A committed acknowledgement,
+    /// an authoritative completion or a 409 "already held" response may call this; the phase stays
+    /// `.finished` so the watch can honestly report the finish was saved.
+    private func markFinishServerCommitted() {
         guard var record = sessionRecord, var finish = record.finish else { return }
-        finish.serverAcked = true
+        finish.deliveryState = .serverCommitted
         record.finish = finish
         if let updated = try? store.setSession(record) {
             apply(updated)
+        } else {
+            sessionRecord = record
         }
         phase = .finished
+    }
+
+    /// Marks the finish as phone-held: the watch is locally finished and the phone owns the
+    /// finish in its outbox, but the server has not confirmed it. A committed finish never
+    /// regresses to held.
+    private func markFinishPhoneHeld() {
+        guard var record = sessionRecord, var finish = record.finish else { return }
+        if finish.deliveryState != .serverCommitted {
+            finish.deliveryState = .phoneHeld
+            record.finish = finish
+            if let updated = try? store.setSession(record) {
+                apply(updated)
+            } else {
+                sessionRecord = record
+            }
+        }
+        phase = .finished
+    }
+
+    /// Settles a locally finished session as server-committed from an authoritative completed
+    /// status, dropping any pending finish row the server already holds so it is never resent.
+    /// Returns false when the session has no finish intent, so an active session keeps its
+    /// existing "ended elsewhere" handling.
+    private func settleFinishFromAuthoritativeCompletion() -> Bool {
+        guard let current = sessionRecord, let finish = current.finish else { return false }
+        let workoutId = workout?.workoutId
+        let queuedFinishIds = Set(
+            ((try? store.load())?.operations ?? [])
+                .filter { operation in
+                    guard operation.kind == .completeWorkout, operation.state == .pending else {
+                        return false
+                    }
+                    return workoutId == nil || operation.workoutId == workoutId
+                }
+                .map(\.operationId)
+        )
+        let needsWrite = finish.deliveryState != .serverCommitted || !queuedFinishIds.isEmpty
+        if needsWrite {
+            do {
+                let updated = try store.perform { capture in
+                    capture.operations.removeAll { queuedFinishIds.contains($0.operationId) }
+                    if var record = capture.session, var currentFinish = record.finish {
+                        currentFinish.deliveryState = .serverCommitted
+                        record.finish = currentFinish
+                        capture.session = record
+                    }
+                }
+                for id in queuedFinishIds { handedOffOperations.removeValue(forKey: id) }
+                apply(updated)
+            } catch {
+                // The server is authoritative for what the UI reports; the next reconcile retries
+                // the local write, and a retained pending finish row stays duplicate-safe under
+                // the server's idempotency receipt.
+                var record = current
+                var currentFinish = finish
+                currentFinish.deliveryState = .serverCommitted
+                record.finish = currentFinish
+                sessionRecord = record
+            }
+        }
+        phase = .finished
+        return true
     }
 
     private func handle(_ error: Error, operation: OfflineOperation) -> WatchFlushStop {
         guard let api = error as? APIError else {
             return transient(error)
         }
+        // A 403 is a permission refusal, not credential death: keep the credential, the session
+        // and the queued operation, and surface the server's own code and message.
+        if api.isPermissionFailure { return permissionFailure(api) }
         switch api {
         case .unauthorized, .forbidden:
+            // .forbidden is handled above as a permission refusal; only 401 invalidates.
             return .credentialsMissing
         case .server(let status, let code, let text, _, _):
-            if status == 401 || status == 403 { return .credentialsMissing }
+            if status == 401 { return .credentialsMissing }
             if status >= 500 || status == 408 || status == 429 {
                 return transient(error)
             }
@@ -3172,7 +3305,7 @@ public final class WatchExecutionEngine {
             lastError = text + " (" + code + ")"
             return .conflict(code: code, message: text)
         case .http(let status, let text, _):
-            if status == 401 || status == 403 { return .credentialsMissing }
+            if status == 401 { return .credentialsMissing }
             if status >= 500 { return transient(error) }
             if operation.kind == .start {
                 return settleRejectedStart(
@@ -3190,6 +3323,24 @@ public final class WatchExecutionEngine {
         default:
             return transient(error)
         }
+    }
+
+    /// Maps a 403 permission refusal to a stop that surfaces the server's message while keeping
+    /// the credential and the queued operation intact. Nothing is marked failed or conflict, so
+    /// the work can still be replayed once permission is restored.
+    private func permissionFailure(_ api: APIError) -> WatchFlushStop {
+        let code: String
+        let text: String
+        if case let .server(_, serverCode, message, _, _) = api {
+            code = serverCode
+            text = message
+        } else {
+            code = api.code ?? "forbidden"
+            text = api.errorDescription
+                ?? "The server refused this request because this device does not have permission."
+        }
+        lastError = text + " (" + code + ")"
+        return .permission(code: code, message: text)
     }
 
     private func transient(_ error: Error) -> WatchFlushStop {

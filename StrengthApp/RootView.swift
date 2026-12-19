@@ -23,10 +23,17 @@ struct RootView: View {
                         .foregroundStyle(.secondary)
                 }
             case .pairing:
-                PairingView(model: model)
+                if model.hasAnyPreservedCaptureWork {
+                    MainTabView(model: model)
+                } else {
+                    PairingView(model: model)
+                }
             case .paired:
                 MainTabView(model: model)
             }
+        }
+        .sheet(isPresented: $model.showingPairingSheet) {
+            PairingView(model: model)
         }
         // Selection is opt-in in SwiftUI. Applying it at the root makes the prose on the
         // ordinary screens selectable without touching every Text; controls keep their taps.

@@ -29,6 +29,34 @@ struct TodayView: View {
     var body: some View {
         NavigationStack {
             List {
+                if model.phase != .paired || model.isOfflineCaptureQuarantined {
+                    Section("Offline") {
+                        if model.isOfflineCaptureQuarantined {
+                            Label("Saved offline work belongs to a different server. Pair that server or discard it.", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        } else {
+                            Text("Not paired. Work recorded now stays on this iPhone and syncs after pairing.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        if model.hasExpiredCachedPlan {
+                            Label("A saved plan has expired. It cannot sync; discard it if you no longer need it.", systemImage: "clock.badge.exclamationmark")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
+                        if model.phase != .paired {
+                            Button("Pair this device") {
+                                model.showingPairingSheet = true
+                            }
+                            .accessibilityIdentifier("pair-from-today")
+                        }
+                        if model.hasUnsyncedOfflineWork {
+                            Button("Discard offline work", role: .destructive) {
+                                confirmingDiscardOffline = true
+                            }
+                        }
+                    }
+                }
                 if model.todaySummaryEnabled {
                     TodaySummarySection(model: model)
                         .id(model.chatModelChoice)
@@ -1377,4 +1405,3 @@ private struct NudgeReviewCard: View {
         .accessibilityIdentifier("today-nudge-\(nudge.key)")
     }
 }
-

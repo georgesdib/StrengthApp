@@ -28,8 +28,10 @@ final class WatchExecutionController: ObservableObject {
     @Published private(set) var selectedItem: PrescriptionItem?
     /// An addition selected from the list; it has no plan slot but still needs a logging screen.
     @Published private(set) var selectedAdditionID: String?
-    /// True only once the server acknowledged the finish; an empty queue is not proof.
-    @Published private(set) var finishAcknowledged = false
+    /// Delivery state of this session's finish, or nil when no finish is recorded. Only
+    /// `.serverCommitted` may be reported as saved; a `.phoneHeld` finish is on the iPhone and
+    /// waiting to sync.
+    @Published private(set) var finishDeliveryState: FinishDeliveryState?
     /// A shortcut or the Action button asked for the finish screen. The execution view observes it.
     @Published private(set) var openFinishRequest = 0
 
@@ -221,7 +223,7 @@ final class WatchExecutionController: ObservableObject {
             if engine.phase == .active {
                 await beginLivenessIfNeeded()
                 await reconcileNow()
-            } else if engine.phase == .finishing {
+            } else if engine.phase == .finishing || engine.isFinishAwaitingServerCommit {
                 await reconcileNow()
             }
             if needsHealthKitFinalisation {
@@ -239,7 +241,8 @@ final class WatchExecutionController: ObservableObject {
     func sceneBecameActive() async {
         forceHandoffNow()
         await drainPendingWorkIfNeeded()
-        if engine.phase == .active || engine.phase == .finishing {
+        if engine.phase == .active || engine.phase == .finishing
+            || engine.isFinishAwaitingServerCommit {
             if engine.phase == .active {
                 await beginLivenessIfNeeded()
             }
@@ -280,6 +283,7 @@ final class WatchExecutionController: ObservableObject {
         isWorking = true
         defer { isWorking = false }
         let wasLive = engine.phase == .active || engine.phase == .finishing
+        let wasHeldFinish = engine.isFinishAwaitingServerCommit
         let stop = await engine.reconcile(session: session)
         await handle(stop)
         // A start the server refused during the flush cleared the optimistic session; end the
@@ -295,11 +299,18 @@ final class WatchExecutionController: ObservableObject {
             await endLiveness()
         }
         sync()
+        let finishCommitted = wasHeldFinish
+            && engine.sessionRecord?.finish?.isServerCommitted == true
         if stop == .allSent || stop == .nothingToSend {
-            if engine.durableHandoffEnabled {
+            let noPendingWork = engine.pending.isEmpty && pendingCount == 0
+            if wasHeldFinish {
+                // A phone-held finish is confirmed only by the server's authoritative completion;
+                // an in-progress read leaves it on the iPhone, waiting to sync.
+                if finishCommitted, noPendingWork { markSyncedNow() }
+            } else if engine.durableHandoffEnabled {
                 // A durable handoff acknowledgement confirms ownership, not a server commit: only
                 // a live reconcile with no unacknowledged work is an authoritative confirmation.
-                if wasLive, engine.pending.isEmpty, pendingCount == 0 {
+                if wasLive, noPendingWork {
                     markSyncedNow()
                 }
             } else {
@@ -359,12 +370,37 @@ final class WatchExecutionController: ObservableObject {
                 ? "Offline · \(pendingCount) queued"
                 : "Saved on watch · \(pendingCount) queued"
         }
+        if finishDeliveryState == .phoneHeld {
+            // The phone owns the finish and the server has not confirmed it yet: never "Synced".
+            return "On iPhone — waiting to sync"
+        }
         if let lastSyncedAt {
             let formatter = RelativeDateTimeFormatter()
             formatter.unitsStyle = .short
             return "Synced " + formatter.localizedString(for: lastSyncedAt, relativeTo: Date())
         }
         return "Saved on watch"
+    }
+
+    /// Honest finish state for the progress and summary screens. Only an authoritative server
+    /// commit may say "Saved to the home server"; a phone-held finish is on the iPhone and
+    /// waiting to sync, and a pending finish is not confirmed.
+    var finishStatusText: String {
+        guard let state = finishDeliveryState else {
+            return pendingCount > 0
+                ? "Syncing to the home server…"
+                : "The server has not confirmed this finish"
+        }
+        switch state {
+        case .serverCommitted:
+            return "Saved to the home server"
+        case .phoneHeld:
+            return "On iPhone — waiting to sync"
+        case .pending:
+            return pendingCount > 0
+                ? "Syncing to the home server…"
+                : "The server has not confirmed this finish"
+        }
     }
 
     var plannedSetCount: Int { engine.plannedSetCount }
@@ -1224,14 +1260,17 @@ final class WatchExecutionController: ObservableObject {
             }
             if engine.isRemotelyEnded {
                 await flushRemotelyEndedWorkIfNeeded()
-            } else if engine.phase == .active || engine.phase == .finishing {
+            } else if engine.phase == .active || engine.phase == .finishing
+                        || engine.isFinishAwaitingServerCommit {
                 await reconcileNow()
             }
             return
         }
         // A relaunched or discarded ledger can hold work with no active session, so a manual
-        // retry must drain it too rather than requiring an active or finishing phase.
+        // retry must drain it too rather than requiring an active or finishing phase. A
+        // phone-held finish has no ledger row left, so it only reconciles.
         guard engine.phase == .active || engine.phase == .finishing
+                || engine.isFinishAwaitingServerCommit
                 || !engine.pending.isEmpty else { return }
         engine.retryTriggered()
         let stop = await engine.flush(session: session)
@@ -1239,6 +1278,11 @@ final class WatchExecutionController: ObservableObject {
         sync()
         if engine.phase == .ready, engine.workout == nil, engine.sessionRecord == nil {
             await settleRefusedStartIfNeeded()
+            return
+        }
+        if engine.isFinishAwaitingServerCommit {
+            // The phone owns the finish; only the server's authoritative completion confirms it.
+            await reconcileNow()
             return
         }
         if stop == .allSent || stop == .nothingToSend {
@@ -1260,7 +1304,8 @@ final class WatchExecutionController: ObservableObject {
             await settleRefusedStartIfNeeded()
             return
         }
-        guard engine.phase == .active || engine.phase == .finishing else { return }
+        guard engine.phase == .active || engine.phase == .finishing
+                || engine.isFinishAwaitingServerCommit else { return }
         await reconcileNow()
     }
 
@@ -1381,6 +1426,10 @@ final class WatchExecutionController: ObservableObject {
             scheduleRetry(at: date)
         case .retryWindowSpent:
             lastError = "Offline. Saved on the watch; it will sync when you open the app at home."
+        case .permission(let code, let message):
+            // A permission refusal keeps the credential and the queued work; show the server's
+            // own reason instead of pairing the watch again.
+            lastError = "\(message) (\(code))"
         case .conflict(let code, let message):
             lastError = "\(message) (\(code))"
         case .storage(let message):
@@ -1489,7 +1538,8 @@ final class WatchExecutionController: ObservableObject {
             await settleRefusedStartIfNeeded()
             return
         }
-        guard engine.phase == .active || engine.phase == .finishing else { return }
+        guard engine.phase == .active || engine.phase == .finishing
+                || engine.isFinishAwaitingServerCommit else { return }
         // Reconnect is flush followed by authoritative reconciliation, never a flush alone.
         await reconcileNow()
     }
@@ -1562,7 +1612,7 @@ final class WatchExecutionController: ObservableObject {
         tonnageKg = engine.tonnageKg
         isStale = engine.isStale
         isOffline = engine.network == .offline
-        finishAcknowledged = engine.sessionRecord?.finish?.serverAcked ?? false
+        finishDeliveryState = engine.sessionRecord?.finish?.deliveryState
         lastError = engine.lastError
         syncRestNotification()
         syncRestRelay()
@@ -1580,7 +1630,9 @@ final class WatchExecutionController: ObservableObject {
             sessionId: engine.sessionRecord?.sessionUUID,
             pendingCount: engine.pendingCount,
             phase: String(describing: engine.phase),
-            finishAcknowledged: engine.sessionRecord?.finish?.serverAcked ?? false,
+            // The wire flag stays commit-only for old phones: a phone-held finish is not
+            // acknowledged, and its phase already tells the phone the session finished locally.
+            finishAcknowledged: engine.sessionRecord?.finish?.isServerCommitted ?? false,
             // The phone skips its own Health workout only when this watch holds a live builder
             // that can save the watch's heart rate and energy.
             healthKitActive: liveness.isRunning,

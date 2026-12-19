@@ -296,7 +296,8 @@ final class WatchSessionController: NSObject, ObservableObject {
         )
     }
 
-    /// Called by the 6.3 API layer after a 401/403. The token is wiped immediately; the next
+    /// Called by the 6.3 API layer after a 401 only. A 403 is a permission refusal, not
+    /// credential death, and must not wipe the token. The token is wiped immediately; the next
     /// acknowledgement asks the phone for a new credential.
     func markCredentialsMissing() {
         store.markCredentialsMissing()

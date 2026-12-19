@@ -323,6 +323,16 @@ final class FaultServerTransport: HTTPTransport {
     var activeWorkout: WorkoutDetail?
     var offline = false
     var offlinePosts = false
+    /// Forces reads to answer 401 so a test can trigger credential invalidation mid-work.
+    var unauthorizedReads = false
+    /// The one-time pairing code this double accepts at `/api/ios/v1/pair`.
+    var pairCode = "12345678"
+    /// The server identity returned by pairing; matches FaultPhoneEnvironment's paired store.
+    var serverId = "server-fault"
+    /// The next phone device id minted by pairing.
+    var nextDeviceNumber = 2
+    /// When set, POSTs must carry this `X-Preserved-Pairing` value (server option A simulation).
+    var requiredPreservedPairing: String?
     /// Forces one POST path to answer with a fixed status/body without storing a receipt.
     var forcedPostResponse: (pathContains: String, status: Int, body: Data)?
     /// Runs just before a forced POST response is returned, so a test can model the server state
@@ -411,6 +421,10 @@ final class FaultServerTransport: HTTPTransport {
         let path = request.url?.path ?? ""
         let method = request.httpMethod ?? "GET"
         if offline { throw URLError(.notConnectedToInternet) }
+        if method == "GET", unauthorizedReads,
+           path == "/api/ios/v1/bootstrap" || path == "/api/ios/v1/today" {
+            return respond(request, status: 401, data: Data())
+        }
         if method == "POST" {
             if offlinePosts { throw URLError(.notConnectedToInternet) }
             if let gateKey,
@@ -455,6 +469,35 @@ final class FaultServerTransport: HTTPTransport {
         let key = request.value(forHTTPHeaderField: "Idempotency-Key") ?? ""
         let body = request.httpBody ?? Data()
         let canonical = Self.canonicalBody(body)
+        if path == "/api/ios/v1/pair" {
+            let code = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["code"] as? String
+            guard code == pairCode else {
+                return respond(request, status: 401, data: Data(#"{"error":"wrong pairing code"}"#.utf8))
+            }
+            let deviceId = "device-\(nextDeviceNumber)"
+            nextDeviceNumber += 1
+            let payload: [String: Any] = [
+                "api_version": "1",
+                "device": ["device_id": deviceId, "label": "iPhone"],
+                "token": "token-\(deviceId)",
+                "server_id": serverId,
+                "server_date": "2026-11-07",
+                "server_time": "2026-11-07T16:00:00+00:00",
+                "utc_offset_minutes": 0,
+                "server_timezone": "GMT",
+            ]
+            return respond(
+                request, status: 200,
+                data: try JSONSerialization.data(withJSONObject: payload)
+            )
+        }
+        if let required = requiredPreservedPairing,
+           request.value(forHTTPHeaderField: "X-Preserved-Pairing") != required {
+            return respond(
+                request, status: 403,
+                data: Data(#"{"error":"origin_device_id does not belong to this workout's pairing","code":"origin_not_in_pairing"}"#.utf8)
+            )
+        }
         if let existing = receipts[key] {
             guard existing.route == path, existing.body == canonical else {
                 let conflict = #"{"error":"Idempotency-Key was already used for a different request","code":"idempotency_conflict"}"#

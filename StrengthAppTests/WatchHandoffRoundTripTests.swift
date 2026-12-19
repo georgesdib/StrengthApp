@@ -67,7 +67,9 @@ final class WatchHandoffRoundTripTests: XCTestCase {
         await waitFor("the finish acknowledgement") {
             engine.phase == .finished && engine.pending.isEmpty
         }
-        XCTAssertEqual(engine.sessionRecord?.finish?.serverAcked, true)
+        XCTAssertEqual(engine.sessionRecord?.finish?.deliveryState, .serverCommitted)
+        XCTAssertEqual(engine.sessionRecord?.finish?.isServerCommitted, true)
+        XCTAssertFalse(engine.isFinishAwaitingServerCommit)
         XCTAssertEqual(engine.workout?.status, "completed")
 
         // Every committed request has one key; order is start/write/finish. The server double

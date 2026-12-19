@@ -98,6 +98,9 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
     public let sessionId: String?
     public let pendingCount: Int
     public let phase: String
+    /// True only when the server committed the finish. A phone-held finish is not acknowledged;
+    /// its `phase` is already "finished", so the phone can tell held from pending without treating
+    /// it as saved. Kept commit-only for compatibility with older phones.
     public let finishAcknowledged: Bool
     /// True when this watch has a live HealthKit workout session for the displayed workout, so it
     /// is the device that can save the watch's heart rate and energy. Optional: a watch built
@@ -164,6 +167,10 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
     }
 
     /// True while this watch could still have unsent work for the given workout.
+    ///
+    /// A phone-held finish has already left the watch's ledger, so it is not pending watch work
+    /// even though it is not server-committed; a pending finish keeps the phase "finishing" and
+    /// still counts.
     public func hasPendingWork(for workoutId: String?) -> Bool {
         guard let workoutId, self.workoutId == workoutId else { return false }
         if finishAcknowledged && pendingCount == 0 { return false }

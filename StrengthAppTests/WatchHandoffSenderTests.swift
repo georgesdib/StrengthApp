@@ -390,7 +390,7 @@ final class WatchHandoffSenderTests: XCTestCase {
         XCTAssertNil(engine.lastConfirmedSetID)
     }
 
-    func testAcceptedHeldFinishMarksTheSessionFinished() async throws {
+    func testAcceptedHeldFinishMarksTheSessionPhoneHeldNotCommitted() async throws {
         let handoff = FakeHandoffTransport()
         let engine = makeEngine(handoff: handoff)
         let started = await startOffline(engine)
@@ -415,8 +415,10 @@ final class WatchHandoffSenderTests: XCTestCase {
         ))
         XCTAssertEqual(ackStop, .nothingToSend)
         XCTAssertEqual(engine.phase, .finished)
-        XCTAssertEqual(engine.sessionRecord?.finish?.serverAcked, true)
-        XCTAssertEqual(try store.load().session?.finish?.serverAcked, true)
+        XCTAssertEqual(engine.sessionRecord?.finish?.deliveryState, .phoneHeld)
+        XCTAssertEqual(engine.sessionRecord?.finish?.isServerCommitted, false)
+        XCTAssertTrue(engine.isFinishAwaitingServerCommit)
+        XCTAssertEqual(try store.load().session?.finish?.deliveryState, .phoneHeld)
         XCTAssertFalse(try store.load().operations.contains { $0.kind == .completeWorkout })
         XCTAssertEqual(engine.pendingCount, 0)
         XCTAssertTrue(engine.pending.isEmpty)
@@ -444,8 +446,130 @@ final class WatchHandoffSenderTests: XCTestCase {
         XCTAssertEqual(engine.phase, .finished)
         XCTAssertEqual(engine.workout?.status, "completed")
         XCTAssertEqual(engine.workout?.sets?.map { $0.setId }, [42])
-        XCTAssertEqual(engine.sessionRecord?.finish?.serverAcked, true)
+        XCTAssertEqual(engine.sessionRecord?.finish?.deliveryState, .serverCommitted)
+        XCTAssertEqual(engine.sessionRecord?.finish?.isServerCommitted, true)
+        XCTAssertFalse(engine.isFinishAwaitingServerCommit)
+        XCTAssertEqual(try store.load().session?.finish?.deliveryState, .serverCommitted)
         XCTAssertEqual(engine.pendingCount, 0)
+    }
+
+    func testPhoneHeldFinishRestoresAsFinishedAndReconcilesToServerCommitted() async throws {
+        var serverCompleted = false
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/execution") == true {
+                let status = serverCompleted ? "completed" : "in_progress"
+                return (200, Data(Self.executionPayload(status: status).utf8))
+            }
+            return (200, Data(Self.watchWorkout.utf8))
+        }
+        let handoff = FakeHandoffTransport()
+        let engine = makeEngine(transport: transport, handoff: handoff)
+        let started = await startOffline(engine)
+        XCTAssertTrue(started)
+        try acceptStart(engine, in: handoff)
+        _ = await engine.finish(sessionRpe: 8, session: session())
+        let finish = try XCTUnwrap(handoff.operations.last(where: { $0.operation == .finish }))
+        _ = engine.applyHandoffAck(WatchHandoffAck(
+            operationId: finish.operationId,
+            status: .accepted,
+            held: true
+        ))
+        XCTAssertEqual(engine.phase, .finished)
+        XCTAssertEqual(engine.sessionRecord?.finish?.deliveryState, .phoneHeld)
+
+        // Relaunch: a held finish restores as locally finished, never as committed.
+        let relaunchedHandoff = FakeHandoffTransport()
+        let relaunched = makeEngine(transport: transport, handoff: relaunchedHandoff)
+        try relaunched.restore()
+        XCTAssertEqual(relaunched.phase, .finished)
+        XCTAssertEqual(relaunched.sessionRecord?.finish?.deliveryState, .phoneHeld)
+        XCTAssertTrue(relaunched.isFinishAwaitingServerCommit)
+        XCTAssertEqual(try store.load().operations.filter { $0.kind == .completeWorkout }.count, 0)
+
+        // While the phone has not committed, the server still says in progress: the finish stays
+        // phone-held and is neither resent nor reported as saved.
+        let inProgressStop = await relaunched.reconcile(session: session())
+        XCTAssertEqual(inProgressStop, .allSent)
+        XCTAssertEqual(relaunched.phase, .finished)
+        XCTAssertEqual(relaunched.sessionRecord?.finish?.deliveryState, .phoneHeld)
+        XCTAssertFalse(relaunched.sessionRecord?.finish?.isServerCommitted ?? true)
+        XCTAssertTrue(relaunchedHandoff.userInfos.isEmpty, "the watch never resends a held finish")
+
+        // Once the phone commits, the authoritative completed status transitions the finish.
+        serverCompleted = true
+        let committedStop = await relaunched.reconcile(session: session())
+        XCTAssertEqual(committedStop, .allSent)
+        XCTAssertEqual(relaunched.phase, .finished)
+        XCTAssertEqual(relaunched.sessionRecord?.finish?.deliveryState, .serverCommitted)
+        XCTAssertEqual(try store.load().session?.finish?.deliveryState, .serverCommitted)
+        XCTAssertFalse(relaunched.isFinishAwaitingServerCommit)
+        XCTAssertEqual(relaunched.pendingCount, 0)
+        XCTAssertTrue(relaunchedHandoff.userInfos.isEmpty)
+    }
+
+    func testCompletedPushAfterAHeldFinishMarksItServerCommitted() async throws {
+        let handoff = FakeHandoffTransport()
+        let engine = makeEngine(handoff: handoff)
+        let started = await startOffline(engine)
+        XCTAssertTrue(started)
+        try acceptStart(engine, in: handoff)
+        _ = await engine.finish(sessionRpe: 8, session: session())
+        let finish = try XCTUnwrap(handoff.operations.last(where: { $0.operation == .finish }))
+        _ = engine.applyHandoffAck(WatchHandoffAck(
+            operationId: finish.operationId,
+            status: .accepted,
+            held: true
+        ))
+        XCTAssertTrue(engine.isFinishAwaitingServerCommit)
+
+        let payload = try XCTUnwrap(RemoteExecutionPayload(
+            workout: committedWorkout(setId: 42, status: "completed"), revision: 10
+        ))
+        XCTAssertTrue(engine.applyRemote(payload, deviceID: "watch-1"))
+
+        XCTAssertEqual(engine.sessionRecord?.finish?.deliveryState, .serverCommitted)
+        XCTAssertEqual(engine.phase, .finished)
+        XCTAssertFalse(engine.isFinishAwaitingServerCommit)
+        XCTAssertEqual(try store.load().session?.finish?.deliveryState, .serverCommitted)
+    }
+
+    func testAuthoritativeCompletionClearsAPendingFinishRowInsteadOfResendingIt() async throws {
+        var serverCompleted = false
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/execution") == true {
+                let status = serverCompleted ? "completed" : "in_progress"
+                return (200, Data(Self.executionPayload(status: status).utf8))
+            }
+            return (200, Data(Self.watchWorkout.utf8))
+        }
+        let handoff = FakeHandoffTransport()
+        let engine = makeEngine(transport: transport, handoff: handoff)
+        let started = await startOffline(engine)
+        XCTAssertTrue(started)
+        try acceptStart(engine, in: handoff)
+        _ = await engine.finish(sessionRpe: 8, session: session())
+        // The phone finished the session before the watch's finish acknowledgement arrived, so
+        // the finish row is still queued when the server reports completed.
+        let queuedFinish = try XCTUnwrap(
+            try store.load().operations.first(where: { $0.kind == .completeWorkout })
+        )
+        XCTAssertEqual(queuedFinish.state, .pending)
+        serverCompleted = true
+
+        let stop = await engine.reconcile(session: session())
+
+        XCTAssertEqual(stop, .allSent)
+        XCTAssertEqual(engine.sessionRecord?.finish?.deliveryState, .serverCommitted)
+        XCTAssertEqual(engine.phase, .finished)
+        XCTAssertFalse(try store.load().operations.contains { $0.kind == .completeWorkout })
+        XCTAssertEqual(engine.pendingCount, 0)
+        // The old phone ack arriving late cannot regress the committed state.
+        _ = engine.applyHandoffAck(WatchHandoffAck(
+            operationId: queuedFinish.operationId,
+            status: .accepted,
+            held: true
+        ))
+        XCTAssertEqual(engine.sessionRecord?.finish?.deliveryState, .serverCommitted)
     }
 
     func testRejectedAckPreservesTheOperationAsConflictAndSurfacesCodeAndMessage() async throws {
@@ -537,7 +661,8 @@ final class WatchHandoffSenderTests: XCTestCase {
             .conflict(code: "workout_not_active", message: "The workout already ended.")
         )
         XCTAssertEqual(engine.phase, .finishing)
-        XCTAssertEqual(engine.sessionRecord?.finish?.serverAcked, false)
+        XCTAssertEqual(engine.sessionRecord?.finish?.deliveryState, .pending)
+        XCTAssertFalse(engine.isFinishAwaitingServerCommit)
         let stored = try XCTUnwrap(
             try store.load().operations.first(where: { $0.kind == .completeWorkout })
         )
@@ -597,6 +722,44 @@ final class WatchHandoffSenderTests: XCTestCase {
         XCTAssertEqual(engine.pendingCount, 0)
         XCTAssertEqual(engine.completedSetCount, 1)
         XCTAssertEqual(engine.workout?.sets?.map { $0.setId }, [42])
+    }
+
+    func testLiveRelayHeldFinishMarksPhoneHeldAndIsNotResent() async throws {
+        var directRequests = 0
+        let transport = AsyncStubTransport { _ in
+            directRequests += 1
+            throw APIError.transport("direct path must not be used")
+        }
+        let relay = HandoffStubRelay()
+        relay.payloads[WatchRelayOperation.start.rawValue] = Data(Self.watchWorkout.utf8)
+        relay.payloads[WatchRelayOperation.executionEvents.rawValue] = Data(Self.eventsAccepted.utf8)
+        relay.heldOperations = [.finish]
+        let handoff = FakeHandoffTransport(supportsDurableHandoff: false)
+        let engine = makeEngine(transport: transport, handoff: handoff, relay: relay)
+
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        let stop = await engine.finish(sessionRpe: 8, session: session())
+
+        XCTAssertEqual(stop, .allSent)
+        XCTAssertEqual(engine.phase, .finished)
+        XCTAssertEqual(engine.sessionRecord?.finish?.deliveryState, .phoneHeld)
+        XCTAssertFalse(engine.sessionRecord?.finish?.isServerCommitted ?? true)
+        XCTAssertTrue(engine.isFinishAwaitingServerCommit)
+        XCTAssertEqual(try store.load().session?.finish?.deliveryState, .phoneHeld)
+        XCTAssertEqual(engine.pendingCount, 0)
+        XCTAssertFalse(try store.load().operations.contains { $0.kind == .completeWorkout })
+        XCTAssertTrue(handoff.userInfos.isEmpty, "the durable handoff path is not in use")
+        XCTAssertEqual(directRequests, 0, "the watch never writes to the server directly")
+        XCTAssertEqual(relay.requests.map(\.operation).filter { $0 == .finish }.count, 1)
+
+        // A manual retry must not resend the finish the phone already owns.
+        let flushStop = await engine.flush(session: session())
+        XCTAssertEqual(flushStop, .nothingToSend)
+        XCTAssertEqual(
+            relay.requests.map(\.operation).filter { $0 == .finish }.count, 1,
+            "a phone-held finish is not resent or duplicated by the watch"
+        )
     }
 
     // MARK: - Helpers
@@ -815,6 +978,24 @@ final class WatchHandoffSenderTests: XCTestCase {
     {"workout_id":"workout-1","accepted":[],"duplicates":[],
      "received_at":"2026-11-07T16:00:01+00:00"}
     """#
+
+    private static func executionPayload(status: String) -> String {
+        let endedJSON = status == "in_progress" ? "null" : "\"2026-11-07T17:00:00+00:00\""
+        return """
+        {"workout_id":"workout-1","status":"\(status)",
+         "started_at":"2026-11-07T16:00:00+00:00","ended_at":\(endedJSON),
+         "total_elapsed_s":0,"events":[],"sets":[],"rests":[],"exercises":[],
+         "summary":{"active_lifting_s":0,"recorded_recovery_s":0,
+           "exercise_transition_s":0,"unclassified_s":0,"total_elapsed_s":0},
+         "data_quality":{"event_count":0,"sets_with_duration":0,
+           "rests_with_actual":0,"rests_without_prescribed":0,"workout_has_end":false},
+         "owner_device_id":"watch-1","plan_revision":0,
+         "last_activity_at":"2026-11-07T16:00:00+00:00","stale":false,
+         "plan":{"for_date":"2026-11-07","session_type":"squat",
+           "items":[{"order_index":0,"exercise_id":"competition_squat","sets":3,
+             "reps_low":5,"load_kg":140,"rir_target":2}]}}
+        """
+    }
 }
 
 /// A fake WatchConnectivity transport recording every handoff user-info and file transfer.
@@ -859,10 +1040,15 @@ private final class FakeHandoffTransport: WatchHandoffTransport {
 /// A stub phone relay returning canned server payloads by operation kind, for the mixed-pair path.
 private final class HandoffStubRelay: WatchRelayTransport {
     var payloads: [String: Data] = [:]
+    /// Operations the phone takes durable ownership of instead of committing, as a held reply.
+    var heldOperations: Set<WatchRelayOperation> = []
     private(set) var requests: [WatchRelayRequest] = []
 
     func send(_ request: WatchRelayRequest) async throws -> WatchRelayResponse {
         requests.append(request)
+        if heldOperations.contains(request.operation) {
+            return WatchRelayResponse(requestId: request.requestId, ok: true, held: true)
+        }
         guard let payload = payloads[request.operation.rawValue] else {
             throw APIError.transport("No stub relay response for this operation.")
         }

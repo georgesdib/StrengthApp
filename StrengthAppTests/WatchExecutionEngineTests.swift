@@ -297,6 +297,73 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(operation.state, .pending)
     }
 
+    func testAForbiddenFlushKeepsTheQueueAndReportsPermissionInsteadOfMissingCredentials() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            return (403, Data(#"{"error":"The watch may not write this session.","code":"watch_read_only"}"#.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        let result = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertEqual(
+            result.stop,
+            .permission(code: "watch_read_only", message: "The watch may not write this session.")
+        )
+        XCTAssertNotEqual(result.stop, .credentialsMissing)
+        XCTAssertTrue(engine.lastError?.contains("watch_read_only") == true)
+        let operations = try store.load().operations
+        XCTAssertFalse(operations.isEmpty, "a 403 must preserve queued work")
+        XCTAssertTrue(
+            operations.allSatisfy { $0.state == .pending },
+            "a 403 is not a conflict and must leave the work replayable"
+        )
+        XCTAssertEqual(
+            engine.pendingCount,
+            operations.filter { $0.kind != .executionEvents }.count
+        )
+    }
+
+    func testAForbiddenFlushWithoutAServerCodeStillReportsPermission() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            return (403, Data(#"{"error":"Not allowed."}"#.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        let result = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertEqual(result.stop, .permission(code: "forbidden", message: "Not allowed."))
+        XCTAssertNotEqual(result.stop, .credentialsMissing)
+        XCTAssertTrue(try store.load().operations.allSatisfy { $0.state == .pending })
+    }
+
+    func testAForbiddenReconcileKeepsTheSessionAndReportsPermission() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/execution") == true {
+                return (403, Data(#"{"error":"The watch may not read this session.","code":"watch_read_only"}"#.utf8))
+            }
+            return (200, Data(Self.watchWorkout.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        let stop = await engine.reconcile(session: session())
+
+        XCTAssertEqual(
+            stop,
+            .permission(code: "watch_read_only", message: "The watch may not read this session.")
+        )
+        XCTAssertNotEqual(stop, .credentialsMissing)
+        XCTAssertEqual(engine.phase, .active, "a permission refusal never abandons the session")
+    }
+
     func testUndoOnlyCancelsASetThatWasNeverAttempted() async throws {
         _ = try store.setActiveWorkout(try decode(Self.watchWorkout))
         _ = try store.setSession(WatchSessionRecord(
@@ -1354,7 +1421,7 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(engine.phase, .finishing)
         let record = try XCTUnwrap(try store.load().session)
         let finish = try XCTUnwrap(record.finish)
-        XCTAssertFalse(finish.serverAcked)
+        XCTAssertEqual(finish.deliveryState, .pending)
         XCTAssertEqual(finish.sessionRpe, 8)
         let expectedEnd = clock.addingTimeInterval(record.clockOffsetSeconds ?? 0)
         XCTAssertEqual(finish.endedAt.timeIntervalSince(expectedEnd), 0, accuracy: 1)

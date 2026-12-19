@@ -873,9 +873,10 @@ and set identity are unchanged; the phone remains the only server committer.
   message). The watch removes a ledger operation only on `accepted`. An accepted add-set the phone
   only holds keeps a negative-id optimistic row and a pending count until an authoritative snapshot
   replaces it; a committed receipt is folded into the current view rather than replacing it, so a
-  stale idempotent receipt cannot drop newer work. A held-accepted finish marks the local session
-  finished; sync status shows "Waiting for iPhone · N queued" or "Offline · N queued" and claims
-  "Synced" only after an authoritative confirmation.
+  stale idempotent receipt cannot drop newer work. A held-accepted finish records `phoneHeld`
+  (not server-committed): the local session is finished, the ledger row is removed because the
+  phone owns it, and the UI says "On iPhone — waiting to sync"; "Saved to the home server" and
+  "Synced" appear only after a server-committed acknowledgement or authoritative completion.
 - **Capability and rollback.** The phone advertises durable-handoff support over WatchConnectivity.
   While a watch has not heard it (a mixed pair or a rollback), the existing live relay remains the
   path. A revoked or missing pairing clears the cached capability, so the watch never hands work
@@ -936,6 +937,9 @@ uncovered.
   watch logging the same exercise (phone finishing first), queue-full and storage-write refusals for
   both devices. Expectations are event-driven, not sleeps or polling; the only timeout is a failure
   guard.
+  The credential-wipe row was added on 2026-12-19: held watch finish ack → 401 read wipe →
+  same-server re-pair → the preserved outbox syncs once with `X-Preserved-Pairing`, nothing lost
+  or duplicated (`OfflineFaultMatrixLifecycleTests.testHeldAckCredentialWipeAndRePairSyncsOnce`).
 - **Replay fix uncovered by the matrix.** A watch add-set held after a commit attempt whose response
   was lost was stored as never-attempted. Replay then renumbered it against the server's already
   committed set, changing the body under the same idempotency key and turning an idempotent replay
@@ -974,6 +978,45 @@ Every phone execution mutation now takes one durable path (OFFLINE-EXECUTION-REL
   Existing tests that asserted the old `knownOffline` network skip now assert local durability
   and drain behaviour.
 
+
+## Credential wipe, 403 permission failure and preserved replay (2026-12-19)
+
+Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the original issue
+`StrengthApp#13`).
+
+- **Credential invalidation preserves work.** Only HTTP 401 (or explicit Forget) clears the token,
+  device identity, watch link/session and authenticated read surfaces. `AppModel` no longer
+  discards the mutation journal or calls `offlineStore.clear()`; the capture, outbox and journal
+  are stamped with `serverId` and the pairing device id and stay on disk indefinitely until an
+  explicit **Discard offline work** action (also available from Settings while unpaired). Forget
+  warns when unsynced work exists.
+- **403 is permission, not death.** The client decodes a 403 envelope into the server-error form
+  with its message/code and `APIError.isPermissionFailure`; `isAuthenticationFailure` is only
+  401. No read or mutation 403 clears credentials, changes phase to pairing or drops work. The
+  watch reports a 403 as a permission stop and keeps its ledger; it is never treated as
+  `credentialsMissing`.
+- **Capture without a live session.** A preserved active workout and a still-valid cached
+  server-issued plan remain available while unpaired, and set/correction/removal/form/finish/
+  abandon/plan-change capture works with the stored pairing identity instead of a live session.
+  A cached plan that has expired is surfaced as unsyncable and can only be discarded; the client
+  never invents prescription content or retroactively creates a workout on the server.
+- **Ownership and quarantine.** Pairing stamps the capture with the server identity; replay is
+  gated on same-server re-pairing. Work whose `serverId` differs from the new pairing is
+  quarantined (kept, never replayed or uploaded) until the owner discards it. Same-server replay
+  sends the optional `X-Preserved-Pairing` header on the start/workout mutation requests; the
+  server accepts the old pairing's plans/origins and resolves receipts across the preserved
+  lineage, while requests without the header keep the strict checks. The header is outside the
+  body and carries no credential.
+- **Held finish semantics.** `FinishIntent` stores `pending | phoneHeld | serverCommitted`
+  (legacy `serverAcked` still decodes/encodes for older builds, true only for commit). Both the
+  durable handoff and live-relay held paths record `phoneHeld`, never a server commit; a held
+  finish is never resent while uncommitted and reconciles to committed from an authoritative
+  completion. The old test asserting held ⇒ `serverAcked == true` was replaced.
+- **Tests.** `OfflineCredentialWipeTests` covers 401/403 read preservation, session-less start
+  and set capture, forget/discard and quarantine; `IOSAPIClientTests` covers the 401/403 split;
+  the new fault-matrix row covers held ack + credential wipe + re-pair; watch tests cover the
+  held/committed state, relaunch, authoritative completion and 403 handling. Server tests live
+  in `strength-training-app/tests/test_ios_preserved_replay.py`.
 
 ## Status and accepted limitations
 

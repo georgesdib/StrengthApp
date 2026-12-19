@@ -35,6 +35,20 @@ final class WatchWorkoutStatusTests: XCTestCase {
         XCTAssertTrue(status(phase: "finishing", pending: 0, acknowledged: true).sessionEnded)
     }
 
+    func testAFinishedHeldStatusEndsTheCardButIsNotAnAcknowledgedCommit() {
+        let held = status(phase: "finished", pending: 0, acknowledged: false)
+        XCTAssertTrue(held.sessionEnded)
+        XCTAssertFalse(held.finishAcknowledged)
+        XCTAssertFalse(held.hasPendingWork(for: "w1"))
+        XCTAssertFalse(held.hasPendingWork(for: "other"))
+    }
+
+    func testAFinishingStatusStillHasPendingWork() {
+        let pending = status(phase: "finishing", pending: 1, acknowledged: false)
+        XCTAssertFalse(pending.sessionEnded)
+        XCTAssertTrue(pending.hasPendingWork(for: "w1"))
+    }
+
     func testAStatusWithoutAWorkoutNeverEndsACard() {
         XCTAssertFalse(status(phase: "finished", workoutId: nil).sessionEnded)
     }

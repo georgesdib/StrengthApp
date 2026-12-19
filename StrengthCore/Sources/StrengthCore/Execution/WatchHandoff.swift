@@ -332,6 +332,8 @@ public struct WatchHandoffAck: Codable, Equatable, Sendable {
     public let operationId: String
     public let status: WatchHandoffAckStatus
     /// True when the phone accepted ownership into its outbox instead of committing immediately.
+    /// A finish with `held == true` is phone-owned and not server-committed: the watch removes its
+    /// ledger row and records `phoneHeld`; only `held == false` (or a committed body) is a commit.
     public let held: Bool?
     /// The server's error code for a rejection, when the server provided one.
     public let errorCode: String?

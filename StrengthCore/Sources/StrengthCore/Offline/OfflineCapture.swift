@@ -187,6 +187,11 @@ public struct OfflineCapture: Codable {
     /// workout ends (review P2: a removal must reach the wrist). Optional so a capture file
     /// written before the field still decodes.
     public var removedServerSetIds: [Int]?
+    /// The server and pairing that own this capture. Optional so earlier captures still decode;
+    /// stamped at pairing and before credential invalidation so preserved work is never replayed
+    /// into a different server or account.
+    public var serverId: String?
+    public var pairingDeviceId: String?
 
     public init(
         version: Int = OfflineCapture.currentVersion,
@@ -197,7 +202,9 @@ public struct OfflineCapture: Codable {
         cachedPlan: CachedIssuedPlan? = nil,
         activeCatalogue: LoadCatalogue? = nil,
         localExecutionChanges: [ExecutionChange]? = nil,
-        removedServerSetIds: [Int]? = nil
+        removedServerSetIds: [Int]? = nil,
+        serverId: String? = nil,
+        pairingDeviceId: String? = nil
     ) {
         self.version = version
         self.activeWorkout = activeWorkout
@@ -208,6 +215,8 @@ public struct OfflineCapture: Codable {
         self.activeCatalogue = activeCatalogue
         self.localExecutionChanges = localExecutionChanges
         self.removedServerSetIds = removedServerSetIds
+        self.serverId = serverId
+        self.pairingDeviceId = pairingDeviceId
     }
 }
 
@@ -1077,6 +1086,10 @@ public final class OfflineCaptureStore {
         lock.lock()
         defer { lock.unlock() }
         var cleared = OfflineCapture(updatedAt: now())
+        if let existing = try? loadUnlocked() {
+            cleared.serverId = existing.serverId
+            cleared.pairingDeviceId = existing.pairingDeviceId
+        }
         if let workoutId, let existing = try? loadUnlocked() {
             cleared.operations = existing.operations.filter { operation in
                 // Only unsent telemetry: a refused batch has no retry left and no screen to

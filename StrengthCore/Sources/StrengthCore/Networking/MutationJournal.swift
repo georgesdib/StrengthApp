@@ -21,6 +21,14 @@ public struct PendingMutation: Codable, Equatable, Identifiable {
     public let bodyData: Data
     public let createdAt: Date
     public var state: State
+    /// The server identity that owned this entry. Set when the entry is preserved across a
+    /// credential wipe so a re-pair can match it without trusting an address.
+    public var serverId: String?
+    /// True when the entry survived a credential wipe and is replayed under a preserved pairing.
+    /// Optional so journals written before this field still decode.
+    public var preserved: Bool?
+    /// The old phone pairing device id used in the preserved-replay header.
+    public var preservedPairingDeviceId: String?
 
     public init(
         operationId: String,
@@ -31,7 +39,10 @@ public struct PendingMutation: Codable, Equatable, Identifiable {
         path: String,
         bodyData: Data,
         createdAt: Date,
-        state: State = .pending
+        state: State = .pending,
+        serverId: String? = nil,
+        preserved: Bool? = nil,
+        preservedPairingDeviceId: String? = nil
     ) {
         self.operationId = operationId
         self.deviceId = deviceId
@@ -42,13 +53,20 @@ public struct PendingMutation: Codable, Equatable, Identifiable {
         self.bodyData = bodyData
         self.createdAt = createdAt
         self.state = state
+        self.serverId = serverId
+        self.preserved = preserved
+        self.preservedPairingDeviceId = preservedPairingDeviceId
     }
 
     public var id: String { operationId }
 
+    /// True when the entry was preserved across a credential wipe.
+    public var isPreserved: Bool { preserved == true }
+
     public var isReplayable: Bool {
-        state == .pending
-            && Date().timeIntervalSince(createdAt) <= MutationJournal.replayWindow
+        guard state == .pending else { return false }
+        if isPreserved { return true }
+        return Date().timeIntervalSince(createdAt) <= MutationJournal.replayWindow
     }
 }
 
@@ -141,13 +159,51 @@ public final class MutationJournal {
             .appendingPathComponent("pending-mutations.json")
     }
 
-    public func all(for deviceId: String?, serverURL: String) -> [PendingMutation] {
+    public func all(
+        for deviceId: String?,
+        serverURL: String,
+        preservedServerId: String? = nil
+    ) -> [PendingMutation] {
         lock.lock()
         defer { lock.unlock() }
         guard let entries = try? load() else { return [] }
         return entries
-            .filter { $0.deviceId == deviceId && $0.serverURL == serverURL }
+            .filter { entry in
+                if entry.isPreserved {
+                    guard let preservedServerId, let serverId = entry.serverId else {
+                        return false
+                    }
+                    return serverId == preservedServerId
+                }
+                return entry.deviceId == deviceId && entry.serverURL == serverURL
+            }
             .sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// Marks the entries of one session as preserved across credential invalidation. The
+    /// original device/server identity stays on the entry, while the server identity makes a
+    /// later re-pair safe to match without relying on the address.
+    public func markPreserved(
+        for deviceId: String?,
+        serverURL: String,
+        serverId: String?,
+        pairingDeviceId: String?
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var entries = try load()
+        var changed = false
+        for index in entries.indices {
+            guard entries[index].deviceId == deviceId,
+                  entries[index].serverURL == serverURL,
+                  entries[index].preserved != true else { continue }
+            entries[index].preserved = true
+            entries[index].serverId = serverId ?? entries[index].serverId
+            entries[index].preservedPairingDeviceId =
+                pairingDeviceId ?? entries[index].deviceId
+            changed = true
+        }
+        if changed { try save(entries) }
     }
 
     public func record(_ entry: PendingMutation) throws {
@@ -225,6 +281,36 @@ public final class MutationJournal {
         }
     }
 
+    /// Removes every preserved entry for one server identity, or all preserved entries when
+    /// the identity is unknown. Only an explicit discard calls this.
+    public func removeAllPreserved(serverId: String?) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var entries = try load()
+        let before = entries.count
+        entries.removeAll { entry in
+            guard entry.isPreserved else { return false }
+            guard let serverId else { return true }
+            return entry.serverId == serverId || entry.serverId == nil
+        }
+        if entries.count != before {
+            try save(entries)
+        }
+    }
+
+    /// Number of preserved journal entries for one server identity (or all preserved entries
+    /// when the identity is nil). Read-only diagnostic used by the unpaired screen.
+    public func preservedCount(serverId: String?) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entries = try? load() else { return 0 }
+        return entries.filter { entry in
+            guard entry.isPreserved else { return false }
+            guard let serverId else { return true }
+            return entry.serverId == serverId || entry.serverId == nil
+        }.count
+    }
+
     private func load() throws -> [PendingMutation] {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             return []
@@ -300,6 +386,6 @@ public final class MutationJournal {
 
     private func prune(_ entries: [PendingMutation]) -> [PendingMutation] {
         let cutoff = Date().addingTimeInterval(-Self.retention)
-        return entries.filter { $0.createdAt >= cutoff }
+        return entries.filter { $0.isPreserved || $0.createdAt >= cutoff }
     }
 }

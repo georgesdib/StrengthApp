@@ -54,8 +54,10 @@ public enum APIError: LocalizedError, Equatable {
             return Self.httpDescription(status: status, message: message, fields: fields)
         case .journal(let message):
             return message
-        case .unauthorized, .forbidden:
+        case .unauthorized:
             return "This device is no longer paired. Pair it again."
+        case .forbidden:
+            return "The server refused this request because this device does not have permission."
         case .decoding:
             return "The server response could not be read."
         }
@@ -83,8 +85,22 @@ public enum APIError: LocalizedError, Equatable {
 
     public var isAuthenticationFailure: Bool {
         switch self {
-        case .unauthorized, .forbidden: return true
+        case .unauthorized: return true
         default: return false
+        }
+    }
+
+    /// True for a 403 permission refusal, which must never invalidate the credential or discard
+    /// captured work. Server 403 envelopes are decoded into `.server(403, ...)`; the bare
+    /// `.forbidden` case remains for callers/tests that construct it directly.
+    public var isPermissionFailure: Bool {
+        switch self {
+        case .forbidden:
+            return true
+        case .http(let status, _, _), .server(let status, _, _, _, _):
+            return status == 403
+        default:
+            return false
         }
     }
 
@@ -273,6 +289,8 @@ private struct TransportFailure: Error {
 /// validates the owner's input, attaches the bearer token and decodes the read payloads.
 @MainActor
 public final class IOSAPIClient {
+    /// Optional header naming the old phone pairing during preserved replay after a re-pair.
+    public static let preservedPairingHeader = "X-Preserved-Pairing"
     private let transport: HTTPTransport
     private let longTransport: HTTPTransport
     private let decoder: JSONDecoder
@@ -808,7 +826,8 @@ public final class IOSAPIClient {
         startedAt: String? = nil,
         session: IOSSession,
         idempotencyKey: String,
-        journaling: Bool = true
+        journaling: Bool = true,
+        preservedPairingDeviceId: String? = nil
     ) async throws -> WorkoutDetail {
         let body = StartWorkoutRequest(
             issuedPlanId: issuedPlanId,
@@ -832,7 +851,8 @@ public final class IOSAPIClient {
                 targetId: issuedPlanId,
                 session: session,
                 idempotencyKey: idempotencyKey,
-                journaling: journaling
+                journaling: journaling,
+                preservedPairingDeviceId: preservedPairingDeviceId
             )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }
@@ -852,7 +872,8 @@ public final class IOSAPIClient {
         session: IOSSession,
         idempotencyKey: String,
         journaling: Bool = true,
-        preferRelay: Bool = false
+        preferRelay: Bool = false,
+        preservedPairingDeviceId: String? = nil
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
             return try await relayed(
@@ -886,7 +907,8 @@ public final class IOSAPIClient {
                 targetId: workoutId,
                 session: session,
                 idempotencyKey: idempotencyKey,
-                journaling: journaling
+                journaling: journaling,
+                preservedPairingDeviceId: preservedPairingDeviceId
             )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }
@@ -904,7 +926,8 @@ public final class IOSAPIClient {
         workoutId: String,
         events: [ExecutionEvent],
         session: IOSSession,
-        idempotencyKey: String
+        idempotencyKey: String,
+        preservedPairingDeviceId: String? = nil
     ) async throws -> ExecutionEventsResponse {
         let body = ExecutionEventsRequest(events: events)
         if requiresPhoneRelay {
@@ -924,7 +947,8 @@ public final class IOSAPIClient {
                 targetId: workoutId,
                 session: session,
                 idempotencyKey: idempotencyKey,
-                journaling: false
+                journaling: false,
+                preservedPairingDeviceId: preservedPairingDeviceId
             )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }
@@ -955,7 +979,8 @@ public final class IOSAPIClient {
         body: UpdateSetRequest,
         session: IOSSession,
         idempotencyKey: String,
-        journaling: Bool = true
+        journaling: Bool = true,
+        preservedPairingDeviceId: String? = nil
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
             return try await relayed(
@@ -973,7 +998,8 @@ public final class IOSAPIClient {
             targetId: workoutId,
             session: session,
             idempotencyKey: idempotencyKey,
-            journaling: journaling
+            journaling: journaling,
+            preservedPairingDeviceId: preservedPairingDeviceId
         )
         return value
     }
@@ -983,7 +1009,8 @@ public final class IOSAPIClient {
         body: RemoveSetRequest,
         session: IOSSession,
         idempotencyKey: String,
-        journaling: Bool = true
+        journaling: Bool = true,
+        preservedPairingDeviceId: String? = nil
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
             return try await relayed(
@@ -1001,7 +1028,8 @@ public final class IOSAPIClient {
             targetId: workoutId,
             session: session,
             idempotencyKey: idempotencyKey,
-            journaling: journaling
+            journaling: journaling,
+            preservedPairingDeviceId: preservedPairingDeviceId
         )
         return value
     }
@@ -1150,7 +1178,8 @@ public final class IOSAPIClient {
         body: ExecutionChangeRequest,
         session: IOSSession,
         idempotencyKey: String,
-        journaling: Bool = true
+        journaling: Bool = true,
+        preservedPairingDeviceId: String? = nil
     ) async throws -> ExecutionChangeResponse {
         try await post(
             path: "api/ios/v1/workouts/\(workoutId)/execution",
@@ -1159,7 +1188,8 @@ public final class IOSAPIClient {
             targetId: workoutId,
             session: session,
             idempotencyKey: idempotencyKey,
-            journaling: journaling
+            journaling: journaling,
+            preservedPairingDeviceId: preservedPairingDeviceId
         )
     }
 
@@ -1168,7 +1198,8 @@ public final class IOSAPIClient {
         body: FormRatingRequest,
         session: IOSSession,
         idempotencyKey: String,
-        journaling: Bool = true
+        journaling: Bool = true,
+        preservedPairingDeviceId: String? = nil
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
             return try await relayed(
@@ -1187,7 +1218,8 @@ public final class IOSAPIClient {
                 targetId: workoutId,
                 session: session,
                 idempotencyKey: idempotencyKey,
-                journaling: journaling
+                journaling: journaling,
+                preservedPairingDeviceId: preservedPairingDeviceId
             )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }
@@ -1225,7 +1257,8 @@ public final class IOSAPIClient {
         body: CompleteWorkoutRequest,
         session: IOSSession,
         idempotencyKey: String,
-        journaling: Bool = true
+        journaling: Bool = true,
+        preservedPairingDeviceId: String? = nil
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
             return try await relayed(
@@ -1244,7 +1277,8 @@ public final class IOSAPIClient {
                 targetId: workoutId,
                 session: session,
                 idempotencyKey: idempotencyKey,
-                journaling: journaling
+                journaling: journaling,
+                preservedPairingDeviceId: preservedPairingDeviceId
             )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }
@@ -1262,7 +1296,8 @@ public final class IOSAPIClient {
         workoutId: String,
         session: IOSSession,
         idempotencyKey: String,
-        journaling: Bool = true
+        journaling: Bool = true,
+        preservedPairingDeviceId: String? = nil
     ) async throws -> WorkoutDetail {
         if requiresPhoneRelay {
             return try await relayed(
@@ -1280,7 +1315,8 @@ public final class IOSAPIClient {
                 targetId: workoutId,
                 session: session,
                 idempotencyKey: idempotencyKey,
-                journaling: journaling
+                journaling: journaling,
+                preservedPairingDeviceId: preservedPairingDeviceId
             )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }
@@ -1449,9 +1485,19 @@ public final class IOSAPIClient {
     // MARK: Pending operations
 
     public func pendingMutations(for session: IOSSession) -> [PendingMutation] {
+        pendingMutations(for: session, preservedServerId: nil)
+    }
+
+    /// Pending mutations for this session, plus preserved mutations from a superseded pairing
+    /// on the same server identity. Pass the current `serverId` after re-pairing.
+    public func pendingMutations(
+        for session: IOSSession,
+        preservedServerId: String?
+    ) -> [PendingMutation] {
         journal?.all(
             for: session.deviceID,
-            serverURL: session.baseURL.absoluteString
+            serverURL: session.baseURL.absoluteString,
+            preservedServerId: preservedServerId
         ) ?? []
     }
 
@@ -1466,6 +1512,30 @@ public final class IOSAPIClient {
         )
     }
 
+    /// Explicitly discards preserved journal entries for one server identity.
+    public func discardAllPreserved(serverId: String?) {
+        try? journal?.removeAllPreserved(serverId: serverId)
+    }
+
+    /// Marks the journal entries of this session as preserved across credential invalidation.
+    public func preserveJournal(
+        for session: IOSSession,
+        serverId: String?,
+        pairingDeviceId: String? = nil
+    ) {
+        try? journal?.markPreserved(
+            for: session.deviceID,
+            serverURL: session.baseURL.absoluteString,
+            serverId: serverId,
+            pairingDeviceId: pairingDeviceId ?? session.deviceID
+        )
+    }
+
+    /// Whether preserved journal entries remain for one server identity.
+    public func hasPreservedJournal(serverId: String?) -> Bool {
+        (journal?.preservedCount(serverId: serverId) ?? 0) > 0
+    }
+
     public func markConflict(_ entry: PendingMutation) {
         try? journal?.markConflict(entry)
     }
@@ -1473,10 +1543,15 @@ public final class IOSAPIClient {
     /// Replay a journaled request with its original UUID and exact encoded body.
     public func replay<T: Decodable>(
         _ entry: PendingMutation,
-        session: IOSSession
+        session: IOSSession,
+        preservedServerId: String? = nil
     ) async throws -> T {
-        guard entry.serverURL == session.baseURL.absoluteString,
-              entry.deviceId == session.deviceID else {
+        let sameSession = entry.serverURL == session.baseURL.absoluteString
+            && entry.deviceId == session.deviceID
+        let preserved = entry.isPreserved
+            && entry.serverId != nil
+            && entry.serverId == preservedServerId
+        guard sameSession || preserved else {
             throw APIError.journal("The pending operation belongs to a different server or device.")
         }
         do {
@@ -1484,7 +1559,10 @@ public final class IOSAPIClient {
                 path: entry.path,
                 bodyData: entry.bodyData,
                 session: session,
-                idempotencyKey: entry.operationId
+                idempotencyKey: entry.operationId,
+                preservedPairingDeviceId: preserved
+                    ? (entry.preservedPairingDeviceId ?? entry.deviceId)
+                    : nil
             )
             let (data, response) = try await performNoRetry(request)
             try validate(response, data: data)
@@ -1518,7 +1596,8 @@ public final class IOSAPIClient {
         targetId: String?,
         session: IOSSession,
         idempotencyKey: String,
-        journaling: Bool = true
+        journaling: Bool = true,
+        preservedPairingDeviceId: String? = nil
     ) async throws -> T {
         let bodyData = try encoder.encode(body)
         return try await send(
@@ -1528,7 +1607,8 @@ public final class IOSAPIClient {
             targetId: targetId,
             session: session,
             idempotencyKey: idempotencyKey,
-            journaling: journaling
+            journaling: journaling,
+            preservedPairingDeviceId: preservedPairingDeviceId
         )
     }
 
@@ -1539,7 +1619,8 @@ public final class IOSAPIClient {
         targetId: String?,
         session: IOSSession,
         idempotencyKey: String,
-        journaling: Bool = true
+        journaling: Bool = true,
+        preservedPairingDeviceId: String? = nil
     ) async throws -> T {
         let entry = PendingMutation(
             operationId: idempotencyKey,
@@ -1564,7 +1645,8 @@ public final class IOSAPIClient {
                 path: path,
                 bodyData: bodyData,
                 session: session,
-                idempotencyKey: idempotencyKey
+                idempotencyKey: idempotencyKey,
+                preservedPairingDeviceId: preservedPairingDeviceId
             )
             let (data, response) = try await performNoRetry(request)
             try validate(response, data: data)
@@ -1584,7 +1666,8 @@ public final class IOSAPIClient {
         path: String,
         bodyData: Data,
         session: IOSSession,
-        idempotencyKey: String
+        idempotencyKey: String,
+        preservedPairingDeviceId: String? = nil
     ) throws -> URLRequest {
         var request = URLRequest(
             url: try url(path: path, query: [], baseURL: session.baseURL)
@@ -1596,6 +1679,9 @@ public final class IOSAPIClient {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(session.token)", forHTTPHeaderField: "Authorization")
         request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
+        if let preservedPairingDeviceId {
+            request.setValue(preservedPairingDeviceId, forHTTPHeaderField: Self.preservedPairingHeader)
+        }
         request.httpBody = bodyData
         return request
     }
@@ -1604,18 +1690,18 @@ public final class IOSAPIClient {
         guard let journal else { return }
         switch error {
         case .http(let status, _, _):
-            if status >= 500 { return }
+            if status >= 500 || status == 401 || status == 403 { return }
             try? journal.remove(entry)
         case .server(let status, let code, _, _, _):
-            if status >= 500 { return }
+            if status >= 500 || status == 401 || status == 403 { return }
             if code == "idempotency_conflict" {
                 try? journal.markConflict(entry)
             } else {
                 try? journal.remove(entry)
             }
         case .unauthorized, .forbidden:
-            // No mutation was applied; do not retain personal payloads after auth failure.
-            try? journal.remove(entry)
+            // Preserve the entry: credential invalidation must not destroy captured work.
+            return
         case .transport, .decoding, .journal,
              .invalidBaseURL, .invalidPairingCode, .invalidLabel:
             return
@@ -1716,8 +1802,6 @@ public final class IOSAPIClient {
             return
         case 401:
             throw APIError.unauthorized
-        case 403:
-            throw APIError.forbidden
         default:
             let body = try? JSONDecoder().decode(ServerErrorBody.self, from: data)
             let message = body?.error ?? "The server returned HTTP \(response.statusCode)."

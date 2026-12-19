@@ -37,14 +37,16 @@ final class AppModelTests: XCTestCase {
         XCTAssertEqual(model.pairingError, APIError.unauthorized.errorDescription)
     }
 
-    func test403AlsoClearsTheLocalPairing() async {
+    func test403IsAPermissionFailureAndKeepsThePairing() async {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = PairedStore(defaults: defaults)
         store.serverURL = "http://127.0.0.1:8000"
         store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
         let tokens = InMemoryTokenStore(token: "token-abc")
-        let transport = StubTransport { _ in (403, Data()) }
+        let transport = StubTransport { _ in
+            (403, Data(#"{"error":"this device may not read that","code":"forbidden"}"#.utf8))
+        }
         let model = AppModel(
             client: IOSAPIClient(transport: transport),
             tokens: tokens,
@@ -53,9 +55,11 @@ final class AppModelTests: XCTestCase {
 
         await model.onLaunch()
 
-        XCTAssertEqual(model.phase, .pairing)
-        XCTAssertNil(tokens.token)
-        XCTAssertEqual(model.pairingError, APIError.forbidden.errorDescription)
+        XCTAssertEqual(model.phase, .paired)
+        XCTAssertEqual(tokens.token, "token-abc")
+        XCTAssertEqual(store.device?.deviceID, "device-1")
+        XCTAssertNil(model.pairingError)
+        XCTAssertTrue(model.errorMessage?.contains("may not read") == true)
     }
 
     func testAStoredPairingIsRecoveredWhenTheKeychainBecomesReadable() async {

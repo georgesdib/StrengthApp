@@ -51,7 +51,7 @@ Additive only: the phone keeps its current behaviour and its tests stay green.
 | `Sources/StrengthCore/Execution/RetryLadder.swift` | 5s/15s/60s/300s ladder, reset on success, injected clock, next-attempt deadline. |
 | `Sources/StrengthCore/Execution/ServerClock.swift` | Offset from `server_time` plus receipt instant, adjusted stamping, 60s-future clamp. |
 | `Sources/StrengthCore/Execution/RestInterval.swift` | Persisted end date, remaining/expired, extend and skip. |
-| `Sources/StrengthCore/Execution/FinishIntent.swift` | `{endedAt, sRPE, hkState, serverAcked}` codable record. |
+| `Sources/StrengthCore/Execution/FinishIntent.swift` | `{endedAt, sRPE, hkState, deliveryState}` codable record; amended 2026-12-19 with `pending`/`phoneHeld`/`serverCommitted` and legacy `serverAcked` decode/encode. |
 | `Sources/StrengthCore/Offline/OfflineCapture.swift` | Additive fields: `planRevision`, `sessionUUID`, `startedAt`, `restEndsAt`, `finishIntent`; decode defaults keep existing files valid. |
 | `StrengthAppTests/WatchExecutionCoreTests.swift` | Ladder and reset, offset and clamp, rest across a reload, persist-before-send ordering, finish intent surviving reload, legacy capture file decoding. |
 

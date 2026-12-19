@@ -256,13 +256,14 @@ struct WatchFinishProgressView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Finish saved on watch").font(.headline)
-                Text(execution.finishAcknowledged
-                     ? "Saved to the home server"
-                     : execution.pendingCount > 0
-                        ? "Syncing to the home server…"
-                        : "The server has not confirmed this finish")
+                Text(execution.finishStatusText)
                     .font(.caption2)
-                    .foregroundStyle(execution.finishAcknowledged ? Color.secondary : Color.orange)
+                    .foregroundStyle(
+                        execution.finishDeliveryState == .serverCommitted
+                            ? Color.secondary
+                            : Color.orange
+                    )
+                    .accessibilityIdentifier("watch-finish-state")
                 if execution.pendingCount > 0 {
                     Text("\(execution.pendingCount) pending")
                         .font(.caption2)
@@ -309,6 +310,21 @@ struct WatchFinishedView: View {
                 Text("Workout complete").font(.headline)
                 Text("\(execution.completedSetCount) sets")
                     .font(.caption)
+                Text(execution.finishStatusText)
+                    .font(.caption2)
+                    .foregroundStyle(
+                        execution.finishDeliveryState == .serverCommitted
+                            ? Color.secondary
+                            : Color.orange
+                    )
+                    .accessibilityIdentifier("watch-finish-state")
+                if execution.finishDeliveryState == .phoneHeld {
+                    Button("Check sync") {
+                        Task { await execution.reconcileNow() }
+                    }
+                    .font(.footnote)
+                    .accessibilityIdentifier("watch-finish-check-sync")
+                }
                 if execution.offPlanNoted {
                     Text("Plan changed while offline — some sets were kept off-plan.")
                         .font(.caption2)

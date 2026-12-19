@@ -130,7 +130,9 @@ record of what was exercised.
 - [ ] Set mutations_enabled: false, restart the server and refresh: bootstrap/read screens still
       load, training controls are disabled and every write returns the disabled message. Reads
       still work; restore the flag afterwards.
-- [ ] 401/403 after revoking the device returns to Pairing and deletes the local token.
+- [ ] A 401 after revoking the device returns to Pairing and deletes the local token while
+      keeping captured offline work; a 403 permission refusal keeps the credential and local
+      work and surfaces the server's message.
 
 ## Secrets and rollback
 

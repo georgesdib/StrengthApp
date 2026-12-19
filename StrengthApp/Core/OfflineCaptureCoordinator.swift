@@ -196,8 +196,8 @@ final class OfflineCaptureCoordinator: ObservableObject, CredentialCaptureBridgi
 
     /// Atomically applies several related changes to the capture and publishes the result.
     ///
-    /// This is the store-private transaction seam for capture mutations that remain in
-    /// `AppModel` until #29–#31 move them; no other type holds the `OfflineCaptureStore`.
+    /// This is the store-private transaction seam used by the extracted coordinators; no other
+    /// type holds the `OfflineCaptureStore`.
     func perform(_ body: (inout OfflineCapture) throws -> Void) throws -> OfflineCapture {
         try publish(offlineStore.perform(body))
     }

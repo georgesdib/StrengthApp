@@ -78,8 +78,15 @@ failure/conflict semantics (acknowledgement, local set mapping, add-set renumber
 settlement and execution-change rejection). It holds no `OfflineCaptureStore`, owns no
 `@Published` property and is not observed by a view; `AppModel` keeps the workout, execution,
 plan and recovery state, supplies `OfflineReplayCoordinatorHosting`, and keeps the drain
-loop/scheduling, start binding, retry and discard entry points until the second #31 PR moves them
+loop/scheduling, start binding, retry and discard entry points until the second #31 PR moved them
 to `OfflineDrainCoordinator`.
+
+**As landed in #31 drain slice:** `OfflineDrainCoordinator` owns the serialized drain task,
+pass ordering, start binding and rejection policy, bounded retry scheduling, queue-room flush and
+operation retry/discard actions. It holds no `OfflineCaptureStore`, owns no `@Published`
+property and is not observed by a view; it composes `OfflineReplayCoordinator`, owns the drain
+and retry task/attempt state, and `AppModel` supplies `OfflineDrainCoordinatorHosting` plus the
+forwarding action facades. The `isSaving` `didSet` still triggers `AppModel.drain`.
 
 ## Capture-store ownership
 
@@ -136,7 +143,7 @@ coordinator records phone operations through that same transaction API; it holds
 `OfflineCaptureStore` and adds no second store writer. **As landed in #30:**
 `WatchHandoffCoordinator` performs every handoff outbox read/write through the capture
 coordinator's transaction API and the reload-before-decide seam; it holds no store and adds no
-second phone writer. `AppModel`'s remaining drain slice (#31) still uses the same seam.
+second phone writer. The #31 replay and drain slices use the same seam.
 
 ## Swift 6 isolation
 
@@ -181,6 +188,6 @@ reconciled with the slices under #22.
 
 Accepted 2026-12-19 for #22 (#26). #27 landed as the pilot and #28 as the capture/recovery slice,
 #29 as the pending-mutation slice and #30 as the watch handoff slice on 2026-12-19; #31 landed
-its replay slice on 2026-12-19 and its drain orchestration slice follows. This record itself
-changes no production code; the landed implementation and ownership split are recorded in
+its replay slice and drain orchestration slice on 2026-12-19. This record itself changes no
+production code; the landed implementation and ownership split are recorded in
 `OFFLINE-EXECUTION.md`.

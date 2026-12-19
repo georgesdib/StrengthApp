@@ -47,6 +47,10 @@ public struct Capabilities: Codable, Equatable, Sendable {
     /// (`healthkit_readiness`) because the server keeps that route for bodyweight.
     public let healthkitBodyweight: Bool?
     public let healthkitActivity: Bool?
+    /// Whether the server accepts the unified offline execution contract (durable
+    /// capture replay, merge and reconciliation). This is a feature gate, not server
+    /// reachability; the client must not gate local capture on it because the value is
+    /// only readable while the server is reachable.
     public let offline: Bool
     /// Additive INT-3 capability; nil on an older server that predates the route.
     public let intelligenceRead: Bool?

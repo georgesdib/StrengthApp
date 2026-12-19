@@ -6,7 +6,8 @@
 closed 2026-11-08** — Phase 3A is unit/simulator/live-server and physical-iPhone verified. Phase 4
 offline capture and replay are closed 2026-11-08 (snapshot/outbox, add set/form/finish, ordered
 sync, conflict handling and cancellation); physical offline acceptance was owner-confirmed.
-R1-R5 and R7-R10 are closed (R11 was dropped). Phase 6.0-6.7 are complete: 6.0 shared watch core,
+R1-R5 and R7-R11 are closed (R11 was dropped 2026-11-14, reinstated 2026-11-17 and closed
+2026-11-18). Phase 6.0-6.7 are complete: 6.0 shared watch core,
 6.1 server watch contract, 6.2a-6.2c embedded watch target and CI, credential/config handoff,
 phone-side Pair/Status/Revoke and read-only Today (closed 2026-11-10), 6.3-6.5 the watch
 execution lifecycle, offline conflicts and heart rate with one HealthKit workout, and 6.6 the
@@ -15,12 +16,21 @@ refresh/reconnect reconciliation, idle and ended-elsewhere messaging and the mir
 controls. Physical Apple Watch acceptance was owner-confirmed 2026-11-14. The AFC-2i session
 report is implemented.
 
+Offline execution and watch reliability are complete: unified offline execution §1–§22 (§1–§21
+closed 2026-11-23; §22 closed by owner decision 2026-12-18 with its device pass waived),
+offline-execution reliability WP0–WP6 (closed 2026-12-18; WP6 closed by owner decision without
+itemised device scenario results), and the credential-wipe preservation, drain/correction residual
+and watch relay error-fidelity/conflict fixes (automated simulator verification, 2026-12-19). See
+the [offline execution guide](docs/technical/OFFLINE-EXECUTION.md) and the
+[device acceptance records](DEVICE-ACCEPTANCE.md).
+
 A small native SwiftUI client for the owner's local `strength-coach` server. Phase 2 adds the
 online strength workflow: a server-issued prescription, start-by-id, active workout set logging
 (including optional manual mean velocity), form ratings, completion/abandon and the Progress
 screen. Phase 3A adds opt-in, read-only HealthKit bodyweight import; Python remains the sole
 authority for prescriptions, loads, sets and training decisions, and the phone never supplies
-plan content.
+plan content. The app targets iPhone only (no iPad or visionOS); the embedded Apple Watch app is
+the only other device target.
 
 The shared iOS phase contracts and client plan are canonical in the portfolio repository; the
 [client docs index](docs/README.md) lists the client-specific documentation. The Phase 6 watchOS
@@ -193,7 +203,7 @@ queued optimistically with catalogue prefill, while other plan editing remains s
 
 ## Tests
 
-The unit-test target (`StrengthAppTests`, 184 tests) covers Keychain save/load/delete/replace, API
+The unit-test target (`StrengthAppTests`, 985 tests) covers Keychain save/load/delete/replace, API
 client decoding from fixtures, 401/403 mapping, bounded GET retries, no POST retry, base-URL/code/
 label validation, the AppModel pairing/forget/auth-failure flows, the same-origin redirect policy
 (cross-port, scheme-changing, host, userinfo and delegate rejection), Phase 2 request bodies and
@@ -225,6 +235,11 @@ recovery tests cover active-workout clearing, preserved pending operations, unre
 capture files, retry, explicit discard, write failures, recovery conflicts, telemetry-drop
 visibility, and ensuring a failed read is never overwritten.
 
+Later suites add unified offline execution, the fault-injection matrix, credential-wipe
+preservation, watch relay error fidelity and conflict settlement, and training-intelligence
+coverage. `scripts/ci.sh` runs all 985 tests with 4 known simulator skips and zero compiler
+warnings.
+
 ### Building and testing from the command line
 
 Prerequisites: Xcode 27.3, an iOS 27.3 or newer simulator runtime, and a watchOS 27.3 simulator
@@ -236,7 +251,8 @@ The repository tracks `project.xcproj` rather than a `project.pbxproj`; Xcode 27
 `xcodebuild` reads it directly, so there is nothing to generate first.
 
 ```bash
-# What exists: four targets and two shared schemes.
+# What exists: six targets (StrengthApp, StrengthAppTests, StrengthAppUITests, StrengthWatch,
+# StrengthWatchUITests, StrengthWidgets) and two shared schemes (StrengthApp, StrengthWatch).
 xcodebuild -list -project StrengthApp.xcodeproj
 
 Every command below reuses one shared derived-data path, `.build/DerivedData` (defined by
@@ -437,6 +453,6 @@ Xcode 27.3 with iOS 27.3 and watchOS 27.3 simulator runtimes.
 
 ## Real-device acceptance
 
-Phase 1 and Phase 2 completed 2026-11-07; their records are indexed in
-[DEVICE-ACCEPTANCE.md](DEVICE-ACCEPTANCE.md). Phase 3 needs its own approved contract and has not
-started.
+Phase 1, Phase 2 and Phase 3A are complete, and the device-acceptance records are indexed in
+[DEVICE-ACCEPTANCE.md](DEVICE-ACCEPTANCE.md). Phase 3B was retired on 2026-11-18; shared phase
+status is in the [canonical iOS client plan](https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md).

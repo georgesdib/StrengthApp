@@ -73,10 +73,12 @@ jobs:
           xcodebuild -version
           xcrun simctl list runtimes
 
-      - name: Choose an available iPhone simulator
+      - name: Choose the iPhone simulator
         id: simulator
         run: |
-          udid=$(xcrun simctl list devices available --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x.get('isAvailable') and x['name'].startswith('iPhone')))")
+          # Prefer the standard iPhone 18 Pro; fall back to any available iPhone on a runner
+          # whose simulator inventory differs.
+          udid=$(xcrun simctl list devices available --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; iphones=[x for r in sorted(d, reverse=True) for x in d[r] if x.get('isAvailable') and x['name'].startswith('iPhone')]; pick=next((x for x in iphones if x['name']=='iPhone 18 Pro'), iphones[0]); print(pick['udid'])")
           echo "Using simulator $udid"
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
 

@@ -4,7 +4,7 @@
 # This is the single entry point used by .github/workflows/ios-ci.yml; run it directly to
 # reproduce CI locally. Environment overrides:
 #   DESTINATION        xcodebuild destination (default: platform=iOS Simulator,name=iPhone 18 Pro)
-#   WATCH_DESTINATION  watch xcodebuild destination (default: first available Apple Watch)
+#   WATCH_DESTINATION  watch xcodebuild destination (default: Apple Watch Ultra 4, else first available Apple Watch)
 #   DERIVED_DATA       derived-data path (default: .build/DerivedData, the one shared path)
 #   ONLY_TESTING       test target or class filter (default: StrengthAppTests)
 #   RESULT_BUNDLE      optional .xcresult path; must not already exist
@@ -20,7 +20,8 @@ DESTINATION="${DESTINATION:-platform=iOS Simulator,name=iPhone 18 Pro}"
 ONLY_TESTING="${ONLY_TESTING:-StrengthAppTests}"
 
 if [[ -z "${WATCH_DESTINATION:-}" ]]; then
-  watch_udid=$(xcrun simctl list devices available --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d, reverse=True) for x in d[r] if x.get('isAvailable') and x['name'].startswith('Apple Watch')))")
+  # Prefer the owner's watch device type; fall back to any available Apple Watch.
+  watch_udid=$(xcrun simctl list devices available --json | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; watches=[x for r in sorted(d, reverse=True) for x in d[r] if x.get('isAvailable') and x['name'].startswith('Apple Watch')]; pick=next((x for x in watches if x['name'].startswith('Apple Watch Ultra 4')), watches[0]); print(pick['udid'])")
   WATCH_DESTINATION="id=$watch_udid"
 fi
 
@@ -48,6 +49,7 @@ done
 "$SCRIPT_DIR/check-docs-taxonomy.sh"
 
 echo "Xcode: $(xcodebuild -version | paste -sd ' ' -)"
+echo "iPhone simulator: $DESTINATION"
 echo "Watch simulator: $WATCH_DESTINATION"
 
 # A compiler warning is a defect, not a note: fail the build instead of letting warnings

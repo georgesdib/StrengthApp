@@ -55,10 +55,12 @@ CI:
 
     scripts/ci.sh
 
-It builds StrengthWatch on the first available Apple Watch simulator, builds StrengthApp
-(including the embedded Watch/StrengthWatch.app), and runs StrengthAppTests on an iPhone
-simulator. Override the watch with WATCH_DESTINATION. It refuses to run if LiveConfig.swift is
-filled. UI tests are excluded because they need a live server and pairing data.
+It builds StrengthWatch on Apple Watch Ultra 4 (falling back to the first available Apple Watch),
+builds StrengthApp (including the embedded Watch/StrengthWatch.app), and runs StrengthAppTests on
+the iPhone 18 Pro simulator. Override the destinations with DESTINATION or WATCH_DESTINATION; the
+CI workflow selects iPhone 18 Pro when present and otherwise falls back to the first available
+iPhone. It refuses to run if LiveConfig.swift is filled. UI tests are excluded because they need
+a live server and pairing data.
 
 Tests must never reach live HealthKit. A model built with the live
 `PhoneHealthKitWorkoutWriter` asks for workout-write authorisation when a workout finishes; the
@@ -77,7 +79,7 @@ Focused unit run:
 Watch-only build:
 
     xcodebuild -project StrengthApp.xcodeproj -scheme StrengthWatch \
-      -destination 'platform=watchOS Simulator,id=<watch-simulator-id>' \
+      -destination 'platform=watchOS Simulator,name=Apple Watch Ultra 4 (49mm)' \
       -derivedDataPath .build/DerivedData build
 
 Install the watch app on a paired physical watch:

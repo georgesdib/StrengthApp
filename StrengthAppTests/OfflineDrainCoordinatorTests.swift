@@ -172,6 +172,7 @@ final class OfflineDrainCoordinatorTests: XCTestCase {
         init(
             activeWorkout: WorkoutDetail? = nil,
             operations: [OfflineOperation] = [],
+            journal: MutationJournal? = nil,
             handler: ((URLRequest) throws -> (Int, Data))? = nil
         ) throws {
             let suite = "OfflineDrainCoordinatorTests-\(UUID().uuidString)"
@@ -198,7 +199,7 @@ final class OfflineDrainCoordinatorTests: XCTestCase {
                 offlineStore: captureStore, pairedStore: pairedStore
             )
             let transport = StubTransport(handler: handler ?? Self.defaultHandler)
-            let client = IOSAPIClient(transport: transport)
+            let client = IOSAPIClient(transport: transport, journal: journal)
             let watchPairing = WatchPairingCoordinator(
                 client: client, store: pairedStore, connectivity: nil, defaults: defaults
             )

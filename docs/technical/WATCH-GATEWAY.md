@@ -105,6 +105,10 @@ nil payload (for example the phone could not encode its response) is a retryable
 for start, correction, removal, execution events, abandon and bootstrap, never a
 `relay_failed` conflict that preserves committed work as refused.
 
+Every relayed execution write runs with journaling off and drops any stale journal entry for its
+key, so the watch ledger (or the phone outbox after a held ack) is the only replay authority for
+that operation.
+
 ## Security and identity
 
 - Execution writes from a new watch carry no token. Only the bootstrap read may still carry the
@@ -135,6 +139,15 @@ When a phone-authored execution change was queued while offline, the phone repla
 next foreground and pushes the accepted execution view to the watch after the replay. The active
 workout shows the change as pending until then, and shows a terminal explanation when the server
 refuses it (for example, because the watch already logged sets for that exercise).
+
+## Watch status and settlement (2026-12-19)
+
+The phone ignores a watch heartbeat whose `updatedAt` is older than the latest one it holds. It
+settles the workout's reconciliation window only when the status names that workout,
+`finishAcknowledged` is true, the watch has no pending work or unresolved conflict, and the
+phone's own outbox and journal hold nothing for that workout or its issued plan. A nil-workout
+`0/0` status no longer settles. The watch suppresses its status while its saved ledger fails to
+restore and retries the restore when it becomes active again.
 
 ## Code map
 

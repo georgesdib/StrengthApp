@@ -130,6 +130,9 @@ final class WatchExecutionController: ObservableObject {
     /// the server clock and HealthKit; without this a second press could start a parallel attempt
     /// or end the liveness anchor the first attempt just claimed.
     private var startInFlight = false
+    /// True when the saved ledger could not be read, so the controller must not publish a zero
+    /// pending/conflict status that would let the phone settle its reconciliation window.
+    private var ledgerUnreadable = false
 
     init(
         store: WatchCredentialStore = WatchCredentialStore(),
@@ -200,7 +203,9 @@ final class WatchExecutionController: ObservableObject {
     func load() {
         do {
             try engine.restore()
+            ledgerUnreadable = false
         } catch {
+            ledgerUnreadable = true
             lastError = "The saved session could not be read."
         }
         if let cache = WatchSessionController.cachedPlan(), !cache.isExpired {
@@ -245,6 +250,15 @@ final class WatchExecutionController: ObservableObject {
     }
 
     func sceneBecameActive() async {
+        if ledgerUnreadable {
+            do {
+                try engine.restore()
+                ledgerUnreadable = false
+                sync()
+            } catch {
+                lastError = "The saved session could not be read."
+            }
+        }
         forceHandoffNow()
         await drainPendingWorkIfNeeded()
         if engine.phase == .active || engine.phase == .finishing
@@ -1687,7 +1701,9 @@ final class WatchExecutionController: ObservableObject {
            pendingCount > 0 || !engine.pending.isEmpty {
             clearSyncedNow()
         }
-        publishStatus()
+        if !ledgerUnreadable {
+            publishStatus()
+        }
         scheduleHandoffResendIfNeeded()
     }
 

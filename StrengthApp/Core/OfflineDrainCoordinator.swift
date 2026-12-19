@@ -145,13 +145,14 @@ final class OfflineDrainCoordinator: ObservableObject {
             return
         }
         // A journaled write precedes any outbox operation that depends on it (a substitution
-        // precedes the sets logged against it). Replay it first; flushing the outbox ahead of it
-        // made the server see the sets before the change and reject the change as late.
+        // precedes the sets logged against it). Replay it first. An entry that remains pending
+        // keeps retrying, and a conflicted entry stays visible; either one quarantines only the
+        // outbox work for the workout it targets, so unrelated work still drains.
+        mutations.refreshPendingMutations()
         if !mutations.pendingMutations.isEmpty {
             await mutations.recoverPendingMutations()
-            guard mutations.pendingMutations.isEmpty else {
+            if mutations.pendingMutations.contains(where: { $0.state == .pending }) {
                 mutations.scheduleMutationRetry()
-                return
             }
         }
         // A queued write can outlive the active workout: after a finish the phone still owns the
@@ -161,6 +162,7 @@ final class OfflineDrainCoordinator: ObservableObject {
         // the store before deciding there is nothing to drain.
         offline.reloadOfflineCaptureFromStore()
         guard offline.hasPendingCapture else { return }
+        let blockedWorkoutIDs = journalBlockedWorkoutIDs()
         offline.setSyncing(true)
         // Keep a conflict summary visible across a pass that skips the conflicted entries.
         offline.setSyncError(offline.pendingOperations.first(where: {
@@ -169,7 +171,9 @@ final class OfflineDrainCoordinator: ObservableObject {
         defer { finishOfflineSyncPass() }
         do {
             // An offline start must bind the plan's execution id before any set references it.
-            guard try await replayPendingStart(session: session) else {
+            guard try await replayPendingStart(
+                session: session, blockedWorkoutIDs: blockedWorkoutIDs
+            ) else {
                 finishOfflineSync()
                 return
             }
@@ -194,6 +198,10 @@ final class OfflineDrainCoordinator: ObservableObject {
                 guard let operation = offline.pendingOperations.first(where: {
                     $0.operationId == snapshotOperation.operationId
                 }) else { continue }
+                // An unresolved journal entry for this workout gates every outbox operation for
+                // it: journaled plan/session writes precede the sets logged against them. Paired
+                // work for another workout is independent and continues.
+                if blockedWorkoutIDs.contains(operation.workoutId) { continue }
                 // Only pending entries replay. A failed or conflicting entry is surfaced for the
                 // athlete to retry or discard; a legacy non-pending state is skipped, never allowed
                 // to stall the entries behind it.
@@ -290,6 +298,52 @@ final class OfflineDrainCoordinator: ObservableObject {
         }
     }
 
+    /// The workout ids whose outbox work waits on an unresolved journal entry.
+    ///
+    /// Most journal entries target a workout id. A start entry names its issued plan id, so it
+    /// maps to the queued start for that plan and to the active workout started from it. Entries
+    /// without a workout (prescription, HealthKit, illness, explanation) gate no outbox work, and
+    /// a conflict for an older workout cannot stall the current one.
+    private func journalBlockedWorkoutIDs() -> Set<String> {
+        var blocked = Set<String>()
+        var startPlanIDs = Set<String>()
+        for entry in mutations.pendingMutations {
+            guard Self.journalKindTargetsWorkout(entry.kind),
+                  let target = entry.targetId, !target.isEmpty else { continue }
+            if entry.kind == .startWorkout {
+                startPlanIDs.insert(target)
+            } else {
+                blocked.insert(target)
+            }
+        }
+        guard !startPlanIDs.isEmpty else { return blocked }
+        if let active = host?.drainHostActiveWorkout,
+           let planID = active.prescriptionId,
+           startPlanIDs.contains(planID) {
+            blocked.insert(active.workoutId)
+        }
+        for operation in offline.pendingOperations {
+            if case .start(let body) = operation.body,
+               startPlanIDs.contains(body.issuedPlanId) {
+                blocked.insert(operation.workoutId)
+            }
+        }
+        return blocked
+    }
+
+    /// Whether this journal kind can target workout-scoped outbox work. A start entry carries a
+    /// plan id rather than a workout id, but still gates the start it belongs to.
+    private static func journalKindTargetsWorkout(_ kind: MutationKind) -> Bool {
+        switch kind {
+        case .startWorkout, .addSet, .removeSet, .updateSet, .rateForm,
+             .executionEvents, .executionChange, .completeWorkout, .reconciliation,
+             .abandonWorkout:
+            return true
+        case .healthkitBodyweight, .healthkitActivity, .prescription, .illness, .explain:
+            return false
+        }
+    }
+
     /// Asks the drain loop for one more pass when work was appended outside this pass's snapshot.
     ///
     /// The background handoff inbox writes the shared capture without going through this model,
@@ -306,13 +360,17 @@ final class OfflineDrainCoordinator: ObservableObject {
     ///
     /// Returns false when the server definitively refused the start and its recovery policy has
     /// already been applied, so the pass must stop. The start remains a preserved conflict entry.
-    private func replayPendingStart(session: IOSSession) async throws -> Bool {
+    private func replayPendingStart(
+        session: IOSSession,
+        blockedWorkoutIDs: Set<String>
+    ) async throws -> Bool {
         guard let host else {
             assertionFailure("OfflineDrainCoordinator must be wired to its host.")
             return false
         }
         guard let queuedStart = offline.pendingOperations.first(where: {
             $0.kind == .start && $0.isReplayable
+                && !blockedWorkoutIDs.contains($0.workoutId)
         }) else { return true }
         let claimed = try offline.claimForSend(queuedStart.operationId)
         let start = claimed.operation

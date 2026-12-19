@@ -886,4 +886,40 @@ final class WatchPairingTests: XCTestCase {
         XCTAssertNil(second.watchBuild)
         XCTAssertNil(defaults.string(forKey: "watch.build.last.v1"))
     }
+
+    func testAnOlderStatusHeartbeatDoesNotOverwriteANewerOne() {
+        let (store, defaults, suite) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let connectivity = FakeWatchConnectivity()
+        let (coordinator, _, _) = makeCoordinator(
+            store: store, connectivity: connectivity
+        )
+        var received: [WatchWorkoutStatus] = []
+        coordinator.onWatchStatus = { received.append($0) }
+        let newer = WatchWorkoutStatus(
+            workoutId: "w1",
+            sessionId: "s1",
+            pendingCount: 2,
+            phase: "active",
+            finishAcknowledged: false,
+            updatedAt: "2026-12-19T12:00:00.000Z"
+        )
+        let older = WatchWorkoutStatus(
+            workoutId: "w1",
+            sessionId: "s1",
+            pendingCount: 0,
+            phase: "finished",
+            finishAcknowledged: true,
+            updatedAt: "2026-12-19T11:00:00.000Z"
+        )
+        guard let newerMessage = newer.message, let olderMessage = older.message else {
+            return XCTFail("status did not encode")
+        }
+
+        coordinator.watchConnectivityDidReceiveUserInfo(newerMessage)
+        coordinator.watchConnectivityDidReceiveUserInfo(olderMessage)
+
+        XCTAssertEqual(coordinator.watchStatus, newer)
+        XCTAssertEqual(received, [newer], "a delayed older heartbeat must not settle anything")
+    }
 }

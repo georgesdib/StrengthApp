@@ -52,6 +52,10 @@ done
 # Documentation must stay on its shelves; the client check is pure shell.
 "$SCRIPT_DIR/check-docs-taxonomy.sh"
 
+# AppModel structural budgets must hold while #22 decomposes the facade.
+"$SCRIPT_DIR/test-appmodel-budget.sh"
+"$SCRIPT_DIR/check-appmodel-budget.sh"
+
 echo "Xcode: $(xcodebuild -version | paste -sd ' ' -)"
 echo "iPhone simulator: $DESTINATION"
 echo "Watch simulator: $WATCH_DESTINATION"

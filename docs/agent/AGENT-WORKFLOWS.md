@@ -64,6 +64,15 @@ CI workflow selects iPhone 18 Pro when present and otherwise falls back to the f
 iPhone. It refuses to run if LiveConfig.swift is filled. UI tests are excluded because they need
 a live server and pairing data.
 
+CI also enforces the AppModel structure budget from the portfolio A1c decomposition (#22):
+`scripts/check-appmodel-budget.sh` pins comment/blank-free code lines, `@Published`
+declarations and `func` declarations, rejects `extension AppModel` outside
+`StrengthApp/Core/AppModel.swift`, rejects `objectWillChange.send()` calls anywhere in the
+repository, and reports
+`.shared` references without gating on them. `scripts/test-appmodel-budget.sh` self-tests the
+comment/string-aware counting. Lower the budget constants in the same change that shrinks the
+file; never raise them.
+
 Tests must never reach live HealthKit. A model built with the live
 `PhoneHealthKitWorkoutWriter` asks for workout-write authorisation when a workout finishes; the
 simulator shows a sheet nothing dismisses, the HealthKit client queue blocks, and every later

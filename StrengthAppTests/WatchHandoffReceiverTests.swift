@@ -1787,4 +1787,61 @@ final class WatchHandoffReceiverTests: XCTestCase {
         XCTAssertNil(harness.model.offlineSyncError)
         XCTAssertNil(harness.model.activeWorkout)
     }
+
+    func testHeldLiveRelaySetKeepsTheRenumberedBodyAndAttemptedState() async throws {
+        let server = FaultServerTransport(activeWorkoutJSON: Fixtures.workoutWithSet)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        await harness.launch()
+        server.offlinePosts = true
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let id = "watch-live-held-\(UUID().uuidString)"
+        let body = AddSetRequest(
+            exerciseId: "competition_squat",
+            loadKg: 150,
+            reps: 3,
+            rir: 1,
+            velocityMps: nil,
+            setIndex: 1,
+            planItemIndex: 0
+        )
+        let request = WatchRelayRequest(
+            operation: .addSet,
+            baseURL: server.baseURL,
+            token: "watch-token",
+            deviceID: FaultTestData.watchDeviceID,
+            workoutId: "workout-1",
+            idempotencyKey: id,
+            payload: try encoder.encode(body)
+        )
+        let encoded = try XCTUnwrap(WatchRelayCoding.encodeRequest(request))
+        let reply = expectation(description: "relay reply")
+        var response: WatchRelayResponse?
+        harness.model.watchPairing.watchConnectivityDidReceiveMessage(
+            ["kind": "relay", "request": encoded]
+        ) { dictionary in
+            response = (dictionary["response"] as? String)
+                .flatMap(WatchRelayCoding.decodeResponse)
+            reply.fulfill()
+        }
+        await fulfillment(of: [reply], timeout: 5)
+
+        let held = try XCTUnwrap(response)
+        XCTAssertTrue(held.ok)
+        XCTAssertEqual(held.held, true)
+        let queued = try XCTUnwrap(
+            harness.model.pendingOfflineOperations.first { $0.operationId == id }
+        )
+        guard case .addSet(let stored) = queued.body else {
+            return XCTFail("the held entry must be an add-set")
+        }
+        XCTAssertEqual(stored.setIndex, 2, "the held body is the renumbered body that was sent")
+        XCTAssertNotNil(queued.attemptedAt, "the failed live attempt already reached the wire")
+
+        server.offlinePosts = false
+        await harness.model.syncOfflineCapture()
+        XCTAssertEqual(server.committedKeys, [id])
+        XCTAssertEqual(server.committedSetRequest(forKey: id)?.setIndex, 2)
+    }
 }

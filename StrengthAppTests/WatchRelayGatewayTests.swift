@@ -552,6 +552,85 @@ final class WatchRelayGatewayTests: XCTestCase {
         XCTAssertEqual(probe.messages.count, 1)
     }
 
+    func testLostLiveRelaySetAckRepeatsTheRenumberedBodyAndKey() async throws {
+        let base = try JSONDecoder.withSnakeCase.decode(
+            WorkoutDetail.self, from: Data(Fixtures.workoutWithSet.utf8)
+        )
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        var currentWorkout = base
+        var received: [AddSetRequest] = []
+        var receipts: [String: (body: AddSetRequest, payload: Data)] = [:]
+        let transport = StubTransport { request in
+            let key = request.value(forHTTPHeaderField: "Idempotency-Key") ?? ""
+            let body = try XCTUnwrap(request.httpBody.flatMap {
+                try? JSONDecoder.withSnakeCase.decode(AddSetRequest.self, from: $0)
+            })
+            received.append(body)
+            if let receipt = receipts[key] {
+                guard receipt.body == body else {
+                    return (
+                        400,
+                        Data(#"{"error":"idempotency conflict","code":"idempotency_conflict"}"#.utf8)
+                    )
+                }
+                return (200, receipt.payload)
+            }
+            let newSet = WorkoutSet(
+                setId: 2,
+                exerciseId: body.exerciseId,
+                setIndex: body.setIndex,
+                planItemIndex: body.planItemIndex,
+                loadKg: body.loadKg,
+                reps: body.reps,
+                rir: body.rir,
+                velocity: body.velocityMps,
+                source: "manual",
+                repsDetail: nil,
+                repSummary: nil,
+                substitutesPlanItemIndex: body.substitutesPlanItemIndex,
+                originDeviceId: body.originDeviceId
+            )
+            let workout = base.replacingPreservingProvenance(
+                sets: (base.sets ?? []) + [newSet]
+            )
+            let payload = try encoder.encode(workout)
+            receipts[key] = (body, payload)
+            return (200, payload)
+        }
+        let coordinator = makeCoordinator(transport: transport)
+        coordinator.currentWorkout = { currentWorkout }
+        coordinator.onRelayedWorkout = { currentWorkout = $0 }
+        let body = AddSetRequest(
+            exerciseId: "competition_squat",
+            loadKg: 150,
+            reps: 3,
+            rir: 1,
+            velocityMps: nil,
+            setIndex: 1,
+            planItemIndex: 0
+        )
+        let request = WatchRelayRequest(
+            operation: .addSet,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-1",
+            workoutId: "workout-1",
+            idempotencyKey: "watch-live-\(UUID().uuidString)",
+            payload: try snakeCaseEncoder().encode(body)
+        )
+
+        let first = try await sendRelay(request, coordinator: coordinator)
+        let second = try await sendRelay(request, coordinator: coordinator)
+
+        XCTAssertTrue(first.ok)
+        XCTAssertTrue(second.ok, "the retry must replay the stored receipt, not conflict")
+        XCTAssertEqual(received.count, 2)
+        XCTAssertEqual(received.map(\.setIndex), [2, 2], "the renumbered index is pinned")
+        XCTAssertEqual(received.first, received.last, "the retry body is byte-for-byte the first")
+        XCTAssertNil(second.errorStatus)
+    }
+
     private func makeCoordinator(
         transport: HTTPTransport,
         link: PairedWatch = FaultTestData.watchLink()

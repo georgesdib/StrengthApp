@@ -158,6 +158,33 @@ final class Issue34WatchSessionlessCaptureTests: XCTestCase {
         XCTAssertTrue(transport.requests.isEmpty)
     }
 
+    func testRelaySuccessWithoutABodyDoesNotConflictACommittedCorrection() async throws {
+        let relay = RecordingRelay { request in
+            WatchRelayResponse(requestId: request.requestId, ok: true, payload: nil)
+        }
+        let engine = makeEngine(
+            transport: AsyncStubTransport { _ in throw APIError.transport("offline") },
+            relay: relay,
+            requiresPhoneRelay: true
+        )
+        try makeActiveSession(withConfirmedSet: true)
+        try engine.restore()
+
+        let stop = await engine.correctLastSet(
+            loadKg: 150,
+            reps: 3,
+            rir: 1,
+            velocityMps: nil,
+            session: session(deviceID: "watch-1")
+        )
+
+        if case .conflict = stop {
+            return XCTFail("an ok relay with no body must not become a conflict: \(stop)")
+        }
+        XCTAssertTrue(engine.conflicts.isEmpty)
+        XCTAssertTrue(try store.load().operations.contains { $0.kind == .updateSet })
+    }
+
     // MARK: - Helpers
 
     private static let eventsAccepted = #"""

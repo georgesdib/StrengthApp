@@ -280,4 +280,76 @@ final class WatchRelayTests: XCTestCase {
             XCTAssertEqual(code, "set_index_conflict")
         }
     }
+
+    func testAnOKRelayWithoutAPayloadIsRetryableForEveryGenericOperation() async throws {
+        let relay = RecordingRelay()
+        relay.response = WatchRelayResponse(
+            requestId: "request-1", ok: true, payload: nil
+        )
+        let client = IOSAPIClient(transport: StubTransport { _ in
+            throw APIError.transport("offline")
+        })
+        client.relay = relay
+        client.requiresPhoneRelay = true
+        let session = IOSSession(
+            baseURL: URL(string: "http://home.local:8000")!,
+            token: "watch-token",
+            deviceID: "watch-1"
+        )
+        let operations: [(String, () async throws -> Void)] = [
+            ("start", {
+                _ = try await client.startWorkout(
+                    issuedPlanId: "plan-1", session: session, idempotencyKey: "start-key"
+                )
+            }),
+            ("update", {
+                _ = try await client.updateSet(
+                    workoutId: "workout-1",
+                    body: UpdateSetRequest(setId: 1, loadKg: 150),
+                    session: session,
+                    idempotencyKey: "update-key"
+                )
+            }),
+            ("remove", {
+                _ = try await client.removeSet(
+                    workoutId: "workout-1",
+                    body: RemoveSetRequest(setId: 1),
+                    session: session,
+                    idempotencyKey: "remove-key"
+                )
+            }),
+            ("events", {
+                _ = try await client.submitExecutionEvents(
+                    workoutId: "workout-1",
+                    events: [],
+                    session: session,
+                    idempotencyKey: "events-key"
+                )
+            }),
+            ("abandon", {
+                _ = try await client.abandonWorkout(
+                    workoutId: "workout-1",
+                    session: session,
+                    idempotencyKey: "abandon-key"
+                )
+            }),
+            ("bootstrap", {
+                _ = try await client.bootstrap(session: session)
+            })
+        ]
+
+        for (name, operation) in operations {
+            do {
+                try await operation()
+                XCTFail("\(name) should not accept a missing relayed body")
+            } catch let error as APIError {
+                XCTAssertEqual(
+                    error, .decoding,
+                    "\(name) must be retryable, not a relay conflict"
+                )
+            } catch {
+                XCTFail("\(name) threw \(error)")
+            }
+        }
+    }
 }

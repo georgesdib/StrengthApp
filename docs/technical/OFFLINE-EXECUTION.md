@@ -461,29 +461,41 @@ if one ever arrives. Instead:
 | `StrengthApp/Core/WatchHandoffInbox.swift` | Cold background receive: pairing validation, durable append, held acknowledgement. |
 | `StrengthApp/Core/WatchPairing.swift` | Warm receiver/serial drain, capability advertisement, plan push and execution push. |
 | `StrengthWatch/WatchSessionController.swift` | Watch plan cache file, WatchConnectivity file/plan delivery and handoff staging. |
-| `StrengthApp/Core/AppModel.swift` | Local-first call sites, the serialized drain, outcome handling, execution change UI flow, and the AppModel-owned state/capture interface implementations for the credential coordinator. |
-| `StrengthApp/Core/CredentialCoordinator.swift` | Credential revocation, explicit/401 forget/restore ordering and journal preservation; delegates AppModel state resets and capture-dependent steps through its host and capture interfaces. |
+| `StrengthApp/Core/AppModel.swift` | Local-first call sites, the serialized drain, outcome handling, execution change UI flow, pending-mutation journal and watch handoff; read-only facades to the extracted coordinators. |
+| `StrengthApp/Core/OfflineCaptureCoordinator.swift` | Sole AppModel-side owner of `OfflineCaptureStore`; synchronous initial load, published capture mirror and capture-backed error/status state, recovery/conflict/locked handling, owner stamping/restore and the store-transaction API used by AppModel until #29–#31. |
+| `StrengthApp/Core/CredentialCoordinator.swift` | Credential revocation, explicit/401 forget/restore ordering and journal preservation; its capture bridge is wired to `OfflineCaptureCoordinator`. |
 | `StrengthApp/Core/ExerciseCatalogueCache.swift`, `ExerciseReferenceCache.swift` | Offline picker/source caches keyed by server identity. |
 
-### Coordinator ownership after A1c #27
+### Coordinator ownership after A1c #28
 
-The pilot extraction moved credential behavior, not published state (decision record:
-[`APPMODEL-COORDINATORS.md`](APPMODEL-COORDINATORS.md)). The ownership split is:
+The A1c pilot (#27) and offline extraction (#28) follow the decision record
+[`APPMODEL-COORDINATORS.md`](APPMODEL-COORDINATORS.md). Ownership is:
 
 | Behavior | Owner | Notes |
 |---|---|---|
-| Credential revocation, explicit forget, 401-only forget policy, forget/restore ordering, and journal preservation | `CredentialCoordinator` | `AppModel.forgetDevice()` is a forwarding facade; `AppModel` owns the coordinator instance. |
-| `@Published` credential/session state, reset surfaces (`clearSecuredState`, `resetExerciseState`, `resetProgressState`, `resetHealthKitState`) and the final pairing transition | `AppModel` | Supplied to the coordinator through `CredentialCoordinatorHosting`; no state is mirrored or duplicated. |
-| Capture owner stamping and capture-backed surface restore used by the credential flow | `AppModel` until #28 | Supplied to the coordinator through `CredentialCaptureBridging`; #28 moves these steps to `OfflineCaptureCoordinator` and rewires the interface. |
-| Pairing/refresh owner stamping and settled-owner adoption (`adoptCurrentCaptureOwnerIfSettled`) | `AppModel` until #28 | Called directly by pairing, refresh and the drain; #28 moves them to `OfflineCaptureCoordinator`. |
-| `OfflineCaptureStore`, `reloadOfflineCaptureFromStore`, `currentOutboxOperations` | `AppModel` until #28 | Unchanged by #27; see the ownership table in `APPMODEL-COORDINATORS.md`. |
-| Cold WatchConnectivity capture writes | `WatchHandoffInbox` | Deliberate boundary writer with its own store instance; never obtains the coordinator. |
+| `OfflineCaptureStore`, capture mirror (`offlineCapture`), and capture-backed published state (`offlineRecoveryError`, `offlineStorageLocked`, `offlinePersistenceError`, `offlineTelemetryError`, `offlineRecoveryConflict`, `isOffline`, `isSyncingOffline`, `offlineSyncError`, `pendingSetCorrections`) | `OfflineCaptureCoordinator` | Created by `AppModel`; loads synchronously in its initializer; `AppModel.offline` is the immutable dependency. |
+| Recovery (retry, conflict choice, locked/deferred write, completion clear), capture-owner stamping/restore/adoption, `reloadOfflineCaptureFromStore` and `currentOutboxOperations` | `OfflineCaptureCoordinator` | `AppModel.retryOfflineRecovery()` and the two conflict actions remain forwarding facades for tests and views; stamp/restore/adoption calls now target the coordinator. |
+| Capture mutations still embedded in AppModel's local-first, journal, handoff and drain slices | `OfflineCaptureCoordinator` API (`perform`, `record`, `recordMutation`, `claimForSend`, `acknowledge`, `updateState`, `remove`, `clear`, etc.) | Store-private transaction seam for #29–#31; no other type holds an `OfflineCaptureStore`. |
+| `@Published` active workout, plan preview, exercise/progress state, `isSaving`, `pendingMutations`, drain scheduling and local-first entry points | `AppModel` | AppModel supplies `OfflineCaptureCoordinatorHosting` (`captureHostActiveWorkout`, `restoreCaptureBackedSurfaces`, `refreshAfterOfflineRecovery`); no offline state is mirrored. |
+| Credential revocation, explicit forget, 401-only forget policy, forget/restore ordering and journal preservation | `CredentialCoordinator` | Its capture bridge points at `OfflineCaptureCoordinator` since #28. |
+| Cold WatchConnectivity capture writes | `WatchHandoffInbox` | Deliberate second file writer; `WatchBackgroundBridge` may append before an `AppModel` exists. Phone paths re-read the store before deciding from the outbox. |
 
-No `@Published` property moved in #27, so no view changed and no coordinator is observed yet.
-`CredentialCoordinatorTests` covers the coordinator's own ordering, identity fallbacks and
-401-only policy; `OfflineCredentialWipeTests` remains the AppModel-level credential-wipe parity
-gate. The unreferenced pre-#13 `clearOfflineState()` helper was deleted; explicit
-`discardAllOfflineCapture()` remains the only capture-clearing path.
+The five views named by the decision record (`TodayView`, `ActiveWorkoutView`,
+`ExerciseWorkoutView`, `SettingsView`, `PrescriptionPreviewView`) plus `RootView` observe
+`OfflineCaptureCoordinator` directly through nested `@ObservedObject` obtained from
+`AppModel.offline`; they keep observing `AppModel` for AppModel-owned state.
+`SiriWriteIntents` and `WorkoutWriteIntents` read the AppModel facades at call time and do not
+observe. `AppModel` keeps read-only computed facades for the ten moved properties and their derived
+helpers so existing tests and non-observing callers compile unchanged; it does not re-publish
+coordinator changes.
+
+`OfflineCaptureCoordinatorTests` covers synchronous init/relaunch, store transactions, external
+append reload, recovery/conflict/locked/deferred writes, owner stamping/restore/adoption, quarantine
+and state mutators. `OfflineRecoveryTests`, `OfflineCredentialWipeTests`, the fault-matrix suites
+and `WatchHandoffReceiverTests` remain the AppModel-level parity gates, and the new
+`testIsSavingDrainTriggerReplaysQueuedWork` covers the `isSaving` true-to-false drain trigger. The
+unreferenced pre-#13 `clearOfflineState()` helper and the dead `noteRemovedSetId` wrapper were
+deleted; explicit `discardAllOfflineCapture()` remains the only capture-clearing path.
 
 The dated sections below record each of these behaviours as it was introduced and
 the reviews/tests behind it. The automated coverage lives mainly in
@@ -1027,10 +1039,12 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   are stamped with `serverId` and the pairing device id and stay on disk indefinitely until an
   explicit **Discard offline work** action (also available from Settings while unpaired). Forget
   warns when unsynced work exists.
-- **Coordinator extraction (A1c #27).** The forget/restore orchestration now lives in
-  `CredentialCoordinator`; `AppModel` remains the `ObservableObject` facade, state owner and
-  capture-store owner. `CredentialCoordinatorTests` covers the coordinator's ordering, identity
-  fallbacks and 401-only policy; `OfflineCredentialWipeTests` stays the model-level parity gate.
+- **Coordinator extraction (A1c #27/#28).** The forget/restore orchestration lives in
+  `CredentialCoordinator` and the capture store/recovery state lives in
+  `OfflineCaptureCoordinator`; `AppModel` remains the `ObservableObject` facade and workout/plan
+  state owner. `CredentialCoordinatorTests` and `OfflineCaptureCoordinatorTests` cover the
+  coordinators; `OfflineCredentialWipeTests` and `OfflineRecoveryTests` stay the model-level parity
+  gates.
 - **403 is permission, not death.** The client decodes a 403 envelope into the server-error form
   with its message/code and `APIError.isPermissionFailure`; `isAuthenticationFailure` is only
   401. No read or mutation 403 clears credentials, changes phase to pairing or drops work. The

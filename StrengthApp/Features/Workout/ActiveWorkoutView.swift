@@ -11,6 +11,7 @@ private struct WorkoutReportTarget: Identifiable {
 /// the finish or abandon flow.
 struct ActiveWorkoutView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var offline: OfflineCaptureCoordinator
     @Environment(\.dismiss) private var dismiss
 
     @State private var exerciseId = ""
@@ -44,6 +45,11 @@ struct ActiveWorkoutView: View {
     @State private var reportAfterFinish: String?
     @ObservedObject private var liveActivity = WorkoutLiveActivityController.shared
 
+    init(model: AppModel) {
+        _model = ObservedObject(wrappedValue: model)
+        _offline = ObservedObject(wrappedValue: model.offline)
+    }
+
     private var workout: WorkoutDetail? { model.activeWorkout }
 
     private var exerciseOptions: [String] {
@@ -61,20 +67,20 @@ struct ActiveWorkoutView: View {
         Group {
                 if let workout {
                     Form {
-                        if model.offlineCaptureActive {
+                        if offline.captureActive {
                             Section("Offline capture") {
                                 Label(
-                                    model.isOffline ? "Offline — saved on this phone" : "Pending server acknowledgement",
-                                    systemImage: model.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
+                                    offline.isOffline ? "Offline — saved on this phone" : "Pending server acknowledgement",
+                                    systemImage: offline.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
                                 )
                                 .foregroundStyle(.orange)
-                                Text("\(model.pendingOfflineCount) queued operation\(model.pendingOfflineCount == 1 ? "" : "s"). These are not server-confirmed yet.")
+                                Text("\(offline.pendingCount) queued operation\(offline.pendingCount == 1 ? "" : "s"). These are not server-confirmed yet.")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
-                                if let error = model.offlineSyncError {
+                                if let error = offline.syncError {
                                     Text(error).font(.caption).foregroundStyle(.red)
                                 }
-                                if model.isSyncingOffline {
+                                if offline.isSyncing {
                                     HStack { ProgressView(); Text("Syncing…") }
                                 } else {
                                     Button("Sync now") {
@@ -84,14 +90,14 @@ struct ActiveWorkoutView: View {
                             }
                         }
 
-                        if let error = model.offlinePersistenceError {
+                        if let error = offline.persistenceError {
                             Section("Offline capture write failed") {
                                 Text(error)
                                     .font(.caption)
                                     .foregroundStyle(.red)
                             }
                         }
-                        if let error = model.offlineTelemetryError {
+                        if let error = offline.telemetryError {
                             Section("Execution timing") {
                                 Text(error)
                                     .font(.caption)
@@ -781,7 +787,7 @@ struct ActiveWorkoutView: View {
         finishAcknowledged = true
         if await model.completeWorkout(request, idempotencyKey: key) {
             finishOperation.acknowledged()
-            if model.offlineFinishPending {
+            if offline.finishPending {
                 // No authoritative summary exists until the queued finish syncs. The report
                 // remains reachable from History after that acknowledgement.
                 showingFinish = false

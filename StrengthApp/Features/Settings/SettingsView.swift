@@ -8,6 +8,13 @@ import StrengthIntelligence
 /// choices, automations and diagnostics.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var offline: OfflineCaptureCoordinator
+
+    init(model: AppModel) {
+        _model = ObservedObject(wrappedValue: model)
+        _offline = ObservedObject(wrappedValue: model.offline)
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     @State private var liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
     @State private var confirmingForget = false
@@ -577,14 +584,14 @@ struct SettingsView: View {
                     Text("This deletes the token from this iPhone only. Captured offline work is kept for this server unless you discard it. To invalidate the token on the server, run strength-coach ios revoke DEVICE_ID.")
                 }
 
-                if model.phase != .paired || model.isOfflineCaptureQuarantined {
+                if model.phase != .paired || offline.isQuarantined {
                     Section("Pairing") {
                         if model.phase != .paired {
                             Button("Pair this device") {
                                 model.showingPairingSheet = true
                             }
                         }
-                        if model.isOfflineCaptureQuarantined {
+                        if offline.isQuarantined {
                             Text("Saved offline work belongs to a different server. Pair that server or discard the work.")
                                 .font(.footnote)
                                 .foregroundStyle(.orange)

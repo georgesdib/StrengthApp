@@ -5,6 +5,7 @@ import StrengthCore
 /// The Today tab: readiness, review nudges, the issued plan and the entry point to a workout.
 struct TodayView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var offline: OfflineCaptureCoordinator
     @State private var lastIssueKey: String?
     @State private var lastIssueIllnessRecovery: Bool?
     @State private var lastIssueIllnessAck: Bool?
@@ -26,12 +27,17 @@ struct TodayView: View {
     /// not do it. The confirmation lives on the button, next to the action it guards.
     @State private var confirmingIllnessStart = false
 
+    init(model: AppModel) {
+        _model = ObservedObject(wrappedValue: model)
+        _offline = ObservedObject(wrappedValue: model.offline)
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                if model.phase != .paired || model.isOfflineCaptureQuarantined {
+                if model.phase != .paired || offline.isQuarantined {
                     Section("Offline") {
-                        if model.isOfflineCaptureQuarantined {
+                        if offline.isQuarantined {
                             Label("Saved offline work belongs to a different server. Pair that server or discard it.", systemImage: "exclamationmark.triangle")
                                 .foregroundStyle(.orange)
                         } else {
@@ -39,7 +45,7 @@ struct TodayView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
-                        if model.hasExpiredCachedPlan {
+                        if offline.hasExpiredCachedPlan {
                             Label("A saved plan has expired. It cannot sync; discard it if you no longer need it.", systemImage: "clock.badge.exclamationmark")
                                 .font(.footnote)
                                 .foregroundStyle(.orange)
@@ -258,7 +264,7 @@ struct TodayView: View {
                     }
                 }
 
-                if let message = model.offlineRecoveryMessage {
+                if let message = offline.recoveryMessage {
                     Section("Offline recovery") {
                         Text(message)
                             .font(.footnote)
@@ -275,7 +281,7 @@ struct TodayView: View {
                     }
                 }
 
-                if let conflict = model.offlineRecoveryConflict {
+                if let conflict = offline.recoveryConflict {
                     Section("Offline recovery conflict") {
                         Text("The active workout is \(conflict.currentWorkoutID), but the recovered capture belongs to \(conflict.recoveredWorkoutID) with \(conflict.pendingOperationCount) pending operation(s).")
                             .font(.footnote)
@@ -292,7 +298,7 @@ struct TodayView: View {
                     }
                 }
 
-                if let error = model.offlinePersistenceError {
+                if let error = offline.persistenceError {
                     Section("Offline capture write failed") {
                         Text(error)
                             .font(.footnote)
@@ -300,7 +306,7 @@ struct TodayView: View {
                     }
                 }
 
-                if let error = model.offlineTelemetryError {
+                if let error = offline.telemetryError {
                     Section("Execution timing") {
                         Text(error)
                             .font(.footnote)
@@ -310,19 +316,19 @@ struct TodayView: View {
 
                 referenceSection(model)
 
-                if model.hasPendingOfflineCapture {
+                if offline.hasPendingCapture {
                     Section("Offline capture") {
                         Label(
-                            model.isOffline ? "Offline — saved on this phone" : "Pending server acknowledgement",
-                            systemImage: model.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
+                            offline.isOffline ? "Offline — saved on this phone" : "Pending server acknowledgement",
+                            systemImage: offline.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
                         )
                         .foregroundStyle(.orange)
-                        if let error = model.offlineSyncError {
+                        if let error = offline.syncError {
                             Text(error)
                                 .font(.footnote)
                                 .foregroundStyle(.red)
                         }
-                        if model.isSyncingOffline {
+                        if offline.isSyncing {
                             HStack {
                                 ProgressView()
                                 Text("Syncing…")
@@ -333,7 +339,7 @@ struct TodayView: View {
                             }
                             .disabled(model.isSaving)
                         }
-                        ForEach(model.pendingOfflineOperations) { operation in
+                        ForEach(offline.pendingOperations) { operation in
                             HStack {
                                 Text(operation.kind.label)
                                 Spacer()
@@ -572,14 +578,14 @@ struct TodayView: View {
     @ViewBuilder
     private var trainingContent: some View {
         if model.canWrite {
-            if model.offlineFinishPending {
+            if offline.finishPending {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Finished locally — waiting to sync", systemImage: "clock.badge.checkmark")
                         .foregroundStyle(.orange)
                     Text("The session is saved on this phone but is not server-confirmed yet.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    if model.isSyncingOffline {
+                    if offline.isSyncing {
                         HStack { ProgressView(); Text("Syncing…") }
                     } else {
                         Button("Sync now") {
@@ -618,8 +624,8 @@ struct TodayView: View {
                             Label("Request workout", systemImage: "play.circle")
                         }
                         .accessibilityIdentifier("start-workout")
-                        .disabled(model.isSaving || model.isOffline || model.hasPendingOfflineCapture)
-                        if model.isOffline || model.hasPendingOfflineCapture {
+                        .disabled(model.isSaving || offline.isOffline || offline.hasPendingCapture)
+                        if offline.isOffline || offline.hasPendingCapture {
                             Text("Requesting a workout requires the server.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -784,8 +790,8 @@ struct TodayView: View {
         }
         .buttonStyle(.borderless)
         .accessibilityIdentifier("replace-workout")
-        .disabled(model.isSaving || model.isOffline || model.hasPendingOfflineCapture)
-        if model.isOffline || model.hasPendingOfflineCapture {
+        .disabled(model.isSaving || offline.isOffline || offline.hasPendingCapture)
+        if offline.isOffline || offline.hasPendingCapture {
             Text("Replacing the workout requires the server.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

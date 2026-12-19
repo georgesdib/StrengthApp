@@ -47,6 +47,15 @@ for AppModel-owned state (for example `isSaving`). `SiriWriteIntents` and `Worko
 read the facade at call time and do not observe. Each later slice adds direct observation for the
 coordinator-owned properties it moves.
 
+**As landed in #28:** `OfflineCaptureCoordinator` owns the `OfflineCaptureStore`, loads it
+synchronously in its initializer, and owns the ten capture-backed `@Published` properties
+(`offlineCapture`, `offlineRecoveryError`, `offlineStorageLocked`, `offlinePersistenceError`,
+`offlineTelemetryError`, `offlineRecoveryConflict`, `isOffline`, `isSyncingOffline`,
+`offlineSyncError`, `pendingSetCorrections`). `AppModel` retains workout/plan/journal/drain state,
+supplies `OfflineCaptureCoordinatorHosting`, and keeps read-only computed facades;
+`credentials.capture` now points at the capture coordinator. Direct observation was added to the
+five named views and `RootView`; the two intent files use the facades.
+
 ## Capture-store ownership
 
 **Decision.** The offline capture coordinator (#28) is the sole owner of the `OfflineCaptureStore`
@@ -66,8 +75,10 @@ on the `AppModel` side:
    has one AppModel-side writer. **As landed in #27:** the coordinator calls `stampCaptureOwner`
    and `restoreOfflineStateFromCapture` through `CredentialCaptureBridging`, implemented by
    `AppModel`; `CredentialCoordinator` holds no `OfflineCaptureStore`. `AppModel`'s own
-   pairing/refresh stamping and `adoptCurrentCaptureOwnerIfSettled` stay direct AppModel calls
-   until #28 moves them to the capture coordinator.
+   pairing/refresh stamping and `adoptCurrentCaptureOwnerIfSettled` stayed direct AppModel calls
+   until #28. **As landed in #28:** `OfflineCaptureCoordinator` owns the store and implements
+   `CredentialCaptureBridging`; `credentials.capture` points to it, and
+   `reloadOfflineCaptureFromStore` / `currentOutboxOperations` are coordinator methods.
 4. `WatchHandoffInbox` is the one deliberate exception: it keeps its own store instance and
    appends/acknowledges at the WatchConnectivity boundary because a background wake can arrive
    before an `AppModel` exists (`WatchBackgroundBridge.start`). It never publishes UI state and
@@ -93,6 +104,9 @@ on the `AppModel` side:
    and the inbox hold a phone-side `OfflineCaptureStore`. **As landed in #27:**
    `CredentialCoordinator` owns credential/forget orchestration; `AppModel` still owns the capture
    store, `reloadOfflineCaptureFromStore` and `currentOutboxOperations`, as the table shows.
+   **As landed in #28:** `OfflineCaptureCoordinator` is the store owner and helper home;
+   `AppModel.offlineStore` is deleted and remaining capture mutations use the coordinator's
+   store-private transaction API until #29–#31 move them.
 
 ## Swift 6 isolation
 
@@ -135,6 +149,7 @@ reconciled with the slices under #22.
 
 ## Status
 
-Accepted 2026-12-19 for #22 (#26). #27 landed as the pilot on 2026-12-19 and the pattern held;
-#28 onwards follow this record. This record itself changes no production code; the pilot's
-implementation and ownership split are recorded in `OFFLINE-EXECUTION.md`.
+Accepted 2026-12-19 for #22 (#26). #27 landed as the pilot and #28 as the capture/recovery slice
+on 2026-12-19; the pattern held and #29 onwards follow this record. This record itself changes no
+production code; the landed implementation and ownership split are recorded in
+`OFFLINE-EXECUTION.md`.

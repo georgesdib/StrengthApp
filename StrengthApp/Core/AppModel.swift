@@ -51,7 +51,7 @@ enum AppTab: Hashable {
 /// Server responses remain authoritative. This model may cache and optimistically
 /// display captured work, but it does not compute prescriptions or training decisions.
 @MainActor
-final class AppModel: ObservableObject, CredentialCoordinatorHosting, CredentialCaptureBridging {
+final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCaptureCoordinatorHosting {
     /// Top-level app state: bootstrapping, unpaired, or paired with a server.
     enum Phase: Equatable {
         case loading
@@ -264,22 +264,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     ) ?? .standard {
         didSet { UserDefaults.standard.set(narrativeDetail.rawValue, forKey: "intelligence.narrative.detail") }
     }
-    @Published private(set) var offlineCapture: OfflineCapture?
-    @Published private(set) var offlineRecoveryError: OfflineCaptureStoreError?
-    /// The capture is intact but the phone is locked, so its data-protection key is unavailable.
-    /// This clears on the next activation, when the store can be read and migrated.
-    @Published private(set) var offlineStorageLocked = false
-    /// A locked write left the active-workout snapshot in memory newer than the file. The next
-    /// successful read must write this state instead of adopting the stale snapshot back.
-    private var offlineWorkoutWriteDeferred = false
-    @Published private(set) var offlinePersistenceError: String?
-    @Published private(set) var offlineTelemetryError: String?
-    @Published private(set) var offlineRecoveryConflict: OfflineRecoveryConflict?
-    @Published private(set) var isOffline = false
     /// When the last authoritative refresh succeeded, for the Today freshness row.
     @Published private(set) var lastRefreshAt: Date?
-    @Published private(set) var isSyncingOffline = false
-    @Published private(set) var offlineSyncError: String?
     @Published private(set) var exerciseCatalogue: [ExerciseOption] = []
     @Published private(set) var isLoadingExerciseCatalogue = false
     @Published private(set) var exerciseCatalogueError: String?
@@ -299,8 +285,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     @Published private(set) var referencePreparedAt: Date?
     /// Why the last reference download failed, shown instead of a vanished progress row.
     @Published private(set) var referenceDiagnostic: String?
-    /// Server set ids with a queued correction, so the row can say it is waiting to sync.
-    @Published private(set) var pendingSetCorrections: Set<Int> = []
     /// Why the last finished session was not written to Apple Health, keyed by that workout. The
     /// session is already committed to the server; this only explains the missing Health record.
     @Published private(set) var healthKitWorkoutNotice: HealthKitWorkoutNotice?
@@ -428,13 +412,15 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     private let tokens: TokenStoring
     private let store: PairedStore
     let watchPairing: WatchPairingCoordinator
-    /// Credential revocation and forget/restore orchestration (A1c #27). The capture-dependent
-    /// steps stay behind a bridge to this model until #28 owns the capture store.
+    /// Credential revocation and forget/restore orchestration (A1c #27). Its capture bridge is
+    /// wired to `offline`, the capture-store owner from #28.
     let credentials: CredentialCoordinator
+    /// Offline capture/queue and recovery coordinator (A1c #28). It owns the capture store and
+    /// capture-backed published state; views that render that state observe this coordinator.
+    let offline: OfflineCaptureCoordinator
     private let healthKit: any HealthKitBodyweightProviding
     private let healthKitActivity: any HealthKitActivityProviding
     private let healthKitDefaults: UserDefaults
-    private let offlineStore: OfflineCaptureStore
     private let pageSize = 50
     private var session: IOSSession?
     private var historyOffset = 0
@@ -513,31 +499,11 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         let activity = HealthKitActivityService(defaults: healthKitDefaults)
         let enabled = healthKitDefaults.bool(forKey: Self.healthKitDefaultsKey)
         let captureStore = offlineStore ?? OfflineCaptureStore()
+        let offlineCoordinator = OfflineCaptureCoordinator(
+            offlineStore: captureStore,
+            pairedStore: store
+        )
         let resolvedAutomation = automation ?? WorkoutAutomation.shared
-        let initialCapture: OfflineCapture?
-        let initialRecoveryError: OfflineCaptureStoreError?
-        let initialStorageLocked: Bool
-        do {
-            initialCapture = try captureStore.load()
-            initialRecoveryError = nil
-            initialStorageLocked = false
-        } catch OfflineCaptureStoreError.deviceLocked {
-            // A background wake can create the model while the phone is locked. An older build
-            // protected the file with the complete class, which cannot be opened in that state.
-            // Nothing is wrong with the data, so this must not look like a corrupt file: the next
-            // activation retries and migrates it.
-            initialCapture = nil
-            initialRecoveryError = nil
-            initialStorageLocked = true
-        } catch let error as OfflineCaptureStoreError {
-            initialCapture = nil
-            initialRecoveryError = error
-            initialStorageLocked = false
-        } catch {
-            initialCapture = nil
-            initialRecoveryError = .io(error.localizedDescription)
-            initialStorageLocked = false
-        }
         let apiClient = client ?? IOSAPIClient(journal: MutationJournal())
         let tokenStore = tokens ?? KeychainTokenStore()
         let watchPairing = WatchPairingCoordinator(
@@ -549,6 +515,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         self.tokens = tokenStore
         self.store = store
         self.watchPairing = watchPairing
+        self.offline = offlineCoordinator
         self.credentials = CredentialCoordinator(
             client: apiClient,
             tokens: tokenStore,
@@ -558,7 +525,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         self.healthKit = bodyweight
         self.healthKitActivity = activity
         self.healthKitDefaults = healthKitDefaults
-        self.offlineStore = captureStore
         self.exerciseCatalogueCache = exerciseCatalogueCache ?? ExerciseCatalogueCache()
         self.exerciseReferenceCache = exerciseReferenceCache ?? ExerciseReferenceCache()
         self.automation = resolvedAutomation
@@ -574,11 +540,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         self.awayServerText = store.awayServerURL ?? ""
         self.preferHome = store.preferHome
         self.pairingLabelText = store.device?.label ?? "iPhone"
-        self.offlineCapture = initialCapture
-        self.offlineRecoveryError = initialRecoveryError
-        self.offlineStorageLocked = initialStorageLocked
-        self.activeWorkout = initialCapture?.activeWorkout
-        if let cached = initialCapture?.cachedPlan, !cached.isExpired {
+        // Read the coordinator's synchronous load before any await so the active workout and
+        // cached plan are available immediately after `AppModel.init` (OfflineRecoveryTests).
+        self.activeWorkout = offlineCoordinator.capture?.activeWorkout
+        if let cached = offlineCoordinator.capture?.cachedPlan, !cached.isExpired {
             self.prescriptionState = .issued(cached.issued)
             self.planExecutionID = cached.executionId
             self.loadCatalogue = cached.loadCatalogue
@@ -631,8 +596,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             )
             activitySyncNeedsAttention = true
         }
+        offlineCoordinator.host = self
         credentials.host = self
-        credentials.capture = self
+        credentials.capture = offlineCoordinator
         restoreExerciseSession()
     }
 
@@ -644,37 +610,45 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         AppConfig.versionText
     }
 
-    var pendingOfflineOperations: [OfflineOperation] {
-        offlineCapture?.operations ?? []
-    }
+    // MARK: Offline capture facades (A1c #28)
 
-    var pendingOfflineCount: Int { pendingOfflineOperations.count }
+    /// The capture mirror owned by `offline`. Read-only facade for tests, intents and services;
+    /// views that render it observe `offline` directly.
+    var offlineCapture: OfflineCapture? { offline.capture }
+    /// Why the last capture read failed.
+    var offlineRecoveryError: OfflineCaptureStoreError? { offline.recoveryError }
+    /// Whether the capture is intact but temporarily unreadable while the phone is locked.
+    var offlineStorageLocked: Bool { offline.storageLocked }
+    /// A capture persistence failure that was not recoverable locally.
+    var offlinePersistenceError: String? { offline.persistenceError }
+    /// Why execution telemetry was not queued.
+    var offlineTelemetryError: String? { offline.telemetryError }
+    /// The unresolved recovery conflict, when the loaded capture and memory disagree.
+    var offlineRecoveryConflict: OfflineRecoveryConflict? { offline.recoveryConflict }
+    /// Whether the last authoritative read failed or unresolved offline work is waiting.
+    var isOffline: Bool { offline.isOffline }
+    /// Whether an outbox drain pass is running.
+    var isSyncingOffline: Bool { offline.isSyncing }
+    /// The latest outbox or recovery message.
+    var offlineSyncError: String? { offline.syncError }
+    /// Server set ids with a queued correction.
+    var pendingSetCorrections: Set<Int> { offline.pendingSetCorrections }
 
-    var hasPendingOfflineCapture: Bool { !pendingOfflineOperations.isEmpty }
+    /// The phone's queued operations from the capture coordinator's mirror.
+    var pendingOfflineOperations: [OfflineOperation] { offline.pendingOperations }
 
-    /// Saved work the server has definitively refused or that can no longer replay, which needs
-    /// the athlete's attention rather than another automatic attempt.
-    private var hasUnresolvedOfflineWork: Bool {
-        pendingOfflineOperations.contains {
-            $0.state == .conflict || $0.state == .failed || $0.state == .expired
-        }
-    }
+    /// How many queued operations are waiting in the outbox.
+    var pendingOfflineCount: Int { offline.pendingCount }
 
-    /// The durable capture contains work that must not be silently replaced: a running workout,
-    /// queued operations, an issued plan, optimistic plan changes or late-work identity.
-    private func captureContainsWork(_ capture: OfflineCapture) -> Bool {
-        capture.activeWorkout != nil
-            || !capture.operations.isEmpty
-            || capture.cachedPlan != nil
-            || !(capture.localExecutionChanges ?? []).isEmpty
-            || !(capture.removedServerSetIds ?? []).isEmpty
-            || capture.lastCompletedWorkoutId != nil
-    }
+    /// Whether any queued operation needs replay or acknowledgement.
+    var hasPendingOfflineCapture: Bool { offline.hasPendingCapture }
+
+    /// Saved work the server has definitively refused or that can no longer replay.
+    private var hasUnresolvedOfflineWork: Bool { offline.hasUnresolvedWork }
 
     /// Any durable offline work, including work quarantined for another server.
     var hasAnyPreservedCaptureWork: Bool {
-        hasPreservedJournal
-            || (offlineCapture.map(captureContainsWork) ?? false)
+        hasPreservedJournal || offline.hasCaptureWork
     }
 
     /// Preserved mutation-journal entries for this server identity.
@@ -684,29 +658,18 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
 
     /// True when the capture belongs to a different server than the current pairing. Such work
     /// is kept, never replayed or uploaded automatically.
-    var isOfflineCaptureQuarantined: Bool {
-        guard let capture = offlineCapture, captureContainsWork(capture),
-              let owner = capture.serverId, let current = store.serverId,
-              owner != current else { return false }
-        return true
-    }
+    var isOfflineCaptureQuarantined: Bool { offline.isQuarantined }
 
     /// Preserved work that belongs to the current server (or has no owner yet).
     var hasPreservedOfflineWork: Bool {
         hasAnyPreservedCaptureWork && !isOfflineCaptureQuarantined
     }
 
-    var hasValidCachedPlan: Bool {
-        guard let cached = offlineCapture?.cachedPlan else { return false }
-        return !cached.isExpired
-    }
+    var hasValidCachedPlan: Bool { offline.hasValidCachedPlan }
 
     /// A cached plan whose start window has closed cannot sync; it is kept only so the owner can
     /// see it and choose to discard it.
-    var hasExpiredCachedPlan: Bool {
-        guard let cached = offlineCapture?.cachedPlan else { return false }
-        return cached.isExpired
-    }
+    var hasExpiredCachedPlan: Bool { offline.hasExpiredCachedPlan }
 
     /// Work the owner would lose by discarding local capture or the mutation journal.
     var hasUnsyncedOfflineWork: Bool {
@@ -736,17 +699,13 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         return pairing
     }
 
-    var offlineRecoveryUnavailable: Bool { offlineRecoveryError != nil }
+    var offlineRecoveryUnavailable: Bool { offline.recoveryUnavailable }
 
-    var offlineRecoveryMessage: String? { offlineRecoveryError?.errorDescription }
+    var offlineRecoveryMessage: String? { offline.recoveryMessage }
 
-    var offlineFinishPending: Bool {
-        pendingOfflineOperations.contains {
-            $0.kind == .completeWorkout && $0.state == .pending
-        }
-    }
+    var offlineFinishPending: Bool { offline.finishPending }
 
-    var offlineCaptureActive: Bool { isOffline || hasPendingOfflineCapture }
+    var offlineCaptureActive: Bool { offline.captureActive }
 
     /// The session the phone can still accept work for: the live one, or the one it just
     /// finished while the watch may still be holding sets for it (review Finding 1).
@@ -1233,7 +1192,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             }
             guard self.lateSessionWorkoutId == workoutId else { return false }
             do {
-                self.offlineCapture = try self.offlineStore.perform { capture in
+                _ = try self.offline.perform { capture in
                     try OfflineCaptureStore.appendExecutionEvents(
                         events,
                         workoutId: workoutId,
@@ -1244,7 +1203,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 }
                 return true
             } catch {
-                self.offlineTelemetryError = self.message(for: error)
+                self.offline.setTelemetryError(self.message(for: error))
                 return false
             }
         }
@@ -1274,13 +1233,13 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         }
         watchPairing.outboxHoldsOperation = { [weak self] operationId in
             guard let self else { return false }
-            return self.currentOutboxOperations().contains {
+            return self.offline.currentOutboxOperations().contains {
                 $0.operationId == operationId
             }
         }
         watchPairing.outboxHasPendingWork = { [weak self] in
             guard let self else { return false }
-            return self.currentOutboxOperations().contains { $0.state == .pending }
+            return self.offline.currentOutboxOperations().contains { $0.state == .pending }
         }
         watchPairing.onHandoffOperationAccepted = { [weak self] in
             // Do not delay the watch acknowledgement on the drain; one follow-up pass picks up an
@@ -1304,7 +1263,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         }
         // The boundary-safe handoff inbox can append to the shared capture file before this model
         // (or its coordinator) is ready. Re-read once so those operations are in the first drain.
-        reloadOfflineCaptureFromStore()
+        offline.reloadOfflineCaptureFromStore()
         loadServerFields()
         updateServerAddressWarning()
         let configuration = store.serverConfiguration
@@ -1334,7 +1293,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         pairingLabelText = pairedDevice.label
         phase = .paired
         attachWatchCallbacks()
-        stampCaptureOwner(
+        offline.stampCaptureOwner(
             serverId: store.serverId,
             pairingDeviceId: pairedDevice.deviceID
         )
@@ -1342,7 +1301,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         // refresh fails and the locally cached session is all this launch has.
         ensureWorkoutCard()
         let refreshed = await refresh()
-        isOffline = !refreshed.succeeded || hasUnresolvedOfflineWork
+        offline.setOffline(!refreshed.succeeded || hasUnresolvedOfflineWork)
         // The refresh may be the first time a server-side active workout is visible here.
         ensureWorkoutCard()
         await recoverPendingMutations()
@@ -1494,11 +1453,11 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             if let session {
                 watchPairing.start(session: session, homeBaseURL: store.homeServerURL)
             }
-            stampCaptureOwner(
+            offline.stampCaptureOwner(
                 serverId: response.serverId,
                 pairingDeviceId: response.device.deviceId
             )
-            restoreOfflineStateFromCapture()
+            offline.restoreOfflineStateFromCapture()
             let refreshed = await refresh()
             await recoverPendingMutations()
             await syncOfflineCapture()
@@ -1697,7 +1656,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         }
         if changed || forceRefresh {
             let outcome = await refresh()
-            isOffline = !outcome.succeeded || hasUnresolvedOfflineWork
+            offline.setOffline(!outcome.succeeded || hasUnresolvedOfflineWork)
         }
     }
 
@@ -2156,7 +2115,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             if let serverId = newBootstrap.serverId {
                 store.serverId = serverId
                 if let device {
-                    stampCaptureOwner(
+                    offline.stampCaptureOwner(
                         serverId: serverId,
                         pairingDeviceId: device.deviceID
                     )
@@ -2173,7 +2132,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             await refreshPlanArea(newToday: newToday, session: session)
             let reconciled = reconcileActiveWorkout(newToday: newToday)
             _ = apply(.activeWorkoutChanged(reconciled))
-            isOffline = hasUnresolvedOfflineWork
+            offline.setOffline(hasUnresolvedOfflineWork)
             refreshFailedOnTransport = false
             offlineHint.noteSuccess()
             scheduleNudgeRefresh()
@@ -2181,7 +2140,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             errorMessage = nil
             return .success
         } catch {
-            isOffline = true
+            offline.setOffline(true)
             refreshFailedOnTransport = Self.isUnreachable(error)
             noteOfflineHint(for: error)
             if activeWorkout == nil, let cached = offlineCapture?.activeWorkout {
@@ -2279,11 +2238,15 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             let catalogue = loadCatalogue ?? offlineCapture?.cachedPlan?.loadCatalogue
             clearConsumedPlanState()
             if let catalogue {
-                offlineCapture = try? offlineStore.setActiveCatalogue(catalogue)
+                do {
+                    _ = try offline.setActiveCatalogue(catalogue)
+                } catch {
+                    offline.clearCaptureMirrorAfterFailedWrite()
+                }
             }
             activeWorkout = workout
             recoveryIssue = nil
-            persistActiveWorkout()
+            offline.persistActiveWorkout()
             // A watch workout started while the phone was visible gets its card straight away;
             // an existing card (for example one started from a rest notification) is left alone.
             if !WorkoutLiveActivityController.shared.hasActivity {
@@ -2302,7 +2265,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             activeWorkout = nil
             clearConsumedPlanState()
         }
-        persistActiveWorkout()
+        offline.persistActiveWorkout()
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.refresh()
@@ -2376,163 +2339,67 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         return .phone
     }
 
-    private func persistActiveWorkout() {
-        guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return }
-        guard activeWorkout != nil
-                || offlineCapture?.activeWorkout != nil
-                || !(offlineCapture?.operations.isEmpty ?? true) else {
-            return
-        }
-        do {
-            offlineCapture = try offlineStore.setActiveWorkout(activeWorkout)
-            offlinePersistenceError = nil
-            offlineStorageLocked = false
-            offlineWorkoutWriteDeferred = false
-        } catch OfflineCaptureStoreError.deviceLocked {
-            // Keep the in-memory workout: the next activation persists it once unlocked. A
-            // transient lock is not a write failure the owner must resolve.
-            offlineStorageLocked = true
-            offlineWorkoutWriteDeferred = true
-        } catch let error as OfflineCaptureStoreError {
-            offlinePersistenceError = error.errorDescription
-        } catch {
-            offlinePersistenceError = OfflineCaptureStoreError.io(
-                error.localizedDescription
-            ).errorDescription
-        }
-    }
-
-    /// Retry a failed initial recovery read. A successful read adopts the capture, but never
-    /// replaces an active workout that is already authoritative in memory.
+    /// Retry a failed initial recovery read through the coordinator. A successful read adopts the
+    /// capture, but never replaces an active workout that is already authoritative in memory.
     @discardableResult
     func retryOfflineRecovery() -> Bool {
-        do {
-            let recovered = try offlineStore.load()
-            offlineCapture = recovered
-            offlineRecoveryError = nil
-            offlineStorageLocked = false
-            if offlineWorkoutWriteDeferred {
-                // The lock stopped a start or finish from reaching the file. The in-memory
-                // workout is newer than the recovered snapshot, so write it instead of adopting
-                // the stale one (which would resurrect a workout finished while locked).
-                offlineWorkoutWriteDeferred = false
-                offlineRecoveryConflict = nil
-                persistActiveWorkout()
-                return true
-            }
-            if activeWorkout == nil {
-                offlineRecoveryConflict = nil
-                activeWorkout = recovered.activeWorkout
-                return true
-            }
-            if let currentID = activeWorkout?.workoutId,
-               let recoveredID = recovered.activeWorkout?.workoutId
-                    ?? recovered.operations.first?.workoutId,
-               currentID != recoveredID,
-               !recovered.operations.isEmpty {
-                offlineRecoveryConflict = OfflineRecoveryConflict(
-                    currentWorkoutID: currentID,
-                    recoveredWorkoutID: recoveredID,
-                    pendingOperationCount: recovered.operations.count
-                )
-                return true
-            }
-            offlineRecoveryConflict = nil
-            return true
-        } catch OfflineCaptureStoreError.deviceLocked {
-            offlineStorageLocked = true
-            return false
-        } catch let error as OfflineCaptureStoreError {
-            offlineRecoveryError = error
-            return false
-        } catch {
-            offlineRecoveryError = .io(error.localizedDescription)
-            return false
-        }
+        offline.retryOfflineRecovery()
     }
 
-    /// Resolve the loaded-capture/current-workout mismatch without silently replaying work
-    /// against the wrong workout. This discards only the recovered capture and keeps the
-    /// server-authoritative workout that is already in memory.
+    /// Resolve the loaded-capture/current-workout mismatch through the coordinator. This discards
+    /// only the recovered capture and keeps the server-authoritative workout already in memory.
     @discardableResult
     func keepCurrentWorkoutAndDiscardRecoveredWork() async -> Bool {
-        guard let current = activeWorkout, offlineRecoveryConflict != nil else {
-            return false
-        }
-        do {
-            try offlineStore.clear()
-        } catch let error as OfflineCaptureStoreError {
-            offlinePersistenceError = error.errorDescription
-            return false
-        } catch {
-            offlinePersistenceError = OfflineCaptureStoreError.io(
-                error.localizedDescription
-            ).errorDescription
-            return false
-        }
-        do {
-            offlineCapture = try offlineStore.load()
-            offlineRecoveryConflict = nil
-            offlineRecoveryError = nil
-            offlineTelemetryError = nil
-            activeWorkout = current
-            persistActiveWorkout()
-            await refresh()
-            return offlinePersistenceError == nil
-        } catch let error as OfflineCaptureStoreError {
-            offlineRecoveryError = error
-            return false
-        } catch {
-            offlineRecoveryError = .io(error.localizedDescription)
-            return false
-        }
+        await offline.keepCurrentWorkoutAndDiscardRecoveredWork()
     }
 
     /// Keep the recovered capture and make its workout the in-memory active workout. The next
     /// refresh still reconciles it with the server's authoritative state.
     @discardableResult
     func useRecoveredWorkoutAfterConflict() -> Bool {
-        guard offlineRecoveryConflict != nil,
-              let recovered = offlineCapture?.activeWorkout else {
-            return false
-        }
-        activeWorkout = recovered
-        offlineRecoveryConflict = nil
-        offlineTelemetryError = nil
-        return true
+        offline.useRecoveredWorkoutAfterConflict()
     }
 
-    /// Server-confirmed start/complete/abandon may clear the local capture only when recovery is
-    /// healthy. An unreadable file must not be overwritten by an automatic completion path.
-    /// Clears the capture once the server has confirmed the finish.
+    /// The coordinator's view of the AppModel-owned active workout for persistence and recovery.
+    var captureHostActiveWorkout: WorkoutDetail? {
+        get { activeWorkout }
+        set { activeWorkout = newValue }
+    }
+
+    /// Apply the AppModel-owned surfaces after the coordinator restores a capture.
     ///
-    /// - Parameter workoutId: when set, undelivered execution events for that workout survive the
-    ///   clear: the server accepts a late event for a finished session, and dropping the batch
-    ///   here lost a completion exactly when the finish succeeded (review P2 follow-up). The
-    ///   discard paths pass nothing and keep nothing.
-    private func clearOfflineCaptureAfterServerCompletion(
-        keepingExecutionEventsFor workoutId: String? = nil
-    ) {
-        guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return }
-        do {
-            try offlineStore.clear(keepingExecutionEventsFor: workoutId)
-        } catch let error as OfflineCaptureStoreError {
-            offlinePersistenceError = error.errorDescription
-            return
-        } catch {
-            offlinePersistenceError = OfflineCaptureStoreError.io(
-                error.localizedDescription
-            ).errorDescription
-            return
+    /// Quarantined work is kept on disk but not shown as the active server's workout. Preserved
+    /// pending mutations are refreshed for the live session either way.
+    func restoreCaptureBackedSurfaces(_ capture: OfflineCapture, quarantined: Bool) {
+        if quarantined {
+            activeWorkout = nil
+            if case .issued = prescriptionState { prescriptionState = .idle }
+            planExecutionID = nil
+            planIsFromCache = false
+            loadCatalogue = nil
+        } else {
+            activeWorkout = capture.activeWorkout
+            if loadCatalogue == nil {
+                loadCatalogue = capture.activeCatalogue ?? capture.cachedPlan?.loadCatalogue
+            }
+            if case .idle = prescriptionState,
+               let cached = capture.cachedPlan, !cached.isExpired {
+                prescriptionState = .issued(cached.issued)
+                planExecutionID = cached.executionId
+                loadCatalogue = cached.loadCatalogue ?? loadCatalogue
+                planIsFromCache = true
+            }
         }
-        do {
-            offlineCapture = try offlineStore.load()
-            offlinePersistenceError = nil
-        } catch let error as OfflineCaptureStoreError {
-            offlineRecoveryError = error
-        } catch {
-            offlineRecoveryError = .io(error.localizedDescription)
+        if let session {
+            pendingMutations = client.pendingMutations(
+                for: session, preservedServerId: store.serverId
+            )
         }
+    }
+
+    /// Refresh after an explicit recovery-conflict resolution, preserving the original flow.
+    func refreshAfterOfflineRecovery() async {
+        _ = await refresh()
     }
 
     private func acquireImportLock() async {
@@ -2633,7 +2500,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     @discardableResult
     func recordExecutionEvents(_ events: [ExecutionEvent]) -> Bool {
         guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else {
-            offlineTelemetryError = "Execution timing was not recorded because offline recovery needs attention."
+            offline.setTelemetryError("Execution timing was not recorded because offline recovery needs attention.")
             return false
         }
         guard !events.isEmpty, let activeWorkout else { return false }
@@ -2646,13 +2513,13 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             optimisticWorkout: activeWorkout
         )
         do {
-            offlineCapture = try offlineStore.recordMutation(mutation)
-            offlineSyncError = nil
-            offlineTelemetryError = nil
+            _ = try offline.recordMutation(mutation)
+            offline.setSyncError(nil)
+            offline.setTelemetryError(nil)
             scheduleOfflineDrain()
             return true
         } catch {
-            offlineSyncError = message(for: error)
+            offline.setSyncError(message(for: error))
             return false
         }
     }
@@ -2671,19 +2538,19 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     func queueCompletionsAfterFinish(_ events: [ExecutionEvent], workoutId: String) -> Bool {
         guard !events.isEmpty else { return true }
         do {
-            offlineCapture = try offlineStore.recordMutation(OfflineMutation(
+            _ = try offline.recordMutation(OfflineMutation(
                 operationId: nil,
                 workoutId: workoutId,
                 body: .executionEvents(events),
                 deviceId: captureDeviceID,
                 planWatermark: executionView?.watermark
             ))
-            offlineTelemetryError = nil
+            offline.setTelemetryError(nil)
             scheduleOfflineDrain()
             return true
         } catch {
-            offlineTelemetryError = "The completion timing could not be saved after the finish."
-            offlineSyncError = message(for: error)
+            offline.setTelemetryError("The completion timing could not be saved after the finish.")
+            offline.setSyncError(message(for: error))
             return false
         }
     }
@@ -3488,17 +3355,17 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             loadCatalogue: issued.loadCatalogue
         )
         do {
-            offlineCapture = try offlineStore.setCachedPlan(cached)
+            _ = try offline.setCachedPlan(cached)
         } catch {
-            offlinePersistenceError = message(for: error)
+            offline.setPersistenceError(message(for: error))
         }
     }
 
     private func clearCachedPlan() {
         do {
-            offlineCapture = try offlineStore.setCachedPlan(nil)
+            _ = try offline.setCachedPlan(nil)
         } catch {
-            offlinePersistenceError = message(for: error)
+            offline.setPersistenceError(message(for: error))
         }
         planExecutionID = nil
         loadCatalogue = nil
@@ -3567,8 +3434,12 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
            offlineCapture?.pairingDeviceId != session.deviceID,
            offlineCapture?.activeWorkout == nil,
            offlineCapture?.operations.isEmpty == true {
-            offlineCapture = try? offlineStore.perform { capture in
-                capture.pairingDeviceId = session.deviceID
+            do {
+                _ = try offline.perform { capture in
+                    capture.pairingDeviceId = session.deviceID
+                }
+            } catch {
+                offline.clearCaptureMirrorAfterFailedWrite()
             }
         }
         guard let executionID = issued.executionID ?? planExecutionID,
@@ -3612,8 +3483,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             optimisticWorkout: workout
         )
         do {
-            let capture = try offlineStore.recordMutation(mutation)
-            offlineCapture = capture
+            let capture = try offline.recordMutation(mutation)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
             prescriptionState = .idle
             // An offline start still has a local workout; the card needs no server round trip.
@@ -3651,8 +3521,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             planWatermark: executionView?.watermark
         )
         do {
-            let capture = try offlineStore.recordMutation(mutation)
-            offlineCapture = capture
+            let capture = try offline.recordMutation(mutation)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
             scheduleOfflineDrain()
             return true
@@ -3689,9 +3558,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             planWatermark: executionView?.watermark
         )
         do {
-            let capture = try offlineStore.recordMutation(mutation)
-            offlineCapture = capture
-            if body.setId > 0 { pendingSetCorrections.insert(body.setId) }
+            let capture = try offline.recordMutation(mutation)
+            if body.setId > 0 { offline.addPendingSetCorrection(body.setId) }
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
             scheduleOfflineDrain()
             return true
@@ -3727,9 +3595,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             planWatermark: executionView?.watermark
         )
         do {
-            let capture = try offlineStore.recordMutation(mutation)
-            offlineCapture = capture
-            pendingSetCorrections.remove(setId)
+            let capture = try offline.recordMutation(mutation)
+            offline.removePendingSetCorrection(setId)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
             scheduleOfflineDrain()
             return true
@@ -3762,8 +3629,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             planWatermark: executionView?.watermark
         )
         do {
-            let capture = try offlineStore.recordMutation(mutation)
-            offlineCapture = capture
+            let capture = try offline.recordMutation(mutation)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
             recordFormRating(body)
             scheduleOfflineDrain()
@@ -4170,8 +4036,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             optimisticChange: local
         )
         do {
-            let capture = try offlineStore.recordMutation(mutation)
-            offlineCapture = capture
+            let capture = try offline.recordMutation(mutation)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
             scheduleOfflineDrain()
             return true
@@ -4329,9 +4194,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
 
     private func persistLocalExecutionChanges(_ changes: [ExecutionChange]) {
         do {
-            offlineCapture = try offlineStore.setLocalExecutionChanges(changes)
+            _ = try offline.setLocalExecutionChanges(changes)
         } catch {
-            offlinePersistenceError = error.localizedDescription
+            offline.setPersistenceError(error.localizedDescription)
         }
     }
 
@@ -4614,8 +4479,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             planWatermark: executionView?.watermark
         )
         do {
-            let capture = try offlineStore.recordMutation(mutation)
-            offlineCapture = capture
+            _ = try offline.recordMutation(mutation)
             activeWorkout = nil
             mutationError = nil
             mutationFailureAmbiguous = false
@@ -4630,7 +4494,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
             activeExercises = []
             persistActiveExercises()
-            pendingSetCorrections = []
+            offline.clearPendingSetCorrections()
             clearConsumedPlanState()
             scheduleOfflineDrain()
             return true
@@ -4651,14 +4515,14 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         guard let workout = activeWorkout else { return false }
         let workoutID = workout.workoutId
         for operation in pendingOfflineOperations where operation.workoutId == workoutID {
-            _ = try? offlineStore.remove(operation.operationId)
+            _ = try? offline.remove(operation.operationId)
         }
         watchPairing.pushEndedWorkout(WatchSessionEnd(
             workoutID: workoutID,
             status: "abandoned"
         ))
         await automation.handle(.ended, sessionID: workoutID)
-        clearOfflineCaptureAfterServerCompletion()
+        offline.clearOfflineCaptureAfterServerCompletion()
         recoveryIssue = nil
         workoutRefreshGrace = false
         restTimer.dismiss()
@@ -5041,7 +4905,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         recoveryIssue = nil
         workoutRefreshGrace = false
         mutationError = nil
-        persistActiveWorkout()
+        offline.persistActiveWorkout()
         persistActiveExercises()
     }
 
@@ -5081,7 +4945,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     private func execute(_ effect: SessionEffect) {
         switch effect {
         case .persistActiveWorkout:
-            persistActiveWorkout()
+            offline.persistActiveWorkout()
         case .refreshPendingMutations:
             refreshPendingMutations()
         }
@@ -5150,10 +5014,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
 
     /// Remember a session this phone finished, so late work can still be accepted for it.
     private func rememberCompletedWorkout(_ workoutId: String) {
-        _ = try? offlineStore.perform { capture in
+        _ = try? offline.perform { capture in
             capture.lastCompletedWorkoutId = workoutId
         }
-        offlineCapture = try? offlineStore.load()
+        offline.refreshCaptureFromStore()
     }
 
     /// Hold a set for a session this phone already finished (review Finding 1).
@@ -5173,11 +5037,11 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 workoutId: workoutId,
                 body: .addSet(body),
                 createdAt: Date(),
-                localSetId: try offlineStore.nextLocalSetId(),
+                localSetId: try offline.nextLocalSetId(),
                 deviceId: captureDeviceID
             )
-            offlineCapture = try offlineStore.record(operation)
-            isOffline = true
+            _ = try offline.record(operation)
+            offline.setOffline(true)
             return true
         } catch {
             _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
@@ -5200,8 +5064,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 createdAt: Date(),
                 deviceId: captureDeviceID
             )
-            offlineCapture = try offlineStore.record(operation)
-            isOffline = true
+            _ = try offline.record(operation)
+            offline.setOffline(true)
             return true
         } catch {
             _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
@@ -5258,8 +5122,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             planWatermark: queued.planWatermark
         )
         do {
-            let capture = try offlineStore.recordMutation(mutation)
-            offlineCapture = capture
+            let capture = try offline.recordMutation(mutation)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
             scheduleOfflineDrain()
             return true
@@ -5291,10 +5154,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             planWatermark: executionView?.watermark
         )
         do {
-            let capture = try offlineStore.recordMutation(mutation)
-            offlineCapture = capture
+            let capture = try offline.recordMutation(mutation)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
-            isOffline = true
+            offline.setOffline(true)
             return true
         } catch {
             _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
@@ -5320,10 +5182,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             planWatermark: executionView?.watermark
         )
         do {
-            let capture = try offlineStore.recordMutation(mutation)
-            offlineCapture = capture
+            let capture = try offline.recordMutation(mutation)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
-            isOffline = true
+            offline.setOffline(true)
             return true
         } catch {
             _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
@@ -5358,10 +5219,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             planWatermark: executionView?.watermark
         )
         do {
-            let capture = try offlineStore.recordMutation(mutation)
-            offlineCapture = capture
+            let capture = try offline.recordMutation(mutation)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
-            isOffline = true
+            offline.setOffline(true)
             return true
         } catch {
             _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
@@ -5436,7 +5296,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 return .declined
             }
         } catch {
-            offlineSyncError = message(for: error)
+            offline.setSyncError(message(for: error))
             return .declined
         }
     }
@@ -5466,7 +5326,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     /// conflict instead of the stored receipt.
     private func markHandedOffOperationAttempted(_ operationId: String) {
         do {
-            offlineCapture = try offlineStore.markAttempted(operationId)
+            _ = try offline.markAttempted(operationId)
         } catch {
             // The operation may already have been acknowledged or removed.
         }
@@ -5480,12 +5340,12 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     /// acknowledgements already promised the watch, leaving the phone view inconsistent.
     private func quarantineWatchOperations(from deviceID: String) {
         guard !deviceID.isEmpty else { return }
-        guard currentOutboxOperations().contains(where: {
+        guard offline.currentOutboxOperations().contains(where: {
             $0.deviceId == deviceID && $0.state == .pending
         }) else { return }
         do {
             var quarantined = 0
-            let updated = try offlineStore.perform { capture in
+            _ = try offline.perform { capture in
                 for index in capture.operations.indices
                 where capture.operations[index].deviceId == deviceID
                     && capture.operations[index].state == .pending {
@@ -5498,12 +5358,11 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                     quarantined += 1
                 }
             }
-            offlineCapture = updated
             if quarantined > 0 {
-                offlineSyncError = "The Apple Watch credential was revoked; its unsent operations were stopped."
+                offline.setSyncError("The Apple Watch credential was revoked; its unsent operations were stopped.")
             }
         } catch {
-            offlineSyncError = message(for: error)
+            offline.setSyncError(message(for: error))
         }
     }
 
@@ -5520,15 +5379,15 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 // rather than having the phone's in-progress workout replaced.
                 return .declined
             }
-            offlineCapture = try offlineStore.record(entry, activeWorkout: current)
-            isOffline = true
+            _ = try offline.record(entry, activeWorkout: current)
+            offline.setOffline(true)
             return .held(current)
         }
         guard let plan = handoffStartPlan(for: operation, body: body) else {
             // The watch started from a plan this phone does not have cached. The operation is still
             // owned durably; the replay binds the server's workout before later sets and finish.
-            offlineCapture = try offlineStore.record(entry)
-            isOffline = true
+            _ = try offline.record(entry)
+            offline.setOffline(true)
             return .held(nil)
         }
         let workout = WorkoutDetail(
@@ -5546,10 +5405,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             ownerDeviceId: deviceID,
             planRevision: 0
         )
-        offlineCapture = try offlineStore.record(entry, activeWorkout: workout)
+        _ = try offline.record(entry, activeWorkout: workout)
         activeWorkout = workout
         if case .issued = prescriptionState { prescriptionState = .idle }
-        isOffline = true
+        offline.setOffline(true)
         ensureWorkoutCard()
         return .held(workout)
     }
@@ -5589,15 +5448,15 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         body: AddSetRequest,
         deviceID: String
     ) throws -> WatchPairingCoordinator.HeldReply {
-        let localSetId = try offlineStore.nextLocalSetId()
+        let localSetId = try offline.nextLocalSetId()
         guard var entry = handoffEntry(
             operation, deviceID: deviceID, localSetId: localSetId
         ), case .addSet = entry.body else { return .declined }
         // Match the live relay: the phone stamps the capturing watch device as the set's origin.
         entry.body = .addSet(body.withOriginDeviceId(deviceID))
         guard let workout = activeWorkout, workout.workoutId == operation.workoutId else {
-            offlineCapture = try offlineStore.record(entry)
-            isOffline = true
+            _ = try offline.record(entry)
+            offline.setOffline(true)
             return .held(nil)
         }
         let localSet = WorkoutSet(
@@ -5616,9 +5475,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             originDeviceId: body.originDeviceId
         )
         let updated = handoffWorkout(workout, sets: (workout.sets ?? []) + [localSet])
-        offlineCapture = try offlineStore.record(entry, activeWorkout: updated)
+        _ = try offline.record(entry, activeWorkout: updated)
         activeWorkout = updated
-        isOffline = true
+        offline.setOffline(true)
         return .held(updated)
     }
 
@@ -5630,9 +5489,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     ) throws -> WatchPairingCoordinator.HeldReply {
         guard !events.isEmpty else { return .held(nil) }
         guard let entry = handoffEntry(operation, deviceID: deviceID) else { return .declined }
-        offlineCapture = try offlineStore.record(entry)
-        offlineTelemetryError = nil
-        isOffline = true
+        _ = try offline.record(entry)
+        offline.setTelemetryError(nil)
+        offline.setOffline(true)
         return .held(nil)
     }
 
@@ -5647,8 +5506,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             operation, deviceID: deviceID, localFormId: localFormId
         ) else { return .declined }
         guard let workout = activeWorkout, workout.workoutId == operation.workoutId else {
-            offlineCapture = try offlineStore.record(entry)
-            isOffline = true
+            _ = try offline.record(entry)
+            offline.setOffline(true)
             return .held(nil)
         }
         let localForm = WorkoutForm(
@@ -5661,7 +5520,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         var forms = (workout.forms ?? []).filter { $0.exerciseId != body.exerciseId }
         forms.append(localForm)
         let updated = handoffWorkout(workout, forms: forms)
-        offlineCapture = try offlineStore.record(entry, activeWorkout: updated)
+        _ = try offline.record(entry, activeWorkout: updated)
         activeWorkout = updated
         // The wrist captured the rating, so the phone keeps it as the watch's value and does not
         // later append a competing phone rating for the same exercise.
@@ -5670,7 +5529,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         ) {
             persistActiveExercises()
         }
-        isOffline = true
+        offline.setOffline(true)
         return .held(updated)
     }
 
@@ -5688,8 +5547,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 && $0.state == .pending
         }) else { return .declined }
         if let workout = activeWorkout, workout.workoutId == operation.workoutId {
-            offlineCapture = try offlineStore.record(entry, activeWorkout: workout)
-            isOffline = true
+            _ = try offline.record(entry, activeWorkout: workout)
+            offline.setOffline(true)
             // The wrist finished the session, so it owns the Health record (D11); the phone must
             // not write a second one for the same completion when the end reached the watch.
             let handedOff = notifyWatchOfFinish(
@@ -5709,8 +5568,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             $0.kind == .start && $0.workoutId == operation.workoutId && $0.state == .pending
         }
         guard hasPendingStart else { return .declined }
-        offlineCapture = try offlineStore.record(entry)
-        isOffline = true
+        _ = try offline.record(entry)
+        offline.setOffline(true)
         return .held(nil)
     }
 
@@ -5724,14 +5583,14 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     ) throws -> WatchPairingCoordinator.HeldReply {
         guard let entry = handoffEntry(operation, deviceID: deviceID) else { return .declined }
         guard let workout = activeWorkout, workout.workoutId == operation.workoutId else {
-            offlineCapture = try offlineStore.record(entry)
-            isOffline = true
+            _ = try offline.record(entry)
+            offline.setOffline(true)
             return .held(nil)
         }
         guard let sets = workout.sets,
               let index = sets.firstIndex(where: { $0.setId == body.setId }) else {
-            offlineCapture = try offlineStore.record(entry)
-            isOffline = true
+            _ = try offline.record(entry)
+            offline.setOffline(true)
             return .held(workout)
         }
         var corrected = sets
@@ -5742,11 +5601,11 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             velocity: body.velocityMps
         )
         let updated = handoffWorkout(workout, sets: corrected)
-        offlineCapture = try offlineStore.record(entry, activeWorkout: updated)
+        _ = try offline.record(entry, activeWorkout: updated)
         activeWorkout = updated
         // Match the phone's own queued correction so the row shows it as pending.
-        pendingSetCorrections.insert(body.setId)
-        isOffline = true
+        offline.addPendingSetCorrection(body.setId)
+        offline.setOffline(true)
         return .held(updated)
     }
 
@@ -5761,16 +5620,16 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     ) throws -> WatchPairingCoordinator.HeldReply {
         guard let entry = handoffEntry(operation, deviceID: deviceID) else { return .declined }
         guard let workout = activeWorkout, workout.workoutId == operation.workoutId else {
-            offlineCapture = try offlineStore.record(entry)
-            isOffline = true
+            _ = try offline.record(entry)
+            offline.setOffline(true)
             return .held(nil)
         }
         let sets = (workout.sets ?? []).filter { $0.setId != body.setId }
         let updated = handoffWorkout(workout, sets: sets)
-        offlineCapture = try offlineStore.record(entry, activeWorkout: updated)
+        _ = try offline.record(entry, activeWorkout: updated)
         activeWorkout = updated
-        pendingSetCorrections.remove(body.setId)
-        isOffline = true
+        offline.removePendingSetCorrection(body.setId)
+        offline.setOffline(true)
         return .held(updated)
     }
 
@@ -5786,13 +5645,13 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         let activeBefore = activeWorkout
         let endsCurrentSession = activeBefore == nil
             || activeBefore?.workoutId == operation.workoutId
-        offlineCapture = try offlineStore.appendHandoffOperation(
+        _ = try offline.appendHandoffOperation(
             entry, clearingActiveWorkoutFor: operation.workoutId
         )
         WorkoutLiveActivityController.shared.endWorkout(operation.workoutId)
         if endsCurrentSession {
             activeWorkout = nil
-            pendingSetCorrections = []
+            offline.clearPendingSetCorrections()
             clearConsumedPlanState()
             restTimer.dismiss()
             activeExercises = []
@@ -5801,7 +5660,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             workoutRefreshGrace = false
             await automation.handle(.ended, sessionID: operation.workoutId)
         }
-        isOffline = true
+        offline.setOffline(true)
         return .held(nil)
     }
 
@@ -5813,23 +5672,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         forms: [WorkoutForm]? = nil
     ) -> WorkoutDetail {
         handoffWorkoutPreservingProvenance(workout, sets: sets, forms: forms)
-    }
-
-    /// The phone's outbox as the shared capture currently stores it. The background handoff inbox
-    /// writes the same file without an `AppModel`, so a handoff callback must not trust a possibly
-    /// stale in-memory mirror.
-    private func currentOutboxOperations() -> [OfflineOperation] {
-        (try? offlineStore.load())?.operations ?? pendingOfflineOperations
-    }
-
-    /// Re-reads the capture after another path may have appended to the shared file. The store is
-    /// the source of truth; the published mirror only reflects writes made through it. A read
-    /// failure leaves the mirror alone for the ordinary recovery path to report.
-    private func reloadOfflineCaptureFromStore() {
-        guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return }
-        if let snapshot = try? offlineStore.load() {
-            offlineCapture = snapshot
-        }
     }
 
     /// The next phone-local negative form id, avoiding the active view and any queued form.
@@ -5888,7 +5730,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
     private func performOfflineSyncPass() async {
         guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return }
         guard !isOfflineCaptureQuarantined else {
-            offlineSyncError = "Saved offline work belongs to a different server. Pair that server or discard it."
+            offline.setSyncError("Saved offline work belongs to a different server. Pair that server or discard it.")
             return
         }
         // A journaled write precedes any outbox operation that depends on it (a substitution
@@ -5906,13 +5748,13 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         guard !isSaving, let session else { return }
         // The background handoff inbox writes the same capture file without an `AppModel`; read
         // the store before deciding there is nothing to drain.
-        reloadOfflineCaptureFromStore()
+        offline.reloadOfflineCaptureFromStore()
         guard hasPendingOfflineCapture else { return }
-        isSyncingOffline = true
+        offline.setSyncing(true)
         // Keep a conflict summary visible across a pass that skips the conflicted entries.
-        offlineSyncError = pendingOfflineOperations.first(where: {
+        offline.setSyncError(pendingOfflineOperations.first(where: {
             $0.state == .conflict || $0.state == .failed || $0.state == .expired
-        })?.lastError
+        })?.lastError)
         defer { finishOfflineSyncPass() }
         do {
             // An offline start must bind the plan's execution id before any set references it.
@@ -5950,11 +5792,15 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 if operation.state == .failed || operation.state == .expired { continue }
                 if operation.state == .conflict { continue }
                 if sessionCompletedElsewhere, operation.kind == .completeWorkout {
-                    offlineCapture = try? offlineStore.updateState(
-                        operationId: operation.operationId,
-                        state: .conflict,
-                        error: "The workout is no longer active on the server, so this finish was not needed."
-                    )
+                    do {
+                        _ = try offline.updateState(
+                            operationId: operation.operationId,
+                            state: .conflict,
+                            error: "The workout is no longer active on the server, so this finish was not needed."
+                        )
+                    } catch {
+                        offline.clearCaptureMirrorAfterFailedWrite()
+                    }
                     continue
                 }
                 if sessionCompletedElsewhere, operation.kind == .abandon {
@@ -6001,8 +5847,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                         )
                     }
                 }
-                let claimed = try offlineStore.claimForSend(replayOperation.operationId)
-                offlineCapture = claimed.capture
+                let claimed = try offline.claimForSend(replayOperation.operationId)
                 let claimedOperation = claimed.operation
                 do {
                     if try await applyOfflineOperation(claimedOperation, session: session) {
@@ -6029,8 +5874,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 requestFollowUpDrain(since: snapshotIds)
             }
         } catch {
-            isOffline = true
-            offlineSyncError = message(for: error)
+            offline.setOffline(true)
+            offline.setSyncError(message(for: error))
         }
     }
 
@@ -6054,8 +5899,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         guard let queuedStart = pendingOfflineOperations.first(where: {
             $0.kind == .start && $0.isReplayable
         }) else { return true }
-        let claimed = try offlineStore.claimForSend(queuedStart.operationId)
-        offlineCapture = claimed.capture
+        let claimed = try offline.claimForSend(queuedStart.operationId)
         let start = claimed.operation
         guard case .start(let body) = start.body else { return true }
         let detail: WorkoutDetail
@@ -6078,7 +5922,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         }
         let catalogue = offlineCapture?.cachedPlan?.loadCatalogue
         let live = detail.status == "in_progress"
-        let updatedCapture = try offlineStore.perform { capture in
+        let updatedCapture = try offline.perform { capture in
             capture.operations.removeAll { $0.operationId == start.operationId }
             let projected = OfflineWorkoutProjection.applyingPending(
                 capture.operations, to: detail
@@ -6088,7 +5932,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             capture.cachedPlan = nil
             capture.localSetMappings = nil
         }
-        offlineCapture = updatedCapture
         activeWorkout = live ? updatedCapture.activeWorkout : nil
         if let catalogue { loadCatalogue = catalogue }
         planExecutionID = nil
@@ -6115,10 +5958,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         error: Error
     ) async {
         let reason = message(for: error)
-        _ = try? offlineStore.updateState(
+        _ = try? offline.updateState(
             operationId: start.operationId, state: .conflict, error: reason
         )
-        offlineCapture = try? offlineStore.load()
+        offline.refreshCaptureFromStore()
         if let api = error as? APIError, api.isAuthenticationFailure {
             handle(error)
         } else if let api = error as? APIError {
@@ -6142,12 +5985,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             }
         }
         if activeWorkout?.workoutId == start.workoutId {
-            if let updated = try? offlineStore.setActiveWorkout(nil) {
-                offlineCapture = updated
-            }
+            _ = try? offline.setActiveWorkout(nil)
             activeWorkout = nil
         }
-        offlineSyncError = reason
+        offline.setSyncError(reason)
         mutationError = reason
     }
 
@@ -6184,11 +6025,11 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         notingRemovedSetId: Int? = nil,
         notingLocalSetMapping: (localSetId: Int, serverSetId: Int)? = nil
     ) throws {
-        let pendingAbandon = currentOutboxOperations().contains {
+        let pendingAbandon = offline.currentOutboxOperations().contains {
             $0.kind == .abandon && $0.workoutId == updated.workoutId
         }
         let keepActive = updated.status == "in_progress" && !pendingAbandon
-        let capture = try offlineStore.acknowledge(
+        let capture = try offline.acknowledge(
             operationId,
             activeWorkout: keepActive ? updated : nil,
             notingRemovedSetId: notingRemovedSetId,
@@ -6205,11 +6046,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             let projected = OfflineWorkoutProjection.applyingPending(
                 capture.operations, to: updated
             )
-            offlineCapture = try offlineStore.setActiveWorkout(projected)
+            _ = try offline.setActiveWorkout(projected)
             activeWorkout = projected
             workoutRefreshGrace = true
         } else {
-            offlineCapture = capture
             if activeWorkout?.workoutId == updated.workoutId {
                 activeWorkout = nil
             }
@@ -6266,7 +6106,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 existing.append((set.exerciseId, setIndex))
             }
         }
-        for queued in currentOutboxOperations()
+        for queued in offline.currentOutboxOperations()
         where earlierAddSetIds.contains(queued.operationId) {
             guard queued.workoutId == operation.workoutId,
                   case .addSet(let queuedBody) = queued.body,
@@ -6299,7 +6139,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         operation: OfflineOperation
     ) throws {
         guard case .addSet(let body) = plan.operation.body else { return }
-        let updatedCapture = try offlineStore.perform { capture in
+        _ = try offline.perform { capture in
             guard let index = capture.operations.firstIndex(where: {
                 $0.operationId == operation.operationId
             }) else {
@@ -6315,7 +6155,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 capture.activeWorkout = handoffWorkout(current, sets: sets)
             }
         }
-        offlineCapture = updatedCapture
         if let localSetId = operation.localSetId,
            let current = activeWorkout,
            current.workoutId == operation.workoutId,
@@ -6348,7 +6187,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         case .start:
             // A start is handled before the server-active check above; reaching here means it
             // was already acknowledged and removed.
-            offlineCapture = try offlineStore.remove(operation.operationId)
+            _ = try offline.remove(operation.operationId)
             return false
         case .addSet(let body):
             let updated = try await client.addSet(
@@ -6380,7 +6219,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             executionView = response.execution
             removeLocalExecutionChange(operationId: operation.operationId)
             logPrefillVerification(response.execution)
-            offlineCapture = try offlineStore.acknowledge(
+            _ = try offline.acknowledge(
                 operation.operationId, activeWorkout: nil
             )
             if executionChangeRejection?.workoutID == operation.workoutId {
@@ -6398,7 +6237,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 journaling: false,
                 preservedPairingDeviceId: preservedCapturePairingID
             )
-            pendingSetCorrections.remove(body.setId)
+            offline.removePendingSetCorrection(body.setId)
             try acknowledgeOperation(operation.operationId, with: updated)
             pushExecutionToWatch()
             return false
@@ -6411,7 +6250,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 journaling: false,
                 preservedPairingDeviceId: preservedCapturePairingID
             )
-            pendingSetCorrections.remove(body.setId)
+            offline.removePendingSetCorrection(body.setId)
             try acknowledgeOperation(
                 operation.operationId, with: updated, notingRemovedSetId: body.setId
             )
@@ -6426,7 +6265,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 idempotencyKey: operation.operationId,
                 preservedPairingDeviceId: preservedCapturePairingID
             )
-            offlineCapture = try offlineStore.remove(operation.operationId)
+            _ = try offline.remove(operation.operationId)
             return false
         case .rateForm(let body):
             let updated = try await client.rateForm(
@@ -6449,7 +6288,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 journaling: false,
                 preservedPairingDeviceId: preservedCapturePairingID
             )
-            offlineCapture = try offlineStore.acknowledgeCompletion(operation.operationId)
+            _ = try offline.acknowledgeCompletion(operation.operationId)
             if activeWorkout?.workoutId == operation.workoutId {
                 activeWorkout = nil
             }
@@ -6459,7 +6298,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             WorkoutLiveActivityController.shared.endWorkout(operation.workoutId)
             let remaining = pendingOfflineOperations
             if remaining.isEmpty {
-                clearOfflineCaptureAfterServerCompletion()
+                offline.clearOfflineCaptureAfterServerCompletion()
                 // The clear removes the capture's last-completed identity; keep it so the watch
                 // can still hand over late work for the session it just finished.
                 rememberCompletedWorkout(operation.workoutId)
@@ -6471,7 +6310,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                 $0.kind == .executionEvents && $0.workoutId == operation.workoutId
             }
             if !remaining.isEmpty, !onlyOwedTelemetry {
-                offlineSyncError = "The workout finished on the server, but some local operations still need attention."
+                offline.setSyncError("The workout finished on the server, but some local operations still need attention.")
             }
             return !onlyOwedTelemetry
         case .abandon:
@@ -6511,7 +6350,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         let activeBefore = activeWorkout
         let endsCurrentSession = activeBefore == nil
             || activeBefore?.workoutId == operation.workoutId
-        offlineCapture = try offlineStore.perform { capture in
+        _ = try offline.perform { capture in
             capture.operations.removeAll { $0.operationId == operation.operationId }
             if capture.activeWorkout?.workoutId == operation.workoutId {
                 capture.activeWorkout = nil
@@ -6522,7 +6361,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         WorkoutLiveActivityController.shared.endWorkout(operation.workoutId)
         guard endsCurrentSession else { return }
         activeWorkout = nil
-        pendingSetCorrections = []
+        offline.clearPendingSetCorrections()
         clearConsumedPlanState()
         restTimer.dismiss()
         activeExercises = []
@@ -6541,11 +6380,15 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             let reason = replayFailureMessage(for: operation, error: error)
             let state: OfflineOperationState = operation.kind == .rateForm
                 ? .failed : .conflict
-            offlineCapture = try? offlineStore.updateState(
-                operationId: operation.operationId,
-                state: state,
-                error: reason
-            )
+            do {
+                _ = try offline.updateState(
+                    operationId: operation.operationId,
+                    state: state,
+                    error: reason
+                )
+            } catch {
+                offline.clearCaptureMirrorAfterFailedWrite()
+            }
             if operation.kind == .executionChange {
                 markLocalExecutionChange(operationId: operation.operationId, state: "rejected")
                 executionChangeRejection = ExecutionChangeRejection(
@@ -6556,20 +6399,20 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             if let api, api.isAuthenticationFailure {
                 handle(error)
             }
-            offlineSyncError = reason
+            offline.setSyncError(reason)
             mutationError = reason
             // Keep going: a definitive refusal for one entry says nothing about the next one, and
             // an idempotency conflict in particular is local to its own key.
             return false
         }
-        _ = try? offlineStore.updateState(
+        _ = try? offline.updateState(
             operationId: operation.operationId,
             state: .pending,
             error: message(for: error)
         )
-        offlineCapture = try? offlineStore.load()
-        isOffline = true
-        offlineSyncError = message(for: error)
+        offline.refreshCaptureFromStore()
+        offline.setOffline(true)
+        offline.setSyncError(message(for: error))
         scheduleOfflineRetry()
         return true
     }
@@ -6602,13 +6445,13 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
 
     /// Settle the published offline flags after a replay pass that made no terminal move.
     private func finishOfflineSync() {
-        offlineCapture = try? offlineStore.load()
-        adoptCurrentCaptureOwnerIfSettled()
+        offline.refreshCaptureFromStore()
+        offline.adoptCurrentCaptureOwnerIfSettled(session: session)
         if !hasPendingOfflineCapture {
             offlineRetryAttempt = 0
             offlineRetryTask?.cancel()
-            isOffline = false
-            offlineSyncError = nil
+            offline.setOffline(false)
+            offline.setSyncError(nil)
             return
         }
         let unresolved = pendingOfflineOperations.filter {
@@ -6616,19 +6459,19 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         }
         guard unresolved.isEmpty else {
             if offlineSyncError == nil {
-                offlineSyncError = unresolved.compactMap(\.lastError).first
+                offline.setSyncError(unresolved.compactMap(\.lastError).first)
             }
-            isOffline = true
+            offline.setOffline(true)
             return
         }
         if offlineSyncError == nil {
-            isOffline = false
+            offline.setOffline(false)
         }
     }
 
     /// Release the single-flight replay flag; the drain loop decides whether another pass runs.
     private func finishOfflineSyncPass() {
-        isSyncingOffline = false
+        offline.setSyncing(false)
     }
 
     func retryOfflineOperation(_ operationId: String) async -> Bool {
@@ -6639,12 +6482,12 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             return false
         }
         do {
-            offlineCapture = try offlineStore.updateState(
+            _ = try offline.updateState(
                 operationId: operationId,
                 state: .pending,
                 error: nil
             )
-            offlineSyncError = nil
+            offline.setSyncError(nil)
             await syncOfflineCapture()
             return true
         } catch {
@@ -6699,7 +6542,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             if case .executionChange = operation.body {
                 // falls through to the normal removal below
             } else {
-                offlineSyncError = "This belongs to the workout on this phone. Finish the workout, or discard the workout as a whole."
+                offline.setSyncError("This belongs to the workout on this phone. Finish the workout, or discard the workout as a whole.")
                 return false
             }
         }
@@ -6720,17 +6563,14 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             if case .executionChange = operation.body {
                 removeLocalExecutionChange(operationId: operationId)
             }
-            _ = try offlineStore.remove(operationId)
+            _ = try offline.remove(operationId)
             if let updated {
-                offlineCapture = try offlineStore.setActiveWorkout(updated)
+                _ = try offline.setActiveWorkout(updated)
                 activeWorkout = updated
             } else {
-                offlineCapture = try offlineStore.load()
+                _ = try offline.loadFromStore()
             }
-            if !hasPendingOfflineCapture {
-                isOffline = false
-                offlineSyncError = nil
-            }
+            offline.clearSyncStatusIfQueueEmpty()
             return true
         } catch {
             mutationError = message(for: error)
@@ -6740,32 +6580,26 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
 
     func discardAllOfflineCapture() async -> Bool {
         do {
-            try offlineStore.clear()
+            _ = try offline.clear()
         } catch let error as OfflineCaptureStoreError {
-            offlinePersistenceError = error.errorDescription
+            offline.setPersistenceError(error.errorDescription)
             mutationError = message(for: error)
             return false
         } catch {
-            offlinePersistenceError = OfflineCaptureStoreError.io(
+            offline.setPersistenceError(OfflineCaptureStoreError.io(
                 error.localizedDescription
-            ).errorDescription
+            ).errorDescription)
             mutationError = message(for: error)
             return false
         }
         do {
-            offlineCapture = try offlineStore.load()
-            offlineRecoveryError = nil
-            offlinePersistenceError = nil
-            offlineRecoveryConflict = nil
-            offlineTelemetryError = nil
+            _ = try offline.loadFromStore()
+            offline.resetStatusAfterExplicitDiscard()
             activeWorkout = nil
-            offlineSyncError = nil
-            isOffline = false
             prescriptionState = .idle
             planExecutionID = nil
             planIsFromCache = false
             loadCatalogue = nil
-            pendingSetCorrections = []
             if let session { client.discardAll(for: session) }
             client.discardAllPreserved(serverId: nil)
             pendingMutations = []
@@ -6775,11 +6609,11 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
             await refresh()
             return true
         } catch let error as OfflineCaptureStoreError {
-            offlineRecoveryError = error
+            offline.setRecoveryError(error)
             mutationError = message(for: error)
             return false
         } catch {
-            offlineRecoveryError = .io(error.localizedDescription)
+            offline.setRecoveryError(.io(error.localizedDescription))
             mutationError = message(for: error)
             return false
         }
@@ -6811,14 +6645,14 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
                     $0.formId != localFormId
                 })
             }
-            _ = try offlineStore.cancel(operationId)
+            _ = try offline.cancel(operationId)
             if let updated {
-                offlineCapture = try offlineStore.setActiveWorkout(updated)
+                _ = try offline.setActiveWorkout(updated)
                 activeWorkout = updated
             } else {
-                offlineCapture = try offlineStore.load()
+                _ = try offline.loadFromStore()
             }
-            if !hasPendingOfflineCapture { isOffline = false }
+            if !hasPendingOfflineCapture { offline.setOffline(false) }
             mutationError = nil
             return true
         } catch {
@@ -6910,18 +6744,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         )
     }
 
-    /// Records a confirmed removal in the capture, so a relaunch still tells the watch to drop the
-    /// row. The live push carries the id even when this write fails.
-    private func noteRemovedSetId(_ setId: Int, workout: WorkoutDetail) {
-        do {
-            offlineCapture = try offlineStore.noteRemovedServerSetIds(
-                [setId], activeWorkout: workout
-            )
-        } catch {
-            offlinePersistenceError = error.localizedDescription
-        }
-    }
-
     /// A new mutation may proceed only when there is no unresolved operation, or when this is
     /// the exact operation being retried. This keeps the journal bounded and ordered.
     private func permitsMutation(kind: MutationKind, operationId: String) -> Bool {
@@ -7004,94 +6826,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, Credential
         phase = .pairing
         errorMessage = nil
         pairingError = message
-    }
-
-    /// Stamp the capture with its server/pairing while it is empty or unowned. Never overwrites
-    /// work that belongs to another server or pairing.
-    func stampCaptureOwner(serverId: String?, pairingDeviceId: String?) {
-        guard let serverId, !serverId.isEmpty,
-              let pairingDeviceId, !pairingDeviceId.isEmpty else { return }
-        do {
-            let capture = try offlineStore.load()
-            let hasWork = captureContainsWork(capture)
-            let shouldStamp: Bool
-            if capture.serverId == nil {
-                shouldStamp = true
-            } else if capture.serverId == serverId {
-                shouldStamp = capture.pairingDeviceId == nil
-                    || (!hasWork && capture.pairingDeviceId != pairingDeviceId)
-            } else {
-                // Another server's work is quarantined; only an empty capture may switch owner.
-                shouldStamp = !hasWork
-            }
-            guard shouldStamp,
-                  capture.serverId != serverId || capture.pairingDeviceId != pairingDeviceId else {
-                return
-            }
-            offlineCapture = try offlineStore.perform { capture in
-                capture.serverId = serverId
-                capture.pairingDeviceId = pairingDeviceId
-            }
-        } catch {
-            offlinePersistenceError = message(for: error)
-        }
-    }
-
-    /// Rebuild the in-memory workout/plan surfaces from the preserved capture without touching
-    /// disk. Quarantined work is kept on disk but not shown as the active server's workout.
-    func restoreOfflineStateFromCapture() {
-        do {
-            let capture = try offlineStore.load()
-            offlineCapture = capture
-            if isOfflineCaptureQuarantined {
-                activeWorkout = nil
-                if case .issued = prescriptionState { prescriptionState = .idle }
-                planExecutionID = nil
-                planIsFromCache = false
-                loadCatalogue = nil
-            } else {
-                activeWorkout = capture.activeWorkout
-                if loadCatalogue == nil {
-                    loadCatalogue = capture.activeCatalogue ?? capture.cachedPlan?.loadCatalogue
-                }
-                if case .idle = prescriptionState,
-                   let cached = capture.cachedPlan, !cached.isExpired {
-                    prescriptionState = .issued(cached.issued)
-                    planExecutionID = cached.executionId
-                    loadCatalogue = cached.loadCatalogue ?? loadCatalogue
-                    planIsFromCache = true
-                }
-            }
-            if let session {
-                pendingMutations = client.pendingMutations(
-                    for: session, preservedServerId: store.serverId
-                )
-            }
-        } catch let error as OfflineCaptureStoreError {
-            offlineRecoveryError = error
-        } catch {
-            offlineRecoveryError = .io(error.localizedDescription)
-        }
-    }
-
-    /// Once preserved work has completely settled, let the current pairing own the now-empty
-    /// capture so subsequent work uses the new pairing without a preserved-replay header.
-    private func adoptCurrentCaptureOwnerIfSettled() {
-        guard let session, let serverId = store.serverId,
-              let capture = offlineCapture,
-              capture.serverId == serverId,
-              capture.pairingDeviceId != session.deviceID,
-              capture.activeWorkout == nil,
-              capture.operations.isEmpty,
-              capture.cachedPlan == nil,
-              (capture.localExecutionChanges ?? []).isEmpty else { return }
-        do {
-            offlineCapture = try offlineStore.perform { capture in
-                capture.pairingDeviceId = session.deviceID
-            }
-        } catch {
-            offlinePersistenceError = message(for: error)
-        }
     }
 
     /// Clear every authenticated read that belonged to the old pairing.

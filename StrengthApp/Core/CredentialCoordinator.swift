@@ -29,13 +29,12 @@ protocol CredentialCoordinatorHosting: AnyObject {
     func finishCredentialForget(message: String?)
 }
 
-/// The capture-dependent steps the credential flow runs while `AppModel` still owns the
-/// `OfflineCaptureStore` in the #27 pilot.
+/// The capture-dependent steps the credential flow runs.
 ///
 /// Only the two steps the credential flow actually calls live here: stamping the owner before
-/// revocation and restoring the capture-backed surfaces after a forget. #28 moves these steps to
-/// `OfflineCaptureCoordinator` and rewires this interface to it, so the credential coordinator
-/// never holds the store in this slice.
+/// revocation and restoring the capture-backed surfaces after a forget. Since #28 this interface
+/// is implemented by `OfflineCaptureCoordinator`, so the credential coordinator never holds the
+/// store.
 @MainActor
 protocol CredentialCaptureBridging: AnyObject {
     /// Stamp the capture with its server and pairing identity while it is empty or unowned.
@@ -64,7 +63,7 @@ final class CredentialCoordinator: ObservableObject {
 
     /// AppModel-owned state and reset hooks; wired by `AppModel` after initialization.
     weak var host: (any CredentialCoordinatorHosting)?
-    /// Capture-dependent steps; wired to `AppModel` in #27 and to the capture coordinator in #28.
+    /// Capture-dependent steps; wired to `OfflineCaptureCoordinator` since #28.
     weak var capture: (any CredentialCaptureBridging)?
 
     /// Creates the coordinator with the shared client, credential store and watch pairing.

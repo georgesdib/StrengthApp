@@ -5,7 +5,14 @@ import StrengthCore
 /// the exercises before consuming the plan.
 struct PrescriptionPreviewView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var offline: OfflineCaptureCoordinator
     var onStarted: () -> Void
+
+    init(model: AppModel, onStarted: @escaping () -> Void) {
+        _model = ObservedObject(wrappedValue: model)
+        _offline = ObservedObject(wrappedValue: model.offline)
+        self.onStarted = onStarted
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var startKey = UUID().uuidString.lowercased()
@@ -282,8 +289,8 @@ struct PrescriptionPreviewView: View {
             .accessibilityIdentifier("preview-start")
             .disabled(
                 model.isSaving
-                    || model.hasPendingOfflineCapture
-                    || (model.isOffline && issued.executionID == nil)
+                    || offline.hasPendingCapture
+                    || (offline.isOffline && issued.executionID == nil)
                     || issued.plan.blockedByConstraintVeto
             )
             // The constraint veto is reported first because no other reason can override it.
@@ -291,15 +298,15 @@ struct PrescriptionPreviewView: View {
                 Text("Starting is refused: a constraint recorded since this plan was issued forbids part of it.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else if model.hasPendingOfflineCapture {
+            } else if offline.hasPendingCapture {
                 Text("Resolve the pending capture before starting.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else if model.isOffline && issued.executionID != nil {
+            } else if offline.isOffline && issued.executionID != nil {
                 Text("Offline. The start is saved and binds the plan's execution id when the server is reachable.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            } else if model.isOffline {
+            } else if offline.isOffline {
                 Text("Starting requires the server for this plan.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

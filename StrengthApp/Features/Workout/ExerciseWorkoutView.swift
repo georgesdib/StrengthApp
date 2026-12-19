@@ -5,6 +5,7 @@ import StrengthCore
 /// Prescribed loads and targets are the server's; the screen only captures what was performed.
 struct ExerciseWorkoutView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var offline: OfflineCaptureCoordinator
     let exerciseId: String
     let planIndex: Int?
     /// The execution row when the caller already has it (a substitution or an addition).
@@ -33,6 +34,23 @@ struct ExerciseWorkoutView: View {
     /// The instant the log sheet's first edit marked the end of this set. The rest starts there
     /// (so the entry itself is rest) and is finalised by the save.
     @State private var provisionalRestAnchor: Date?
+
+    init(
+        model: AppModel,
+        exerciseId: String,
+        planIndex: Int?,
+        row: ExecutionRow? = nil,
+        substitutesPlanItemIndex: Int? = nil,
+        drafts: WorkoutDraftStore
+    ) {
+        _model = ObservedObject(wrappedValue: model)
+        _offline = ObservedObject(wrappedValue: model.offline)
+        self.exerciseId = exerciseId
+        self.planIndex = planIndex
+        self.row = row
+        self.substitutesPlanItemIndex = substitutesPlanItemIndex
+        _drafts = ObservedObject(wrappedValue: drafts)
+    }
 
     private var workout: WorkoutDetail? { model.activeWorkout }
 
@@ -150,11 +168,11 @@ struct ExerciseWorkoutView: View {
 
     var body: some View {
         Form {
-            if model.offlineCaptureActive {
+            if offline.captureActive {
                 Section {
                     Label(
-                        model.isOffline ? "Offline — sets are saved on this phone" : "Pending server acknowledgement",
-                        systemImage: model.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
+                        offline.isOffline ? "Offline — sets are saved on this phone" : "Pending server acknowledgement",
+                        systemImage: offline.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
                     )
                     .foregroundStyle(.orange)
                 }
@@ -296,7 +314,7 @@ struct ExerciseWorkoutView: View {
                                         .font(.caption)
                                         .foregroundStyle(.orange)
                                 } else if let setId = set.setId,
-                                          model.pendingSetCorrections.contains(setId) {
+                                          offline.pendingSetCorrections.contains(setId) {
                                     Text("Correction waiting")
                                         .font(.caption)
                                         .foregroundStyle(.orange)
@@ -445,7 +463,7 @@ struct ExerciseWorkoutView: View {
                         .foregroundStyle(.secondary)
                 }
             } else if model.exerciseHistoryError != nil {
-                if model.isOffline {
+                if offline.isOffline {
                     Text("History is unavailable while offline.")
                         .foregroundStyle(.secondary)
                 } else {
@@ -578,7 +596,7 @@ struct ExerciseWorkoutView: View {
         } else if setId < 0 {
             saved = model.correctPendingSet(localSetId: setId, body: corrected)
             if !saved, set.originDeviceId != nil,
-               !model.pendingOfflineOperations.contains(where: {
+               !offline.pendingOperations.contains(where: {
                    $0.localSetId == setId && $0.kind == .addSet
                }) {
                 // It is not a queued phone add and the map has no server id: the set exists only
@@ -830,8 +848,8 @@ struct ExerciseWorkoutView: View {
         if !model.endExercise(planItemIndex: planIdentity, exerciseId: exerciseId) {
             // The completion was not durably recorded, so the visit stays open and the athlete
             // can end it again. Closing the sheet would hide the exercise that is still running.
-            endError = model.offlineTelemetryError
-                ?? model.offlineSyncError
+            endError = offline.telemetryError
+                ?? offline.syncError
                 ?? "The exercise end could not be saved. Try again."
             return
         }

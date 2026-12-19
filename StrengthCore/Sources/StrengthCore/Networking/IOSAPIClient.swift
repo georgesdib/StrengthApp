@@ -559,7 +559,8 @@ public final class IOSAPIClient {
 
     public func mintWatch(
         session: IOSSession,
-        label: String = "Apple Watch"
+        label: String = "Apple Watch",
+        idempotencyKey: String = UUID().uuidString.lowercased()
     ) async throws -> WatchMintResponse {
         let cleanLabel = try Self.normalizeLabel(label, defaultLabel: "Apple Watch")
         var request = URLRequest(url: try url(path: "api/ios/v1/devices/watch", query: [], baseURL: session.baseURL))
@@ -569,6 +570,7 @@ public final class IOSAPIClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(session.token)", forHTTPHeaderField: "Authorization")
+        request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
         request.httpBody = try encoder.encode(WatchMintRequest(label: cleanLabel))
         let (data, response) = try await performNoRetry(request)
         try validate(response, data: data)

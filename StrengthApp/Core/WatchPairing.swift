@@ -858,8 +858,23 @@ final class WatchPairingCoordinator: ObservableObject {
         retryAttempts = 0
         autoMintAttempts = 0
         configRebaselineAttempts = 0
+        store.watchMintIdempotencyKey = nil
         errorMessage = nil
         updatePhase()
+    }
+
+    /// The Idempotency-Key for the current watch-mint attempt.
+    ///
+    /// Reusing the key across a lost 201 lets the server replay the original watch credential
+    /// instead of revoking it and minting a replacement. The key persists until the credential
+    /// is adopted or the pairing is forgotten.
+    private func mintIdempotencyKey() -> String {
+        if let existing = store.watchMintIdempotencyKey, !existing.isEmpty {
+            return existing
+        }
+        let key = UUID().uuidString.lowercased()
+        store.watchMintIdempotencyKey = key
+        return key
     }
 
     func pair() async {
@@ -888,7 +903,9 @@ final class WatchPairingCoordinator: ObservableObject {
             updatePhase()
         }
         do {
-            let minted = try await client.mintWatch(session: session)
+            let minted = try await client.mintWatch(
+                session: session, idempotencyKey: mintIdempotencyKey()
+            )
             await adopt(minted: minted, manual: true)
         } catch {
             errorMessage = message(for: error)
@@ -977,6 +994,7 @@ final class WatchPairingCoordinator: ObservableObject {
         )
         link = next
         store.watchLink = next
+        store.watchMintIdempotencyKey = nil
         pendingToken = minted.token
         if manual {
             retryAttempts = 0
@@ -1072,7 +1090,9 @@ final class WatchPairingCoordinator: ObservableObject {
             updatePhase()
         }
         do {
-            let minted = try await client.mintWatch(session: session)
+            let minted = try await client.mintWatch(
+                session: session, idempotencyKey: mintIdempotencyKey()
+            )
             guard isActive else { return }
             await adopt(minted: minted, manual: false)
         } catch {

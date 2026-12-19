@@ -24,6 +24,11 @@ watch relay error-fidelity/conflict and live-relay gating/revocation fixes (auto
 verification, 2026-12-19). See the [offline execution guide](docs/technical/OFFLINE-EXECUTION.md)
 and the [device acceptance records](DEVICE-ACCEPTANCE.md).
 
+Release versions match annotated `vMAJOR.MINOR` tags on `main`: `MARKETING_VERSION` is `2.2`
+(the latest release, `v2.2`) and is raised to the next `X.Y` at release prep. Device installs keep
+the scripted watch build number as `CFBundleVersion`. See
+[docs/operations/RELEASING.md](docs/operations/RELEASING.md).
+
 A small native SwiftUI client for the owner's local `strength-coach` server. Phase 2 adds the
 online strength workflow: a server-issued prescription, start-by-id, active workout set logging
 (including optional manual mean velocity), form ratings, completion/abandon and the Progress
@@ -60,6 +65,7 @@ available.
 - [docs/agent/AGENT-WORKFLOWS.md](docs/agent/AGENT-WORKFLOWS.md) — build, test, CI and completion procedures.
 - [docs/agent/AGENT-LIVE-TESTS.md](docs/agent/AGENT-LIVE-TESTS.md) — disposable live-server UI acceptance.
 - [docs/agent/AGENT-CONTRACTS.md](docs/agent/AGENT-CONTRACTS.md) — server authority and API contract rules.
+- [docs/operations/RELEASING.md](docs/operations/RELEASING.md) — version fields, release tags and the release procedure.
 - [Canonical iOS client phase plan](https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md) — phased plan, architecture invariants and rollback gates.
 
 ## User guide
@@ -307,9 +313,9 @@ PROFILE_RESIGN_HOURS=0 ./scripts/install-iphone.sh   # never force the clean re-
 ```
 
 The standard install is `./scripts/install-phone-and-watch.sh` with the phone unlocked and nearby
-and the watch on its charger: it builds Release with the scripted version and stamps, checks the
+and the watch on its charger: it builds Release with the scripted build number and stamps, checks the
 embedded profiles, and installs only the side whose identity changed. Do not install with an Xcode
-Run — the project defaults produce version 1 and stamp `dev`, a downgrade the phone's Watch app
+Run — the project defaults produce build number 1 and stamp `dev`, a downgrade the phone's Watch app
 ignores. After installing, check Settings → Apple Watch (Installed, Reachable, Watch build `w…`,
 Plan push), the watch app's Settings → Build, and Today → Server. See `docs/SIGNING.md` for the
 companion-registry rule, the free-profile limit on Watch-app installs, and the uninstall flag.
@@ -330,7 +336,7 @@ Four failure modes that are environmental rather than code:
   plausible and never works. Use `./scripts/install-watch.sh` — `devicectl` accepts the
   free-profile bundle — and expect the Watch app to keep listing it as not installed. With a paid
   team the companion does install, but only when the phone embeds a **strictly newer** version
-  than the wrist (or the wrist has no copy), and an Xcode Run (version 1 / stamp `dev`) is a
+  than the wrist (or the wrist has no copy), and an Xcode Run (build number 1 / stamp `dev`) is a
   downgrade that registry ignores. `./scripts/install-watch.sh --uninstall` removes the wrist
   copy.
 - **"Test crashed with signal kill before establishing connection"** means the simulator session
@@ -433,12 +439,13 @@ workarounds for shells whose sandbox denies what the toolchain expects.
 
 ## Continuous integration
 
-[`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml) runs on every push to `main`,
-on pull requests targeting `main`, and on manual dispatch. A GitHub-hosted `xcode-27` runner
+[`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml) runs on every push to `main` and to
+release tags `v*`, on pull requests targeting `main`, and on manual dispatch. A GitHub-hosted `xcode-27` runner
 selects Xcode 27.3, then builds the app and runs the `StrengthAppTests` unit-test target on a
 simulator. It prefers iPhone 18 Pro and Apple Watch Ultra 4, falling back to the first available
 iPhone/Apple Watch when those devices are absent. UI tests are excluded: they need a live server,
-a one-use pairing code and seeded data, none of which belong in CI.
+a one-use pairing code and seeded data, none of which belong in CI. The gate also runs
+`scripts/version.sh --check`, so on a tagged commit the release tag must match `MARKETING_VERSION`.
 
 The same work is one local command:
 

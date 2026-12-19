@@ -99,6 +99,8 @@ A new document goes in its shelf directory. [`scripts/check-docs-taxonomy.sh`](.
 
 ## Operations
 
+- [RELEASING.md](operations/RELEASING.md) — version fields, the `vX.Y` release tag rule and the
+  release procedure.
 - [SIGNING.md](operations/SIGNING.md) — development signing, the weekly renewal and the exact fix for
   lapsed or broken signing.
 - [AGENT-WORKFLOWS.md](agent/AGENT-WORKFLOWS.md) — build, test, CI, toolchain and completion procedure.

@@ -461,29 +461,31 @@ if one ever arrives. Instead:
 | `StrengthApp/Core/WatchHandoffInbox.swift` | Cold background receive: pairing validation, durable append, held acknowledgement. |
 | `StrengthApp/Core/WatchPairing.swift` | Warm receiver/serial drain, capability advertisement, plan push and execution push. |
 | `StrengthWatch/WatchSessionController.swift` | Watch plan cache file, WatchConnectivity file/plan delivery and handoff staging. |
-| `StrengthApp/Core/AppModel.swift` | Local-first call sites, the serialized drain scheduling/ordering and start binding (the remaining #31 drain slice), outcome handling, execution change UI flow, `recoveryIssue` and the session-reducer adapter; read-only facades to the extracted coordinators. |
-| `StrengthApp/Core/OfflineCaptureCoordinator.swift` | Sole AppModel-side owner of `OfflineCaptureStore`; synchronous initial load, published capture mirror and capture-backed error/status state, recovery/conflict/locked handling, owner stamping/restore and the store-transaction API used by the extracted coordinators and AppModel's remaining drain slice. |
+| `StrengthApp/Core/AppModel.swift` | Local-first call sites, outcome handling, execution change UI flow, `recoveryIssue` and the session-reducer adapter; read-only facades to the extracted coordinators. |
+| `StrengthApp/Core/OfflineCaptureCoordinator.swift` | Sole AppModel-side owner of `OfflineCaptureStore`; synchronous initial load, published capture mirror and capture-backed error/status state, recovery/conflict/locked handling, owner stamping/restore and the store-transaction API used by the extracted coordinators. |
 | `StrengthApp/Core/OfflineReplayCoordinator.swift` | Per-operation replay and failure/conflict semantics: acknowledgement, local set mapping, add-set renumbering, abandon settlement and execution-change rejection; it holds no store and publishes no state. |
+| `StrengthApp/Core/OfflineDrainCoordinator.swift` | Serialized drain scheduling, pass ordering, start binding, retry/backoff, queue-room flush and operation retry/discard actions; it holds no store and publishes no state. |
 | `StrengthApp/Core/PendingMutationCoordinator.swift` | Pending-mutation journal mirror and replay, mutation error/ambiguity and recovery messages, execution-change rejection state, journal retry and the local-first queue entry points. |
 | `StrengthApp/Core/CredentialCoordinator.swift` | Credential revocation, explicit/401 forget/restore ordering and journal preservation; its capture bridge is wired to `OfflineCaptureCoordinator`. |
 | `StrengthApp/Core/WatchHandoffCoordinator.swift` | Durable watch handoff receiver and outbox ownership, revoked-watch quarantine, attempt marking, watch status reconciliation, pending-device reporting and execution push; it holds no store and publishes no state. |
 | `StrengthApp/Core/ExerciseCatalogueCache.swift`, `ExerciseReferenceCache.swift` | Offline picker/source caches keyed by server identity. |
 
-### Coordinator ownership after A1c #31 replay slice
+### Coordinator ownership after A1c #31
 
 The A1c pilot (#27), offline extraction (#28), pending-mutation extraction (#29), watch handoff
-extraction (#30) and the first drain/replay slice (#31) follow the decision record
+extraction (#30) and both drain/replay slices (#31) follow the decision record
 [`APPMODEL-COORDINATORS.md`](APPMODEL-COORDINATORS.md). Ownership is:
 
 | Behavior | Owner | Notes |
 |---|---|---|
 | `OfflineCaptureStore`, capture mirror (`offlineCapture`), and capture-backed published state (`offlineRecoveryError`, `offlineStorageLocked`, `offlinePersistenceError`, `offlineTelemetryError`, `offlineRecoveryConflict`, `isOffline`, `isSyncingOffline`, `offlineSyncError`, `pendingSetCorrections`) | `OfflineCaptureCoordinator` | Created by `AppModel`; loads synchronously in its initializer; `AppModel.offline` is the immutable dependency. |
 | Recovery (retry, conflict choice, locked/deferred write, completion clear), capture-owner stamping/restore/adoption, `reloadOfflineCaptureFromStore` and `currentOutboxOperations` | `OfflineCaptureCoordinator` | `AppModel.retryOfflineRecovery()` and the two conflict actions remain forwarding facades for tests and views; stamp/restore/adoption calls now target the coordinator. |
-| Capture mutations still embedded in AppModel's remaining drain slice | `OfflineCaptureCoordinator` API (`perform`, `record`, `recordMutation`, `claimForSend`, `acknowledge`, `updateState`, `remove`, `clear`, etc.) | Store-private transaction seam used by the extracted coordinators and AppModel's remaining #31 drain slice; no other type holds an `OfflineCaptureStore`. |
+| Capture mutations used by replay and drain | `OfflineCaptureCoordinator` API (`perform`, `record`, `recordMutation`, `claimForSend`, `acknowledge`, `updateState`, `remove`, `clear`, etc.) | Store-private transaction seam used by the extracted coordinators; no other type holds an `OfflineCaptureStore`. |
 | Pending-mutation journal (`pendingMutations`), mutation error/ambiguity (`mutationError`, `mutationFailureAmbiguous`), execution-change rejection (`executionChangeRejection`), journal replay message (`recoveryMessage`), `isRecovering`, journal retry and local-first queue entry points (`queueAddSet`, `queueForm`, `queueFinish`, late set/form holds, `correctPendingSet`) | `PendingMutationCoordinator` | Created by `AppModel`; owns the six moved published properties and calls `OfflineCaptureCoordinator`'s store-transaction API; `AppModel.mutations` is the immutable dependency. |
 | Durable watch handoff receiver (`holdHandoffOperation`, per-kind holds), watch outbox entry/provenance helpers (`markHandedOffOperationAttempted`, `quarantineWatchOperations`), watch status reconciliation (`settleWatchReconciliation`), pending watch device reporting (`pendingWatchDevices`) and execution push (`pushExecutionToWatch`) | `WatchHandoffCoordinator` | Created by `AppModel`; owns no published state and no store; calls `OfflineCaptureCoordinator`'s transaction API and the reload-before-decide `currentOutboxOperations` seam; `AppModel.watchHandoff` is the immutable dependency. |
 | Per-operation replay and failure/conflict semantics: acknowledgement, local set mapping, add-set renumbering, abandon settlement, execution-change rejection and retry classification | `OfflineReplayCoordinator` | Created by `AppModel`; holds no store and no published state; calls `OfflineCaptureCoordinator`'s transaction API and `AppModel.replay` is the immutable dependency. |
-| `@Published` active workout, execution view, plan preview, exercise/progress state, `recoveryIssue`, `isSaving`, drain scheduling/ordering and start binding (until the #31 drain slice), the session-reducer adapter and the coordinator host hooks | `AppModel` | AppModel supplies all coordinator hosts; `isSaving` keeps its `didSet` drain trigger and `apply`/`execute` stay the state adapter. No coordinator state is mirrored. |
+| Serialized drain scheduling, pass ordering, start binding, retry/backoff, queue-room flush and operation retry/discard actions | `OfflineDrainCoordinator` | Created by `AppModel`; owns the single drain task and retry task/attempt state; holds no store and no published state; calls `OfflineReplayCoordinator` and `AppModel.drain` is the immutable dependency. |
+| `@Published` active workout, execution view, plan preview, exercise/progress state, `recoveryIssue`, `isSaving`, the session-reducer adapter and the coordinator host hooks | `AppModel` | AppModel supplies all coordinator hosts; `isSaving` keeps its `didSet` drain trigger and `apply`/`execute` stay the state adapter. The `syncOfflineCapture`, `retryOfflineOperation` and `discardOfflineOperation` action facades forward to `AppModel.drain`. No coordinator state is mirrored. |
 | Credential revocation, explicit forget, 401-only forget policy, forget/restore ordering and journal preservation | `CredentialCoordinator` | Its capture bridge points at `OfflineCaptureCoordinator` since #28. |
 | Cold WatchConnectivity capture writes | `WatchHandoffInbox` | Deliberate second file writer; `WatchBackgroundBridge` may append before an `AppModel` exists. Phone paths re-read the store before deciding from the outbox. |
 
@@ -526,8 +528,13 @@ parity gates for the background writer and relay gating; no existing test was re
 execution-change refusal preservation, transient retry classification, operation-specific
 removal messages, abandon settlement, add-set renumbering in both the outbox and optimistic row,
 and watch-captured pairing identity. The fault-matrix, recovery, Issue 16 and Phase 2 suites
-remain the model-level parity gates; no existing test was removed or weakened. The drain
-orchestration slice of #31 is still to land.
+remain the model-level parity gates; no existing test was removed or weakened.
+
+`OfflineDrainCoordinatorTests` covers serialized flush ordering, the follow-up pass for work
+appended while a send awaits, Today/history refresh after a completed workout, refused-start plan
+retirement, expired/conflict retry handling, the live-workout discard gate, and the saving/session
+guards. The fault-matrix, recovery, Issue 16 and Phase 2 suites remain the drain's parity gates;
+no existing test was removed or weakened.
 
 The dated sections below record each of these behaviours as it was introduced and
 the reviews/tests behind it. The automated coverage lives mainly in
@@ -1071,17 +1078,18 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   are stamped with `serverId` and the pairing device id and stay on disk indefinitely until an
   explicit **Discard offline work** action (also available from Settings while unpaired). Forget
   warns when unsynced work exists.
-- **Coordinator extraction (A1c #27/#28/#29/#30 and #31 replay slice).** The forget/restore orchestration lives in
+- **Coordinator extraction (A1c #27/#28/#29/#30 and #31).** The forget/restore orchestration lives in
   `CredentialCoordinator` and the capture store/recovery state lives in
   `OfflineCaptureCoordinator`; the pending-mutation journal, mutation state and local-first queue
   live in `PendingMutationCoordinator`; the durable watch handoff receiver, outbox helpers and
   watch status/push glue live in `WatchHandoffCoordinator`; per-operation replay and
-  failure/conflict semantics live in `OfflineReplayCoordinator`; `AppModel` remains the
-  `ObservableObject` facade and workout/plan state owner while the #31 drain orchestration
-  slice is still to land. `CredentialCoordinatorTests`,
+  failure/conflict semantics live in `OfflineReplayCoordinator`, and drain scheduling, ordering,
+  start binding, retry and queue actions live in `OfflineDrainCoordinator`; `AppModel` remains
+  the `ObservableObject` facade and workout/plan state owner. `CredentialCoordinatorTests`,
   `OfflineCaptureCoordinatorTests`, `PendingMutationCoordinatorTests` and
   `WatchHandoffCoordinatorTests` cover the coordinators, with
-  `OfflineReplayCoordinatorTests` for the replay slice; `OfflineCredentialWipeTests`,
+  `OfflineReplayCoordinatorTests` and `OfflineDrainCoordinatorTests` for the #31 slices;
+  `OfflineCredentialWipeTests`,
   `OfflineRecoveryTests`, `WatchHandoffReceiverTests` and `WatchRelayGatewayTests` stay the
   model-level parity gates.
 - **403 is permission, not death.** The client decodes a 403 envelope into the server-error form

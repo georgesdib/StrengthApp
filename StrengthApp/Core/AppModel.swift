@@ -53,7 +53,7 @@ enum AppTab: Hashable {
 @MainActor
 final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCaptureCoordinatorHosting,
     PendingMutationCoordinatorHosting, WatchHandoffCoordinatorHosting,
-    OfflineReplayCoordinatorHosting {
+    OfflineReplayCoordinatorHosting, OfflineDrainCoordinatorHosting {
     /// Top-level app state: bootstrapping, unpaired, or paired with a server.
     enum Phase: Equatable {
         case loading
@@ -309,7 +309,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     @Published private(set) var isSaving = false {
         didSet {
             guard oldValue, !isSaving, hasPendingOfflineCapture else { return }
-            scheduleOfflineDrain()
+            drain.scheduleOfflineDrain()
         }
     }
     /// One rest interval for the whole app; the tab shell renders it on every screen.
@@ -423,6 +423,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     /// Per-operation offline replay and failure/conflict semantics (A1c #31). It owns no
     /// published state and no capture store; `AppModel` remains the observation facade.
     let replay: OfflineReplayCoordinator
+    /// Serialized offline drain scheduling, ordering, start binding, retry and queue actions
+    /// (A1c #31). It owns no published state and no capture store; `AppModel` is the facade.
+    let drain: OfflineDrainCoordinator
     private let healthKit: any HealthKitBodyweightProviding
     private let healthKitActivity: any HealthKitActivityProviding
     private let healthKitDefaults: UserDefaults
@@ -444,15 +447,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private var nudgeTapCancellable: AnyCancellable?
     private var nudgeRefreshTask: Task<Void, Never>?
     private let nudges = NudgeScheduler.shared
-    private var offlineRetryTask: Task<Void, Never>?
-    private var offlineRetryAttempt = 0
-    /// Set when an operation is appended while a drain pass is running. The drain loop runs one
-    /// more pass before finishing, so a mutation or watch handoff that lands mid-sync is not
-    /// stranded outside the pass's snapshot.
-    private var offlineSyncRequested = false
-    /// The single scheduled drain loop. Every local mutation appends durably and schedules this
-    /// task; callers that need a deterministic drain await `syncOfflineCapture()`.
-    private var offlineDrainTask: Task<Void, Never>?
     /// Short-lived evidence that the server could not be reached, so the next action can take its
     /// durable local path instead of paying the request timeout first (plan §22.5 P6).
     private var offlineHint = OfflineHint()
@@ -530,6 +524,13 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             watchPairing: watchPairing,
             watchHandoff: handoffCoordinator
         )
+        let drainCoordinator = OfflineDrainCoordinator(
+            client: apiClient,
+            offline: offlineCoordinator,
+            mutations: pendingCoordinator,
+            watchPairing: watchPairing,
+            replay: replayCoordinator
+        )
         self.client = apiClient
         self.tokens = tokenStore
         self.store = store
@@ -538,6 +539,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         self.mutations = pendingCoordinator
         self.watchHandoff = handoffCoordinator
         self.replay = replayCoordinator
+        self.drain = drainCoordinator
         self.credentials = CredentialCoordinator(
             client: apiClient,
             tokens: tokenStore,
@@ -622,6 +624,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         pendingCoordinator.host = self
         handoffCoordinator.host = self
         replayCoordinator.host = self
+        drainCoordinator.host = self
         credentials.host = self
         credentials.capture = offlineCoordinator
         restoreExerciseSession()
@@ -2504,7 +2507,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     /// Ask AppModel to schedule the serialized offline drain.
     func pendingHostScheduleOfflineDrain() {
-        scheduleOfflineDrain()
+        drain.scheduleOfflineDrain()
     }
 
     /// Persist optimistic execution-change rows through AppModel.
@@ -2690,7 +2693,90 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     /// Ask AppModel to schedule the serialized offline retry.
     func replayHostScheduleOfflineRetry() {
-        scheduleOfflineRetry()
+        drain.scheduleOfflineRetry()
+    }
+
+    // MARK: Offline drain coordinator host (A1c #31)
+
+    /// The drain coordinator's view of the AppModel-owned active workout.
+    var drainHostActiveWorkout: WorkoutDetail? {
+        get { activeWorkout }
+        set { activeWorkout = newValue }
+    }
+
+    /// The prescription surface owned by AppModel.
+    var drainHostPrescriptionState: PrescriptionState {
+        get { prescriptionState }
+        set { prescriptionState = newValue }
+    }
+
+    /// The issued plan's execution identity owned by AppModel.
+    var drainHostPlanExecutionID: String? {
+        get { planExecutionID }
+        set { planExecutionID = newValue }
+    }
+
+    /// Whether the shown plan came from the local cache.
+    var drainHostPlanIsFromCache: Bool {
+        get { planIsFromCache }
+        set { planIsFromCache = newValue }
+    }
+
+    /// The catalogue shipped with the current plan.
+    var drainHostLoadCatalogue: LoadCatalogue? {
+        get { loadCatalogue }
+        set { loadCatalogue = newValue }
+    }
+
+    /// The recovery issue owned by AppModel.
+    var drainHostRecoveryIssue: RecoveryIssue? {
+        get { recoveryIssue }
+        set { recoveryIssue = newValue }
+    }
+
+    /// The finished-workout Health notice owned by AppModel.
+    var drainHostHealthKitWorkoutNotice: HealthKitWorkoutNotice? {
+        get { healthKitWorkoutNotice }
+        set { healthKitWorkoutNotice = newValue }
+    }
+
+    /// The live session that scopes the drain request.
+    var drainHostSession: IOSSession? { session }
+
+    /// The global save lock, read by the coordinator without duplicating it.
+    var drainHostIsSaving: Bool { isSaving }
+
+    /// The old phone pairing id sent while replaying preserved work under a new pairing.
+    var drainHostPreservedCapturePairingID: String? { preservedCapturePairingID }
+
+    /// Re-read the authoritative server state after a completed or settled workout.
+    func drainHostRefresh() async {
+        _ = await refresh()
+    }
+
+    /// Reload history after a completed or settled workout.
+    func drainHostLoadHistory() async {
+        await loadHistory(reset: true)
+    }
+
+    /// Apply AppModel's own authentication handling for a refused start.
+    func drainHostHandle(_ error: Error) {
+        handle(error)
+    }
+
+    /// Retire the cached issued plan after a refused start.
+    func drainHostClearCachedPlan() {
+        clearCachedPlan()
+    }
+
+    /// Show or retry the workout card after a bound start creates the workout.
+    func drainHostEnsureWorkoutCard() {
+        ensureWorkoutCard()
+    }
+
+    /// Remove one optimistic execution-change row after a discarded plan change.
+    func drainHostRemoveLocalExecutionChange(operationId: String) {
+        removeLocalExecutionChange(operationId: operationId)
     }
 
     private func acquireImportLock() async {
@@ -2807,7 +2893,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             _ = try offline.recordMutation(mutation)
             offline.setSyncError(nil)
             offline.setTelemetryError(nil)
-            scheduleOfflineDrain()
+            drain.scheduleOfflineDrain()
             return true
         } catch {
             offline.setSyncError(message(for: error))
@@ -2837,7 +2923,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                 planWatermark: executionView?.watermark
             ))
             offline.setTelemetryError(nil)
-            scheduleOfflineDrain()
+            drain.scheduleOfflineDrain()
             return true
         } catch {
             offline.setTelemetryError("The completion timing could not be saved after the finish.")
@@ -3786,7 +3872,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             }
             await automation.handle(.started, sessionID: executionID)
             RestNotificationManager.shared.requestAuthorizationIfNeeded()
-            scheduleOfflineDrain()
+            drain.scheduleOfflineDrain()
             return true
         } catch {
             _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
@@ -3803,7 +3889,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             mutations.setMutationError("This workout is already queued for finish.")
             return false
         }
-        await makeQueueRoom()
+        await drain.makeQueueRoom()
         let mutation = OfflineMutation(
             operationId: idempotencyKey,
             workoutId: workout.workoutId,
@@ -3814,7 +3900,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         do {
             let capture = try offline.recordMutation(mutation)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
-            scheduleOfflineDrain()
+            drain.scheduleOfflineDrain()
             return true
         } catch {
             _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
@@ -3840,7 +3926,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             mutations.setMutationError("This workout is already queued for finish.")
             return false
         }
-        await makeQueueRoom()
+        await drain.makeQueueRoom()
         let mutation = OfflineMutation(
             operationId: idempotencyKey,
             workoutId: workout.workoutId,
@@ -3852,7 +3938,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             let capture = try offline.recordMutation(mutation)
             if body.setId > 0 { offline.addPendingSetCorrection(body.setId) }
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
-            scheduleOfflineDrain()
+            drain.scheduleOfflineDrain()
             return true
         } catch {
             _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
@@ -3877,7 +3963,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             mutations.setMutationError("This workout is already queued for finish.")
             return false
         }
-        await makeQueueRoom()
+        await drain.makeQueueRoom()
         let mutation = OfflineMutation(
             operationId: idempotencyKey,
             workoutId: workout.workoutId,
@@ -3889,7 +3975,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             let capture = try offline.recordMutation(mutation)
             offline.removePendingSetCorrection(setId)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
-            scheduleOfflineDrain()
+            drain.scheduleOfflineDrain()
             return true
         } catch {
             _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
@@ -3911,7 +3997,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             mutations.setMutationError("This workout is already queued for finish.")
             return false
         }
-        await makeQueueRoom()
+        await drain.makeQueueRoom()
         let mutation = OfflineMutation(
             operationId: idempotencyKey,
             workoutId: workout.workoutId,
@@ -3923,7 +4009,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             let capture = try offline.recordMutation(mutation)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
             recordFormRating(body)
-            scheduleOfflineDrain()
+            drain.scheduleOfflineDrain()
             return true
         } catch {
             _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
@@ -4317,7 +4403,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             rirTarget: rirTarget,
             idempotencyKey: idempotencyKey
         )
-        await makeQueueRoom()
+        await drain.makeQueueRoom()
         let mutation = OfflineMutation(
             operationId: idempotencyKey,
             workoutId: workoutId,
@@ -4329,7 +4415,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         do {
             let capture = try offline.recordMutation(mutation)
             _ = apply(.operationQueued(capture.activeWorkout ?? workout))
-            scheduleOfflineDrain()
+            drain.scheduleOfflineDrain()
             return true
         } catch {
             if let local {
@@ -4647,7 +4733,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         restTimer.dismiss()
         WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
         nudges.recordSessionCompleted()
-        scheduleOfflineDrain()
+        drain.scheduleOfflineDrain()
         return true
     }
 
@@ -4787,7 +4873,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             persistActiveExercises()
             offline.clearPendingSetCorrections()
             clearConsumedPlanState()
-            scheduleOfflineDrain()
+            drain.scheduleOfflineDrain()
             return true
         } catch {
             _ = apply(.operationFailed(message: message(for: error), ambiguous: false))
@@ -5066,427 +5152,22 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         return false
     }
 
-    /// Free ledger capacity before an offline write is queued (plan §22.6).
-    ///
-    /// `maxOperations` is a runaway guard, not a session policy, so a full queue is the one
-    /// moment the network is attempted while the app believes it is offline: a flush is what
-    /// frees room. One attempt only — if the queue is still full the write proceeds and its
-    /// refusal names the manual refresh, so nothing is dropped silently.
-    private func makeQueueRoom() async {
-        guard pendingOfflineOperations.count >= OfflineCaptureStore.maxOperations else { return }
-        await syncOfflineCapture()
-    }
-
     /// Replay the mutation journal, then flush the offline outbox to the server.
     ///
-    /// Journaled writes go first because a substitution precedes the sets logged against it.
-    /// An offline start binds the plan's execution id before anything references it. Anything
-    /// that cannot replay is kept and surfaced; it is never silently discarded. The drain is
-    /// serialized as one task; callers that need the result await this method, which joins the
-    /// running drain and requests one more pass if work arrived while it ran.
+    /// Forwarding facade over the #31 drain coordinator; callers that need a deterministic
+    /// drain await this, which joins the running drain and requests one more pass if needed.
     func syncOfflineCapture() async {
-        offlineSyncRequested = true
-        scheduleOfflineDrain()
-        await offlineDrainTask?.value
+        await drain.syncOfflineCapture()
     }
 
-    /// Starts the single drain task unless one is already running.
-    ///
-    /// A mutation or handoff sets `offlineSyncRequested` so the running loop takes one more pass
-    /// after its current snapshot. The drain is the only code that talks to the server.
-    private func scheduleOfflineDrain() {
-        if offlineDrainTask != nil {
-            offlineSyncRequested = true
-            return
-        }
-        offlineDrainTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            repeat {
-                self.offlineSyncRequested = false
-                await self.performOfflineSyncPass()
-            } while self.offlineSyncRequested
-            self.offlineDrainTask = nil
-        }
-    }
-
-    /// One serialized drain pass. Guaranteed not to overlap another by the task loop above.
-    private func performOfflineSyncPass() async {
-        guard offlineRecoveryError == nil, offlineRecoveryConflict == nil else { return }
-        guard !isOfflineCaptureQuarantined else {
-            offline.setSyncError("Saved offline work belongs to a different server. Pair that server or discard it.")
-            return
-        }
-        // A journaled write precedes any outbox operation that depends on it (a substitution
-        // precedes the sets logged against it). Replay it first; flushing the outbox ahead of it
-        // made the server see the sets before the change and reject the change as late.
-        if !pendingMutations.isEmpty {
-            await recoverPendingMutations()
-            guard pendingMutations.isEmpty else {
-                mutations.scheduleMutationRetry()
-                return
-            }
-        }
-        // A queued write can outlive the active workout: after a finish the phone still owns the
-        // session's id, and the watch may hand over work for it (review Finding 1).
-        guard !isSaving, let session else { return }
-        // The background handoff inbox writes the same capture file without an `AppModel`; read
-        // the store before deciding there is nothing to drain.
-        offline.reloadOfflineCaptureFromStore()
-        guard hasPendingOfflineCapture else { return }
-        offline.setSyncing(true)
-        // Keep a conflict summary visible across a pass that skips the conflicted entries.
-        offline.setSyncError(pendingOfflineOperations.first(where: {
-            $0.state == .conflict || $0.state == .failed || $0.state == .expired
-        })?.lastError)
-        defer { finishOfflineSyncPass() }
-        do {
-            // An offline start must bind the plan's execution id before any set references it.
-            guard try await replayPendingStart(session: session) else {
-                finishOfflineSync()
-                return
-            }
-            let serverToday = try await client.today(session: session)
-            // A session completed elsewhere still accepts late work inside its reconciliation
-            // window. The server's answer is the only way to know, so the queued writes are
-            // attempted instead of being refused here; a refusal preserves the payload for audit
-            // and stops the replay (§22.5 P1). With no active workout at all there is nothing to
-            // finish, so a queued finish is settled instead of sent.
-            let sessionCompletedElsewhere = serverToday.activeWorkout == nil
-            // Snapshot once for ordering and add-set index planning. Every send reads its
-            // operation again through `claimForSend`, which is the body actually sent: events
-            // merged into a still-unattempted batch before that claim are included, and events
-            // that land after it become a new operation instead of changing a sent body.
-            let replaySnapshot = pendingOfflineOperations
-            let snapshotIds = Set(replaySnapshot.map(\.operationId))
-            var settledSatisfiedAbandon = false
-            var stoppedByFailure = false
-            for (position, snapshotOperation) in replaySnapshot.enumerated() {
-                // The snapshot fixes the order only. Re-read the entry for its current state and
-                // body; an entry removed by an acknowledgement or another writer is skipped.
-                guard let operation = pendingOfflineOperations.first(where: {
-                    $0.operationId == snapshotOperation.operationId
-                }) else { continue }
-                // Only pending entries replay. A failed or conflicting entry is surfaced for the
-                // athlete to retry or discard; a legacy non-pending state is skipped, never allowed
-                // to stall the entries behind it.
-                // A refused entry is preserved for the athlete to retry or discard, but it must
-                // not stop the entries behind it: one bad write used to freeze the whole outbox
-                // (§22.1.1).
-                if operation.state == .failed || operation.state == .expired { continue }
-                if operation.state == .conflict { continue }
-                if sessionCompletedElsewhere, operation.kind == .completeWorkout {
-                    do {
-                        _ = try offline.updateState(
-                            operationId: operation.operationId,
-                            state: .conflict,
-                            error: "The workout is no longer active on the server, so this finish was not needed."
-                        )
-                    } catch {
-                        offline.clearCaptureMirrorAfterFailedWrite()
-                    }
-                    continue
-                }
-                if sessionCompletedElsewhere, operation.kind == .abandon {
-                    // The pre-check already sees no active session, so the discard is satisfied:
-                    // settle it locally instead of sending a request that can only fail.
-                    try await replay.settleAbandonedOperation(operation)
-                    settledSatisfiedAbandon = true
-                    break
-                }
-                // A never-attempted add-set may collide with a set the phone already knows (for
-                // example one written by the background inbox while the watch's view was stale).
-                // Renumber it before its first send; a previously attempted operation keeps its
-                // exact body because a lost response may already have a server receipt for it.
-                var replayOperation = operation
-                if operation.kind == .addSet, operation.attemptedAt == nil {
-                    let earlierAddSetIds = Set(
-                        replaySnapshot[..<position]
-                            .filter { $0.kind == .addSet }
-                            .map(\.operationId)
-                    )
-                    let plan = replay.planReplayAddSet(
-                        operation,
-                        serverWorkout: serverToday.activeWorkout,
-                        earlierAddSetIds: earlierAddSetIds
-                    )
-                    replayOperation = plan.operation
-                    if plan.bodyChanged {
-                        do {
-                            try replay.persistReplayAddSet(plan, operation: operation)
-                        } catch {
-                            if replay.handleReplayFailure(error, operation: operation) {
-                                stoppedByFailure = true
-                                break
-                            }
-                            continue
-                        }
-                    }
-                    if let setIndex = plan.setIndex,
-                       replay.isWatchCapturedOperation(operation) {
-                        watchPairing.rememberHandoffAddSetIndex(
-                            setIndex,
-                            operationId: operation.operationId,
-                            workoutId: operation.workoutId
-                        )
-                    }
-                }
-                let claimed = try offline.claimForSend(replayOperation.operationId)
-                let claimedOperation = claimed.operation
-                do {
-                    if try await replay.applyOfflineOperation(claimedOperation, session: session) {
-                        requestFollowUpDrain(since: snapshotIds)
-                        await refresh()
-                        await loadHistory(reset: true)
-                        return
-                    }
-                } catch {
-                    if replay.handleReplayFailure(error, operation: claimedOperation) {
-                        stoppedByFailure = true
-                        break
-                    }
-                }
-            }
-            finishOfflineSync()
-            if settledSatisfiedAbandon {
-                requestFollowUpDrain(since: snapshotIds)
-                await refresh()
-                await loadHistory(reset: true)
-                return
-            }
-            if !stoppedByFailure {
-                requestFollowUpDrain(since: snapshotIds)
-            }
-        } catch {
-            offline.setOffline(true)
-            offline.setSyncError(message(for: error))
-        }
-    }
-
-    /// Asks the drain loop for one more pass when work was appended outside this pass's snapshot.
-    ///
-    /// The background handoff inbox writes the shared capture without going through this model,
-    /// so it cannot set `offlineSyncRequested`. Comparing pending ids after the pass catches a
-    /// batch created while a send was awaiting and sends it without waiting for another trigger.
-    private func requestFollowUpDrain(since snapshotIds: Set<String>) {
-        guard pendingOfflineOperations.contains(where: {
-            $0.state == .pending && !snapshotIds.contains($0.operationId)
-        }) else { return }
-        offlineSyncRequested = true
-    }
-
-    /// Bind an offline start before replaying anything that references its execution id.
-    ///
-    /// Returns false when the server definitively refused the start and its recovery policy has
-    /// already been applied, so the pass must stop. The start remains a preserved conflict entry.
-    private func replayPendingStart(session: IOSSession) async throws -> Bool {
-        guard let queuedStart = pendingOfflineOperations.first(where: {
-            $0.kind == .start && $0.isReplayable
-        }) else { return true }
-        let claimed = try offline.claimForSend(queuedStart.operationId)
-        let start = claimed.operation
-        guard case .start(let body) = start.body else { return true }
-        let detail: WorkoutDetail
-        do {
-            detail = try await client.startWorkout(
-                issuedPlanId: body.issuedPlanId,
-                executionId: body.executionId,
-                startedAt: body.startedAt,
-                session: session,
-                idempotencyKey: start.operationId,
-                journaling: false,
-                preservedPairingDeviceId: preservedCapturePairingID
-            )
-        } catch {
-            if error is APIError, !OfflineReplayCoordinator.shouldQueueOffline(error) {
-                await handleStartRejection(start, error: error)
-                return false
-            }
-            throw error
-        }
-        let catalogue = offlineCapture?.cachedPlan?.loadCatalogue
-        let live = detail.status == "in_progress"
-        let updatedCapture = try offline.perform { capture in
-            capture.operations.removeAll { $0.operationId == start.operationId }
-            let projected = OfflineWorkoutProjection.applyingPending(
-                capture.operations, to: detail
-            )
-            capture.activeWorkout = live ? projected : nil
-            if let catalogue { capture.activeCatalogue = catalogue }
-            capture.cachedPlan = nil
-            capture.localSetMappings = nil
-        }
-        activeWorkout = live ? updatedCapture.activeWorkout : nil
-        if let catalogue { loadCatalogue = catalogue }
-        planExecutionID = nil
-        planIsFromCache = false
-        if case .issued = prescriptionState { prescriptionState = .idle }
-        guard live, let workout = activeWorkout else { return true }
-        recoveryIssue = nil
-        healthKitWorkoutNotice = nil
-        WorkoutLiveActivityController.shared.startActive(
-            source: .phone, workoutId: workout.workoutId
-        )
-        _ = watchPairing.pushStartedWorkout(workout)
-        ensureWorkoutCard()
-        return true
-    }
-
-    /// Applies the start refusal policy to a queued start the server rejected.
-    ///
-    /// The entry stays in the ledger as a conflict with the server's message; an unusable plan
-    /// is retired and the local session is cleared so a phantom workout is not shown. Later
-    /// queued operations stay durable and visible in the outbox.
-    private func handleStartRejection(
-        _ start: OfflineOperation,
-        error: Error
-    ) async {
-        let reason = message(for: error)
-        _ = try? offline.updateState(
-            operationId: start.operationId, state: .conflict, error: reason
-        )
-        offline.refreshCaptureFromStore()
-        if let api = error as? APIError, api.isAuthenticationFailure {
-            handle(error)
-        } else if let api = error as? APIError {
-            let code = api.code ?? ""
-            if code == "plan_not_bindable" {
-                prescriptionState = .idle
-                clearCachedPlan()
-                recoveryIssue = .prescriptionUnavailable(
-                    reason: "This plan has no execution id. Request a fresh workout."
-                )
-            } else if ["plan_consumed", "plan_expired", "plan_superseded"].contains(code) {
-                prescriptionState = .idle
-                clearCachedPlan()
-                recoveryIssue = .prescriptionUnavailable(
-                    reason: "This prescription is no longer available. Refresh to load the current server state."
-                )
-                await refresh()
-            } else if code == "workout_active" {
-                prescriptionState = .idle
-                await refresh()
-            }
-        }
-        if activeWorkout?.workoutId == start.workoutId {
-            _ = try? offline.setActiveWorkout(nil)
-            activeWorkout = nil
-        }
-        offline.setSyncError(reason)
-        mutations.setMutationError(reason)
-    }
-
-    /// Settle the published offline flags after a replay pass that made no terminal move.
-    private func finishOfflineSync() {
-        offline.refreshCaptureFromStore()
-        offline.adoptCurrentCaptureOwnerIfSettled(session: session)
-        if !hasPendingOfflineCapture {
-            offlineRetryAttempt = 0
-            offlineRetryTask?.cancel()
-            offline.setOffline(false)
-            offline.setSyncError(nil)
-            return
-        }
-        let unresolved = pendingOfflineOperations.filter {
-            $0.state == .conflict || $0.state == .failed || $0.state == .expired
-        }
-        guard unresolved.isEmpty else {
-            if offlineSyncError == nil {
-                offline.setSyncError(unresolved.compactMap(\.lastError).first)
-            }
-            offline.setOffline(true)
-            return
-        }
-        if offlineSyncError == nil {
-            offline.setOffline(false)
-        }
-    }
-
-    /// Release the single-flight replay flag; the drain loop decides whether another pass runs.
-    private func finishOfflineSyncPass() {
-        offline.setSyncing(false)
-    }
-
+    /// Retry one preserved operation through the drain coordinator.
     func retryOfflineOperation(_ operationId: String) async -> Bool {
-        guard pendingOfflineOperations.first(where: {
-            $0.operationId == operationId
-        })?.state != .expired else {
-            mutations.setMutationError("Expired offline work cannot be replayed; reconcile or discard it.")
-            return false
-        }
-        do {
-            _ = try offline.updateState(
-                operationId: operationId,
-                state: .pending,
-                error: nil
-            )
-            offline.setSyncError(nil)
-            await syncOfflineCapture()
-            return true
-        } catch {
-            mutations.setMutationError(message(for: error))
-            return false
-        }
+        await drain.retryOfflineOperation(operationId)
     }
 
-    private func scheduleOfflineRetry() {
-        guard hasPendingOfflineCapture, offlineRetryAttempt < 4 else { return }
-        let delay = [2, 5, 10, 30][offlineRetryAttempt]
-        offlineRetryAttempt += 1
-        offlineRetryTask?.cancel()
-        offlineRetryTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
-            guard !Task.isCancelled else { return }
-            await self?.syncOfflineCapture()
-        }
-    }
-
+    /// Discard one queued operation through the drain coordinator.
     func discardOfflineOperation(_ operationId: String) async -> Bool {
-        guard let operation = pendingOfflineOperations.first(where: {
-            $0.operationId == operationId
-        }) else { return false }
-        // A live workout's operations are not independent of it. Discarding one leaves the
-        // workout on this phone without the work it needs to reach the server, which is how a
-        // workout the server has never heard of survives and then 404s forever. Finish or
-        // discard the workout as a whole instead.
-        if let live = activeWorkout?.workoutId, operation.workoutId == live {
-            // A plan change is independent of the workout's data and can be undone on its own.
-            if case .executionChange = operation.body {
-                // falls through to the normal removal below
-            } else {
-                offline.setSyncError("This belongs to the workout on this phone. Finish the workout, or discard the workout as a whole.")
-                return false
-            }
-        }
-        do {
-            var updated = activeWorkout
-            if let localSetId = operation.localSetId {
-                updated = updated?.replacing(sets: (updated?.sets ?? []).filter {
-                    $0.setId != localSetId
-                })
-            }
-            if let localFormId = operation.localFormId {
-                updated = updated?.replacing(forms: (updated?.forms ?? []).filter {
-                    $0.formId != localFormId
-                })
-            }
-            // A discarded plan change takes its optimistic row with it; otherwise the screen keeps
-            // showing a substitution the athlete just discarded.
-            if case .executionChange = operation.body {
-                removeLocalExecutionChange(operationId: operationId)
-            }
-            _ = try offline.remove(operationId)
-            if let updated {
-                _ = try offline.setActiveWorkout(updated)
-                activeWorkout = updated
-            } else {
-                _ = try offline.loadFromStore()
-            }
-            offline.clearSyncStatusIfQueueEmpty()
-            return true
-        } catch {
-            mutations.setMutationError(message(for: error))
-            return false
-        }
+        await drain.discardOfflineOperation(operationId)
     }
 
     func discardAllOfflineCapture() async -> Bool {

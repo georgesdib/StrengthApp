@@ -90,16 +90,18 @@ public enum MutationKind: String, Codable, CaseIterable {
 
     /// Whether the server route for this mutation honours `X-Preserved-Pairing`.
     ///
-    /// Only the start and workout-mutation routes do. Sending the header on prescriptions,
-    /// HealthKit, illness or deload would imply preserved semantics the server does not apply:
-    /// those entries replay fresh under the current pairing.
+    /// The preserved-work mutation routes do: start, workout mutations, prescriptions
+    /// (including deload when journaled), HealthKit and illness. Explanations are not
+    /// preserved-work mutations, and watch minting is a separate non-journaled request that
+    /// stays exempt. See portfolio `IOS-WATCH-CONTRACT.md` §14.2.
     public var honoursPreservedPairing: Bool {
         switch self {
         case .startWorkout, .addSet, .removeSet, .updateSet, .executionEvents,
              .rateForm, .executionChange, .completeWorkout, .reconciliation,
-             .abandonWorkout:
+             .abandonWorkout, .healthkitBodyweight, .healthkitActivity,
+             .prescription, .illness:
             return true
-        case .healthkitBodyweight, .healthkitActivity, .prescription, .illness, .explain:
+        case .explain:
             return false
         }
     }

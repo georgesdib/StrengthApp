@@ -95,11 +95,34 @@ final class Issue40ContractTests: XCTestCase {
     }
 
     func testJournalReplayKeepsFixtureRefusalCodesAsVisibleConflicts() async throws {
-        for (operationId, name) in [
-            ("op-preserved-unknown", "preserved_pairing_unknown"),
-            ("op-key-invalid", "idempotency_key_invalid"),
-        ] {
-            let fixture = try fixtureCase(name)
+        let cases: [(operationId: String, fixture: String, kind: MutationKind, path: String)] = [
+            (
+                "op-preserved-unknown-set", "preserved_pairing_unknown",
+                .addSet, "api/ios/v1/workouts/workout-1/sets"
+            ),
+            (
+                "op-preserved-unknown-prescription", "preserved_pairing_unknown",
+                .prescription, "api/ios/v1/prescriptions"
+            ),
+            (
+                "op-preserved-unknown-healthkit-bodyweight", "preserved_pairing_unknown",
+                .healthkitBodyweight, "api/ios/v1/healthkit/readiness"
+            ),
+            (
+                "op-preserved-unknown-healthkit-activity", "preserved_pairing_unknown",
+                .healthkitActivity, "api/ios/v1/healthkit/samples"
+            ),
+            (
+                "op-preserved-unknown-illness", "preserved_pairing_unknown",
+                .illness, "api/ios/v1/illness"
+            ),
+            (
+                "op-key-invalid", "idempotency_key_invalid",
+                .addSet, "api/ios/v1/workouts/workout-1/sets"
+            ),
+        ]
+        for testCase in cases {
+            let fixture = try fixtureCase(testCase.fixture)
             let expectedState = try XCTUnwrap(
                 (fixture.payload["client"] as? [String: Any])?["journalState"] as? String
             )
@@ -108,9 +131,9 @@ final class Issue40ContractTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: url) }
             let journal = MutationJournal(fileURL: url)
             let entry = journalEntry(
-                operationId: operationId,
-                kind: .addSet,
-                path: "api/ios/v1/workouts/workout-1/sets"
+                operationId: testCase.operationId,
+                kind: testCase.kind,
+                path: testCase.path
             )
             try journal.record(entry)
             try journal.markPreserved(
@@ -126,13 +149,24 @@ final class Issue40ContractTests: XCTestCase {
                     preservedServerId: "server-1"
                 ).first
             )
-            let transport = StubTransport { _ in (fixture.status, fixture.body) }
+            let transport = StubTransport { request in
+                if testCase.fixture == "preserved_pairing_unknown" {
+                    XCTAssertEqual(
+                        request.value(
+                            forHTTPHeaderField: IOSAPIClient.preservedPairingHeader
+                        ),
+                        "old-phone",
+                        "\(testCase.kind.rawValue) preserved-header fixture coverage"
+                    )
+                }
+                return (fixture.status, fixture.body)
+            }
             let client = IOSAPIClient(transport: transport, journal: journal)
             do {
                 let _: EmptyAck = try await client.replay(
                     replayEntry, session: session, preservedServerId: "server-1"
                 )
-                XCTFail("expected \(name) to be refused")
+                XCTFail("expected \(testCase.fixture) to be refused")
             } catch {
                 // Expected.
             }
@@ -141,16 +175,24 @@ final class Issue40ContractTests: XCTestCase {
                 serverURL: baseURL.absoluteString,
                 preservedServerId: "server-1"
             )
-            XCTAssertEqual(entries.count, 1, "\(name) must not delete captured work")
-            XCTAssertEqual(entries.first?.operationId, operationId)
+            XCTAssertEqual(
+                entries.count, 1,
+                "\(testCase.fixture) must not delete captured work"
+            )
+            XCTAssertEqual(entries.first?.operationId, testCase.operationId)
             XCTAssertEqual(entries.first?.state.rawValue, expectedState)
         }
     }
 
-    func testJournalReplayAttachesPreservedHeaderOnlyOnWorkoutRoutes() async throws {
+    func testJournalReplayAttachesPreservedHeaderOnPreservedWorkRoutes() async throws {
         let cases: [(MutationKind, String, Bool)] = [
-            (.prescription, "api/ios/v1/deload/decision", false),
+            (.healthkitBodyweight, "api/ios/v1/healthkit/readiness", true),
+            (.healthkitActivity, "api/ios/v1/healthkit/workouts", true),
+            (.prescription, "api/ios/v1/prescriptions", true),
+            (.prescription, "api/ios/v1/deload/decision", true),
+            (.illness, "api/ios/v1/illness", true),
             (.addSet, "api/ios/v1/workouts/workout-1/sets", true),
+            (.explain, "api/intelligence/explain", false),
         ]
         for (kind, path, honoursPreserved) in cases {
             let url = FileManager.default.temporaryDirectory
@@ -158,7 +200,7 @@ final class Issue40ContractTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: url) }
             let journal = MutationJournal(fileURL: url)
             let entry = journalEntry(
-                operationId: "op-\(kind.rawValue)", kind: kind, path: path
+                operationId: "op-\(UUID().uuidString)", kind: kind, path: path
             )
             try journal.record(entry)
             try journal.markPreserved(

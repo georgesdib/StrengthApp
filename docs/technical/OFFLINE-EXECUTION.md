@@ -1109,10 +1109,11 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
 - **Ownership and quarantine.** Pairing stamps the capture with the server identity; replay is
   gated on same-server re-pairing. Work whose `serverId` differs from the new pairing is
   quarantined (kept, never replayed or uploaded) until the owner discards it. Same-server replay
-  sends the optional `X-Preserved-Pairing` header on the start/workout mutation requests; the
-  server accepts the old pairing's plans/origins and resolves receipts across the preserved
-  lineage, while requests without the header keep the strict checks. The header is outside the
-  body and carries no credential.
+  sends the optional `X-Preserved-Pairing` header on the preserved-work mutation requests
+  (start, workout mutations, prescriptions, HealthKit, illness and deload when journaled;
+  watch minting stays exempt); the server accepts the old pairing's plans/origins and resolves
+  receipts across the preserved lineage, while requests without the header keep the strict
+  checks. The header is outside the body and carries no credential.
 - **Held finish semantics.** The drain sends a held finish even when the server reports no active
   workout (same-pairing double completions are idempotent server-side), and a queued watch
   finish keeps its exact request body across retries. `FinishIntent` stores `pending | phoneHeld | serverCommitted`
@@ -1122,9 +1123,9 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   completion. The old test asserting held ⇒ `serverAcked == true` was replaced.
 - **Tests.** `OfflineCredentialWipeTests` covers 401, permission 403 and `device_revoked` read
   preservation, session-less start and set capture, forget/discard and quarantine;
-  `Issue40ContractTests` drives the shared edge-contract fixture (revoked, preserved-unknown,
-  idempotency-key-invalid, plan-consumed and double-finish cases); `IOSAPIClientTests` covers the
-  401/403 split;
+  `Issue40ContractTests` drives the shared edge-contract fixture (revoked, preserved-unknown on
+  workout and non-workout preserved-work routes, idempotency-key-invalid, plan-consumed and
+  double-finish cases); `IOSAPIClientTests` covers the 401/403 split;
   the new fault-matrix row covers held ack + credential wipe + re-pair; watch tests cover the
   held/committed state, relaunch, authoritative completion and 403 handling. Server tests live
   in `strength-training-app/tests/test_ios_preserved_replay.py`.

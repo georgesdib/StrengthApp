@@ -2619,14 +2619,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         }
     }
 
-    /// Journal entries that still gate watch reconciliation settlement for this session.
-    func handoffHostPendingMutations() -> [PendingMutation] {
-        guard let session else { return [] }
-        return client.pendingMutations(
-            for: session, preservedServerId: store.serverId
-        )
-    }
-
     /// Push the current execution view and shared ledgers to the watch.
     func handoffHostPushExecution(workout: WorkoutDetail, removedSetIds: [Int]?) -> Bool {
         watchPairing.pushExecution(

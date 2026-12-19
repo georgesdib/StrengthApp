@@ -1844,4 +1844,31 @@ final class WatchHandoffReceiverTests: XCTestCase {
         XCTAssertEqual(server.committedKeys, [id])
         XCTAssertEqual(server.committedSetRequest(forKey: id)?.setIndex, 2)
     }
+
+    func testAnOversizeRejectionKeepsStructuredDetailsOverFieldMessages() throws {
+        var fields: [String: String] = [:]
+        for index in 0..<400 {
+            fields["field-\(index)"] = String(repeating: "x", count: 80)
+        }
+        let ack = WatchHandoffAck(
+            operationId: "finish-conflict",
+            status: .rejected,
+            errorCode: "workout_not_active",
+            errorStatus: 409,
+            errorFields: fields,
+            errorDetails: ["status": .string("completed")],
+            errorMessage: String(repeating: "long server message ", count: 100)
+        )
+
+        let message = try XCTUnwrap(WatchHandoffAckFactory.message(for: ack))
+        let decoded = try XCTUnwrap(WatchHandoffAck.decode(message))
+
+        XCTAssertEqual(decoded.errorDetails?["status"], .string("completed"))
+        XCTAssertNil(
+            decoded.errorFields,
+            "field messages yield before the status needed to settle a finish"
+        )
+        XCTAssertEqual(decoded.errorStatus, 409)
+        XCTAssertEqual(decoded.errorCode, "workout_not_active")
+    }
 }

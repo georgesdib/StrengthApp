@@ -148,6 +148,111 @@ final class Issue14WatchRecoveryTests: XCTestCase {
         XCTAssertEqual(retried.setIndex, 2)
     }
 
+    func testRelayedLegacyPlanItemMismatchRewritesOffPlanAndResends() async throws {
+        let attempts = AttemptCounter()
+        let relay = RecordingRelay()
+        relay.handler = { request in
+            switch request.operation {
+            case .start:
+                return try self.relaySuccess(request, workout: try self.workout())
+            case .addSet:
+                attempts.value += 1
+                if attempts.value == 1 {
+                    return WatchRelayResponse(
+                        requestId: request.requestId,
+                        ok: false,
+                        errorMessage: "the plan item changed",
+                        retryable: false,
+                        errorCode: "plan_item_mismatch",
+                        errorStatus: 409
+                    )
+                }
+                return try self.relaySuccess(
+                    request,
+                    workout: try self.workout(sets: [try self.set(id: 2, index: 2)])
+                )
+            case .executionEvents:
+                return WatchRelayResponse(
+                    requestId: request.requestId,
+                    ok: true,
+                    payload: Data(Self.eventsAccepted.utf8)
+                )
+            default:
+                throw APIError.transport("unexpected relay operation \(request.operation)")
+            }
+        }
+        let engine = makeEngine(transport: StubTransport { _ in (404, Data()) }, relay: relay)
+        engine.cachedPlan = try planCache()
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        try engine.selectItem(0)
+
+        let result = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertTrue(result.persisted)
+        XCTAssertEqual(result.stop, .allSent)
+        XCTAssertTrue(engine.conflicts.isEmpty)
+        XCTAssertEqual(engine.sessionRecord?.offPlanNoted, true)
+        XCTAssertEqual(engine.pendingCount, 0)
+        let addSetRequests = relay.requests.filter { $0.operation == .addSet }
+        XCTAssertEqual(addSetRequests.count, 2, "the legacy fallback retries once")
+        let retried = try JSONDecoder.snakeCase.decode(
+            AddSetRequest.self, from: try XCTUnwrap(addSetRequests.last?.payload)
+        )
+        XCTAssertNil(retried.planItemIndex, "the retried set is off-plan")
+        XCTAssertEqual(retried.exerciseId, "competition_squat")
+    }
+
+    func testRelayedConsumedStartKeepsTheSessionAndDrainsSets() async throws {
+        let relay = RecordingRelay()
+        relay.handler = { request in
+            switch request.operation {
+            case .start:
+                return WatchRelayResponse(
+                    requestId: request.requestId,
+                    ok: false,
+                    errorMessage: "issued plan has already been used",
+                    retryable: false,
+                    errorCode: "plan_consumed",
+                    errorStatus: 410,
+                    errorDetails: [
+                        "workout_id": .string("workout-1"),
+                        "status": .string("completed")
+                    ]
+                )
+            case .addSet:
+                return try self.relaySuccess(
+                    request,
+                    workout: try self.workout(sets: [try self.set(id: 2, index: 2)])
+                )
+            case .executionEvents:
+                return WatchRelayResponse(
+                    requestId: request.requestId,
+                    ok: true,
+                    payload: Data(Self.eventsAccepted.utf8)
+                )
+            default:
+                throw APIError.transport("unexpected relay operation \(request.operation)")
+            }
+        }
+        let engine = makeEngine(transport: StubTransport { _ in (404, Data()) }, relay: relay)
+        engine.cachedPlan = try planCache()
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        try engine.selectItem(0)
+
+        let result = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertTrue(result.persisted)
+        XCTAssertEqual(result.stop, .allSent)
+        XCTAssertEqual(engine.phase, .active)
+        XCTAssertNotNil(engine.sessionRecord)
+        XCTAssertEqual(engine.workout?.sets?.count, 1)
+        XCTAssertTrue(engine.conflicts.isEmpty)
+        XCTAssertEqual(relay.requests.filter { $0.operation == .start }.count, 1)
+        XCTAssertEqual(relay.requests.filter { $0.operation == .addSet }.count, 1)
+    }
+
     func testRelayedFinishConflictForACompletedWorkoutSettlesAsCommitted() async throws {
         let relay = RecordingRelay()
         relay.handler = { request in
@@ -398,6 +503,115 @@ final class Issue14WatchRecoveryTests: XCTestCase {
         )
         XCTAssertEqual(stored.state, .pending)
         XCTAssertTrue(engine.conflicts.isEmpty)
+    }
+
+    func testHandoffConsumedStartRejectionKeepsTheSession() async throws {
+        let handoff = RecordingHandoffTransport()
+        let engine = makeEngine(transport: StubTransport { _ in (404, Data()) }, handoff: handoff)
+        engine.cachedPlan = try planCache()
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        let start = try XCTUnwrap(try store.load().operations.first { $0.kind == .start })
+
+        let stop = engine.applyHandoffAck(WatchHandoffAck(
+            operationId: start.operationId,
+            status: .rejected,
+            errorCode: "plan_consumed",
+            errorStatus: 410,
+            errorDetails: [
+                "workout_id": .string("workout-1"),
+                "status": .string("completed")
+            ],
+            errorMessage: "issued plan has already been used"
+        ))
+
+        XCTAssertEqual(stop, .allSent)
+        XCTAssertTrue(try store.load().operations.filter { $0.kind == .start }.isEmpty)
+        XCTAssertEqual(engine.phase, .active)
+        XCTAssertNotNil(engine.sessionRecord)
+        XCTAssertNotNil(engine.workout)
+        XCTAssertTrue(engine.conflicts.isEmpty)
+    }
+
+    func testHandoffLegacyPlanItemMismatchRewritesOffPlan() async throws {
+        let handoff = RecordingHandoffTransport()
+        let engine = makeEngine(transport: StubTransport { _ in (404, Data()) }, handoff: handoff)
+        engine.cachedPlan = try planCache()
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        let start = try XCTUnwrap(try store.load().operations.first { $0.kind == .start })
+        _ = engine.applyHandoffAck(WatchHandoffAck(
+            operationId: start.operationId,
+            status: .accepted,
+            held: false
+        ))
+        try engine.selectItem(0)
+        _ = await engine.logSet(entry(setIndex: 1), session: session())
+        let addSet = try XCTUnwrap(try store.load().operations.first { $0.kind == .addSet })
+
+        let stop = await engine.applyHandoffAck(
+            WatchHandoffAck(
+                operationId: addSet.operationId,
+                status: .rejected,
+                errorCode: "plan_item_mismatch",
+                errorStatus: 409,
+                errorMessage: "the plan item changed"
+            ),
+            session: session()
+        )
+
+        guard case .retry = stop else {
+            return XCTFail("expected the off-plan rewrite to be scheduled, got \(stop)")
+        }
+        let after = try store.load()
+        let rewritten = try XCTUnwrap(after.operations.first { $0.kind == .addSet })
+        guard case .addSet(let body) = rewritten.body else {
+            return XCTFail("expected the rewritten operation to remain an add-set")
+        }
+        XCTAssertNil(body.planItemIndex)
+        XCTAssertNotEqual(rewritten.operationId, addSet.operationId)
+        XCTAssertEqual(rewritten.state, .pending)
+        XCTAssertEqual(engine.sessionRecord?.offPlanNoted, true)
+        XCTAssertTrue(engine.conflicts.isEmpty)
+    }
+
+    func testHandoffHeldStartRetryRecreatesTheSessionWithQueuedSets() async throws {
+        let handoff = RecordingHandoffTransport()
+        let engine = makeEngine(transport: StubTransport { _ in (404, Data()) }, handoff: handoff)
+        engine.cachedPlan = try planCache()
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        try engine.selectItem(0)
+        _ = await engine.logSet(entry(setIndex: 1), session: session())
+        let start = try XCTUnwrap(try store.load().operations.first { $0.kind == .start })
+        let rejected = engine.applyHandoffAck(WatchHandoffAck(
+            operationId: start.operationId,
+            status: .rejected,
+            errorCode: "plan_expired",
+            errorStatus: 410,
+            errorMessage: "issued plan expired"
+        ))
+        guard case .conflict(let code, _) = rejected, code == "plan_expired" else {
+            return XCTFail("expected the refused start to be a conflict, got \(rejected)")
+        }
+        XCTAssertNil(engine.sessionRecord)
+        XCTAssertNil(engine.workout)
+        XCTAssertTrue(engine.retryConflict(start.operationId))
+
+        let stop = engine.applyHandoffAck(WatchHandoffAck(
+            operationId: start.operationId,
+            status: .accepted,
+            held: true
+        ))
+
+        XCTAssertEqual(stop, .allSent)
+        XCTAssertEqual(engine.phase, .active)
+        XCTAssertNotNil(engine.sessionRecord)
+        XCTAssertEqual(engine.workout?.workoutId, "workout-1")
+        XCTAssertEqual(engine.workout?.sets?.count, 1, "the queued add-set is visible")
+        let after = try store.load()
+        XCTAssertTrue(after.operations.filter { $0.kind == .start }.isEmpty)
+        XCTAssertEqual(after.operations.filter { $0.kind == .addSet }.count, 1)
     }
 
     // MARK: - Helpers

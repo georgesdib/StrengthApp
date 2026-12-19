@@ -1278,6 +1278,17 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   `WatchHandoffCoordinatorTests`, `WatchRelayGatewayTests` and `Phase2AppModelTests`; the
   controller is watch-target code compiled with the watch scheme.
 
+## Issue 34 — structured set-index conflict (2026-12-19)
+
+- **The server names the conflict.** A set that reuses an exercise/index with a different payload
+  is `400 set_index_conflict` on the iOS API (same message text as before), not
+  `400 validation_failed`. Old and new clients decode the same envelope.
+- **The watch recovers from both shapes.** The recovery predicate accepts the structured
+  `set_index_conflict` code and, during the upgrade window, the legacy
+  `validation_failed` envelope whose message starts with `set_index_conflict`. Both renumber the
+  add-set and resend under a fresh operation id. The phone relay's fake server now emits the
+  structured shape; `Issue14WatchRecoveryTests` covers both shapes.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

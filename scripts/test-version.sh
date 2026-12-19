@@ -94,6 +94,7 @@ rm "$root/untracked.tmp"
 if "$here/version.sh" --bump 2.2 "$root" >/dev/null 2>&1; then fail "bump accepted the current version"; fi
 if "$here/version.sh" --bump 2.1 "$root" >/dev/null 2>&1; then fail "bump accepted a lower version"; fi
 if "$here/version.sh" --bump 2.3.0 "$root" >/dev/null 2>&1; then fail "bump accepted a three-part version"; fi
+if "$here/version.sh" --bump 02.3 "$root" >/dev/null 2>&1; then fail "bump accepted a leading zero"; fi
 "$here/version.sh" --bump 2.3 "$root" >/dev/null || fail "bump 2.2 -> 2.3 failed"
 for value in "$root/StrengthApp.xcodeproj/project.xcproj"; do
   [[ "$(grep -c '"MARKETING_VERSION": "2.3"' "$value")" == "3" ]] || fail "bump did not update three targets"
@@ -104,8 +105,41 @@ git -C "$root" commit -qam "release: 2.3"
 git -C "$root" checkout -qb feature
 if "$here/version.sh" --bump 2.4 "$root" >/dev/null 2>&1; then fail "bump accepted a non-development branch"; fi
 git -C "$root" checkout -q development
+# Release tags must be annotated.
+git -C "$root" tag v2.3
+if "$here/version.sh" --check "$root" >/dev/null 2>&1; then fail "lightweight release tag passed --check"; fi
+git -C "$root" tag -d v2.3 >/dev/null
 git -C "$root" tag -a v2.3 -m "v2.3"
-"$here/version.sh" --check "$root" >/dev/null || fail "bumped and tagged project did not pass --check"
+"$here/version.sh" --check "$root" >/dev/null || fail "bumped and annotated-tagged project did not pass --check"
+
+# A release tag must sit on main when main is present.
+git -C "$root" branch main HEAD~1
+if "$here/version.sh" --check "$root" >/dev/null 2>&1; then fail "release tag not on main accepted"; fi
+git -C "$root" branch -f main HEAD
+"$here/version.sh" --check "$root" >/dev/null || fail "release tag on main failed --check"
 if "$here/version.sh" --bump 2.4 "$root" >/dev/null 2>&1; then fail "bump accepted a tagged HEAD"; fi
+
+# A new version must move beyond every existing release tag, and malformed tags block a bump.
+root="$tmp/repo2"
+mkdir -p "$root/StrengthApp.xcodeproj"
+git -C "$root" init -q
+git -C "$root" checkout -qb development
+git -C "$root" config user.email test@example.com
+git -C "$root" config user.name Test
+write_project 2.2 2.2 2.2 1
+git -C "$root" add .
+git -C "$root" commit -qm initial
+git -C "$root" tag -a v2.4.0 -m "malformed"
+if "$here/version.sh" --check "$root" >/dev/null 2>&1; then fail "malformed tag passed --check"; fi
+if "$here/version.sh" --bump 2.5 "$root" >/dev/null 2>&1; then fail "bump accepted a malformed existing tag"; fi
+git -C "$root" tag -d v2.4.0 >/dev/null
+printf 'release notes\n' > "$root/NOTES.txt"
+git -C "$root" add .
+git -C "$root" commit -qm notes
+git -C "$root" tag -a v2.4 -m "v2.4" HEAD~1
+if "$here/version.sh" --bump 2.4 "$root" >/dev/null 2>&1; then fail "bump accepted an already-tagged version"; fi
+if "$here/version.sh" --bump 2.3 "$root" >/dev/null 2>&1; then fail "bump accepted a version below the highest tag"; fi
+"$here/version.sh" --bump 2.5 "$root" >/dev/null || fail "bump 2.5 beyond existing v2.4 failed"
+[[ "$("$here/version.sh" --print "$root")" == "2.5" ]] || fail "print after bump to 2.5 did not read 2.5"
 
 echo "version tests: ok"

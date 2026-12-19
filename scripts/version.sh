@@ -70,7 +70,7 @@ mode = sys.argv[2]
 new_version = sys.argv[3]
 project_path = root / "StrengthApp.xcodeproj" / "project.xcproj"
 bundle_targets = ("StrengthApp", "StrengthWatch", "StrengthWidgets")
-version_pattern = re.compile(r"^\d+\.\d+$")
+version_pattern = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 
 
 def fail(message: str) -> None:
@@ -171,6 +171,11 @@ if mode == "print":
 
 if mode == "check":
     require_git()
+    if git("rev-parse", "--is-shallow-repository").strip() == "true":
+        fail(
+            "release-tag checks need full history and tags; use a full clone "
+            "(CI checks out with fetch-depth: 0)"
+        )
     tags = release_tags()
     at_head = head_tags()
     if at_head:
@@ -180,6 +185,32 @@ if mode == "check":
             fail(
                 f"HEAD is tagged {', '.join(at_head)} but MARKETING_VERSION is {current}; "
                 f"expected tag {expected}"
+            )
+        for tag in at_head:
+            kind = git("cat-file", "-t", f"refs/tags/{tag}").strip()
+            if kind != "tag":
+                fail(
+                    f"release tag {tag} is lightweight; use an annotated tag "
+                    f"(git tag -a {tag} -m ...)"
+                )
+        main_refs = [
+            ref
+            for ref in ("refs/heads/main", "refs/remotes/origin/main")
+            if subprocess.run(
+                ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", ref],
+                capture_output=True,
+            ).returncode == 0
+        ]
+        if main_refs and not any(
+            subprocess.run(
+                ["git", "-C", str(root), "merge-base", "--is-ancestor", "HEAD", ref],
+                capture_output=True,
+            ).returncode == 0
+            for ref in main_refs
+        ):
+            fail(
+                f"HEAD is tagged {at_head[0]} but is not on main; tag the main release "
+                "merge commit"
             )
         print(f"version: {current}; build default: 1; HEAD tag {at_head[0]} matches")
     else:
@@ -191,14 +222,20 @@ if mode == "check":
 
 if mode == "bump":
     require_git()
+    tags = release_tags()
     if not version_pattern.match(new_version):
         fail(f"new version {new_version!r} is not X.Y")
     current_parts = tuple(int(part) for part in current.split("."))
     new_parts = tuple(int(part) for part in new_version.split("."))
-    if new_parts <= current_parts:
+    tag_versions = [
+        tuple(int(part) for part in tag[1:].split(".")) for tag in tags
+    ]
+    highest_parts = max([current_parts, *tag_versions])
+    if new_parts <= highest_parts:
+        highest = ".".join(str(part) for part in highest_parts)
         fail(
-            f"MARKETING_VERSION can only move forwards: current {current}, "
-            f"requested {new_version}"
+            f"MARKETING_VERSION must move beyond the current version and existing tags: "
+            f"current {current}, highest tag v{highest}, requested {new_version}"
         )
     branch = git("rev-parse", "--abbrev-ref", "HEAD").strip()
     if branch != "development":

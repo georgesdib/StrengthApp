@@ -627,7 +627,10 @@ final class WatchLedgerCoverageTests: XCTestCase {
         XCTAssertEqual(engine.sessionRecord?.startedAt, clock)
         let capture = try store.load()
         let queued = try XCTUnwrap(capture.operations.first(where: { $0.kind == .start }))
-        XCTAssertEqual(queued.operationId, OperationID.derived("start:plan-1"))
+        XCTAssertEqual(
+            queued.operationId,
+            OperationID.derived("start:plan-1:" + ServerClock.encodedISO(clock))
+        )
         XCTAssertEqual(queued.state, .pending)
         XCTAssertNotNil(queued.attemptedAt)
         guard case .start(let body) = queued.body else {
@@ -1260,6 +1263,37 @@ final class WatchLedgerCoverageTests: XCTestCase {
         XCTAssertNil(capture.session)
         XCTAssertNil(capture.activeWorkout)
         XCTAssertEqual(capture.operations.map(\.kind), [.abandon])
+    }
+
+    /// A retried finish keeps the idempotency key and body its first attempt used; a new
+    /// endedAt under the same key would turn an idempotent replay into a conflict.
+    func testRetriedFinishKeepsTheOriginalOperationBody() async throws {
+        try seedConfirmedSet()
+        let engine = makeEngine()
+        try engine.restore()
+
+        let firstStop = await engine.finish(sessionRpe: 8, session: nil)
+        XCTAssertEqual(firstStop, .credentialsMissing)
+        let firstCapture = try store.load()
+        let first = try XCTUnwrap(
+            firstCapture.operations.first(where: { $0.kind == .completeWorkout })
+        )
+        guard case .completeWorkout(let firstBody) = first.body else {
+            return XCTFail("expected the queued finish")
+        }
+
+        clock = clock.addingTimeInterval(120)
+        let secondStop = await engine.finish(sessionRpe: 9, session: nil)
+        XCTAssertEqual(secondStop, .credentialsMissing)
+        let secondCapture = try store.load()
+        let finishes = secondCapture.operations.filter { $0.kind == .completeWorkout }
+        XCTAssertEqual(finishes.count, 1)
+        XCTAssertEqual(finishes.first?.operationId, first.operationId)
+        guard case .completeWorkout(let secondBody) = finishes.first?.body else {
+            return XCTFail("expected the queued finish")
+        }
+        XCTAssertEqual(secondBody.endedAt, firstBody.endedAt)
+        XCTAssertEqual(secondBody.sessionRpe, firstBody.sessionRpe)
     }
 
     // MARK: - Helpers

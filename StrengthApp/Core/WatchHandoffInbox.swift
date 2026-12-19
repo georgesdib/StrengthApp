@@ -271,6 +271,7 @@ final class WatchHandoffInbox {
     private let captureStore: OfflineCaptureStore
     private let connectivity: WatchConnectivitySession
     private let now: () -> Date
+    private let defaults: UserDefaults
 
     /// Creates an inbox over the given stores and acknowledgement transport. Tests inject their
     /// own capture file, pairing defaults and fake connectivity.
@@ -278,11 +279,13 @@ final class WatchHandoffInbox {
         store: PairedStore,
         captureStore: OfflineCaptureStore,
         connectivity: WatchConnectivitySession,
+        defaults: UserDefaults = .standard,
         now: @escaping () -> Date = Date.init
     ) {
         self.store = store
         self.captureStore = captureStore
         self.connectivity = connectivity
+        self.defaults = defaults
         self.now = now
     }
 
@@ -435,7 +438,15 @@ final class WatchHandoffInbox {
         ) else { return nil }
         if entry.deviceId == nil { entry.deviceId = deviceID }
         if case .addSet(let addSet) = entry.body {
-            entry.body = .addSet(addSet.withOriginDeviceId(deviceID))
+            // A duplicate of an operation the live path already renumbered must reproduce the
+            // exact body its idempotency key was sent with, not the watch's pre-renumber index.
+            let remembered = HandoffAddSetIndexMemory.remembered(
+                operationId: entry.operationId,
+                workoutId: entry.workoutId,
+                in: defaults
+            )
+            let adjusted = remembered.map { addSet.withSetIndex($0) } ?? addSet
+            entry.body = .addSet(adjusted.withOriginDeviceId(deviceID))
         }
         return entry
     }

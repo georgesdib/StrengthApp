@@ -1,0 +1,77 @@
+{
+  "schema": "ios-edge-contract-fixtures/v1",
+  "source": "strength-app/docs/contracts (IOS-PHASE-2-CONTRACT, IOS-WATCH-CONTRACT, UNIFIED-OFFLINE-EXECUTION); issue #40",
+  "cases": {
+    "device_revoked": {
+      "status": 403,
+      "body": {
+        "error": "device revoked",
+        "code": "device_revoked"
+      },
+      "client": {
+        "authenticationFailure": true,
+        "permissionFailure": false
+      }
+    },
+    "preserved_pairing_unknown": {
+      "status": 400,
+      "body": {
+        "error": "the preserved pairing is not known to this server",
+        "code": "preserved_pairing_unknown",
+        "fields": {
+          "X-Preserved-Pairing": "unknown pairing"
+        }
+      },
+      "client": {
+        "journalState": "conflict"
+      }
+    },
+    "idempotency_key_invalid": {
+      "status": 400,
+      "body": {
+        "error": "Idempotency-Key must be a UUID",
+        "code": "idempotency_key_invalid"
+      },
+      "client": {
+        "journalState": "conflict"
+      }
+    },
+    "plan_consumed": {
+      "status": 410,
+      "code": "plan_consumed",
+      "detailsRequired": [
+        "workout_id",
+        "status"
+      ]
+    },
+    "finish_double_completion": {
+      "first_finish_request": {
+        "session_rpe": 6,
+        "not_recorded": false,
+        "duration_min": 30
+      },
+      "second_finish_request": {
+        "session_rpe": 8,
+        "not_recorded": false,
+        "duration_min": 40,
+        "notes": "phone finish",
+        "productivity": 5,
+        "pending_devices": [
+          "watch-1"
+        ]
+      },
+      "expected": {
+        "status": 200,
+        "session_rpe": 6,
+        "notes": "phone finish",
+        "productivity": 5,
+        "reconciliation_state": "open",
+        "reconciliation_pending_devices": [
+          "watch-1"
+        ],
+        "end_event_count": 1,
+        "session_count": 1
+      }
+    }
+  }
+}

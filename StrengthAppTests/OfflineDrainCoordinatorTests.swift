@@ -435,6 +435,89 @@ final class OfflineDrainCoordinatorTests: XCTestCase {
         )
     }
 
+    /// A phone-held finish is still sent when the server reports no active workout. The server
+    /// resolves a same-pairing double finish idempotently instead of the client assuming it is
+    /// no longer needed and discarding the captured finish.
+    func testHeldFinishIsSentWhenTheServerReportsNoActiveWorkout() async throws {
+        let harness = try Harness(
+            activeWorkout: workout(),
+            operations: [completeOperation()],
+            handler: { request in
+                if request.url?.path.hasSuffix("/today") == true {
+                    return (200, drainTodayPayload(activeWorkout: nil))
+                }
+                if request.url?.path.hasSuffix("/complete") == true {
+                    return (200, Data(Fixtures.workoutCompleted.utf8))
+                }
+                return (200, Data("{}".utf8))
+            }
+        )
+        defer { harness.cleanUp() }
+
+        await harness.coordinator.syncOfflineCapture()
+
+        XCTAssertTrue(
+            harness.transport.requests.contains {
+                $0.url?.path.hasSuffix("/complete") == true
+            },
+            "a held finish must reach the server's double-finish semantics"
+        )
+        XCTAssertTrue(harness.offline.pendingOperations.isEmpty)
+        XCTAssertEqual(harness.host.completedWorkoutIds, ["workout-1"])
+    }
+
+    /// A revoked credential on the drain's first read keeps all queued work pending and reaches
+    /// the app's authentication handling instead of looking like an ordinary offline error.
+    func testRevokedCredentialAtDrainReadKeepsWorkPendingAndReportsAuthFailure() async throws {
+        let harness = try Harness(
+            activeWorkout: workout(),
+            operations: [addSetOperation()],
+            handler: { request in
+                if request.url?.path.hasSuffix("/today") == true {
+                    return (403, Data(
+                        #"{"error":"device revoked","code":"device_revoked"}"#.utf8
+                    ))
+                }
+                return (200, Data("{}".utf8))
+            }
+        )
+        defer { harness.cleanUp() }
+
+        await harness.coordinator.syncOfflineCapture()
+
+        XCTAssertEqual(harness.host.handledErrors, 1)
+        XCTAssertEqual(
+            harness.offline.pendingOperations.map(\.operationId), ["op-add"]
+        )
+        XCTAssertEqual(harness.offline.pendingOperations.first?.state, .pending)
+    }
+
+    /// A device-revoked 403 on a drain POST keeps the operation replayable, not a terminal
+    /// conflict; the app drops the dead credential and the preserved pass retries after re-pair.
+    func testRevokedCredentialOnDrainPostKeepsOperationPending() async throws {
+        let harness = try Harness(
+            activeWorkout: workout(),
+            operations: [addSetOperation()],
+            handler: { request in
+                if request.url?.path.hasSuffix("/today") == true {
+                    return (200, drainTodayPayload(activeWorkout: Fixtures.workoutInProgress))
+                }
+                if request.url?.path.hasSuffix("/sets") == true {
+                    return (403, Data(
+                        #"{"error":"device revoked","code":"device_revoked"}"#.utf8
+                    ))
+                }
+                return (200, Data("{}".utf8))
+            }
+        )
+        defer { harness.cleanUp() }
+
+        await harness.coordinator.syncOfflineCapture()
+
+        XCTAssertGreaterThanOrEqual(harness.host.handledErrors, 1)
+        XCTAssertEqual(harness.offline.pendingOperations.first?.state, .pending)
+    }
+
     /// A refused offline start retires the plan, clears the local session and preserves the
     /// conflict entry with its message.
     func testStartRejectionRetiresPlanAndClearsActiveWorkout() async throws {

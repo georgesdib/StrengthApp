@@ -3431,7 +3431,7 @@ final class Phase2AppModelTests: XCTestCase {
         )
     }
 
-    func testReplayConflictIsKeptAndTerminalFourHundredIsRemoved() async throws {
+    func testReplayRefusalsAreKeptAsVisibleConflicts() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("client-conflict-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -3488,9 +3488,11 @@ final class Phase2AppModelTests: XCTestCase {
             let _: WorkoutDetail = try await client.replay(terminal, session: session)
             XCTFail("expected a terminal conflict")
         } catch {}
-        XCTAssertNil(
+        XCTAssertEqual(
             journal.all(for: "device-1", serverURL: "http://127.0.0.1:8000")
-                .first(where: { $0.operationId == "terminal-op" })
+                .first(where: { $0.operationId == "terminal-op" })?.state,
+            .conflict,
+            "a definitive refusal keeps captured work visible for the athlete to discard"
         )
     }
 

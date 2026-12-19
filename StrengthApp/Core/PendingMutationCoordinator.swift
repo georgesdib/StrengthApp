@@ -250,6 +250,11 @@ final class PendingMutationCoordinator: ObservableObject {
     private func mutationFailureOutcome(
         _ api: APIError, entry: PendingMutation
     ) -> (message: String?, stop: Bool) {
+        if api.isAuthenticationFailure {
+            // The journal entry stays pending for the preserved replay after re-pairing.
+            // Stop this pass: every later entry would fail against the same dead credential.
+            return (api.errorDescription, true)
+        }
         if entry.kind == .executionChange,
            !Self.isAmbiguous(api),
            !api.isAuthenticationFailure {

@@ -10,9 +10,10 @@ public enum PlanExpiry {
     /// How much time left starts warning the athlete, in seconds.
     public static let warningThreshold: TimeInterval = 15 * 60
 
-    /// Parse the server's ISO-8601 timestamp, accepting both the `Z` and `+00:00` forms.
+    /// Parse the server's ISO-8601 timestamp with or without fractional seconds, accepting
+    /// both the `Z` and `+00:00` forms.
     public static func date(from iso: String) -> Date? {
-        ISO8601DateFormatter().date(from: iso)
+        ServerClock.parse(iso)
     }
 
     /// Seconds left before the window closes, or nil when the timestamp cannot be read.

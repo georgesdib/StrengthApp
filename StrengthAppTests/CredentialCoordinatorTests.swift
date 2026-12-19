@@ -297,7 +297,7 @@ final class CredentialCoordinatorTests: XCTestCase {
         )
 
         XCTAssertTrue(sut.coordinator.forgetIfAuthenticationFailure(revoked))
-        XCTAssertEqual(sut.host.finishedMessage, "device revoked")
+        XCTAssertEqual(sut.host.finishedMessage, revoked.errorDescription)
         XCTAssertNil(sut.tokens.token)
         XCTAssertNil(sut.store.device)
     }

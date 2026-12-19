@@ -281,7 +281,9 @@ final class PendingMutationCoordinatorTests: XCTestCase {
         XCTAssertTrue(
             harness.coordinator.executionChangeRejection?.message.contains("cannot substitute") == true
         )
-        XCTAssertTrue(harness.coordinator.pendingMutations.isEmpty)
+        XCTAssertEqual(harness.coordinator.pendingMutations.count, 1)
+        XCTAssertEqual(harness.coordinator.pendingMutations.first?.operationId, "change-1")
+        XCTAssertEqual(harness.coordinator.pendingMutations.first?.state, .conflict)
         XCTAssertTrue(harness.coordinator.recoveryMessage?.contains("cannot substitute") == true)
     }
 

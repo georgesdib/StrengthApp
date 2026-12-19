@@ -20,6 +20,25 @@ final class PlanExpiryTests: XCTestCase {
         XCTAssertEqual(PlanExpiry.text(for: -5), "0 s")
     }
 
+    func testFractionalSecondTimestampsAreParsed() throws {
+        let now = try XCTUnwrap(PlanExpiry.date(from: "2026-12-14T20:00:00Z"))
+        let fractional = try XCTUnwrap(
+            PlanExpiry.date(from: "2026-12-14T21:30:00.250Z")
+        )
+        XCTAssertEqual(fractional.timeIntervalSince(now), 5_400.25, accuracy: 0.001)
+        let offsetFraction = try XCTUnwrap(
+            PlanExpiry.date(from: "2026-12-14T21:30:00.5+00:00")
+        )
+        XCTAssertEqual(offsetFraction.timeIntervalSince(now), 5_400.5, accuracy: 0.001)
+        XCTAssertEqual(
+            try XCTUnwrap(
+                PlanExpiry.remaining(until: "2026-12-14T21:30:00.250Z", now: now)
+            ),
+            5_400.25,
+            accuracy: 0.001
+        )
+    }
+
     func testUnreadableTimestampHasNoCountdown() {
         XCTAssertNil(PlanExpiry.date(from: "not a date"))
         XCTAssertNil(PlanExpiry.remaining(until: ""))

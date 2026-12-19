@@ -210,18 +210,6 @@ final class OfflineDrainCoordinator: ObservableObject {
                 // (§22.1.1).
                 if operation.state == .failed || operation.state == .expired { continue }
                 if operation.state == .conflict { continue }
-                if sessionCompletedElsewhere, operation.kind == .completeWorkout {
-                    do {
-                        _ = try offline.updateState(
-                            operationId: operation.operationId,
-                            state: .conflict,
-                            error: "The workout is no longer active on the server, so this finish was not needed."
-                        )
-                    } catch {
-                        offline.clearCaptureMirrorAfterFailedWrite()
-                    }
-                    continue
-                }
                 if sessionCompletedElsewhere, operation.kind == .abandon {
                     // The pre-check already sees no active session, so the discard is satisfied:
                     // settle it locally instead of sending a request that can only fail.
@@ -306,6 +294,12 @@ final class OfflineDrainCoordinator: ObservableObject {
         } catch {
             offline.setOffline(true)
             offline.setSyncError(message(for: error))
+            if let api = error as? APIError, api.isAuthenticationFailure {
+                // The read that starts a drain can be the first request to meet a revoked
+                // credential. Keep every queued operation pending and hand the credential
+                // failure to the app instead of surfacing it as a generic sync error.
+                host.drainHostHandle(error)
+            }
         }
     }
 
@@ -446,13 +440,24 @@ final class OfflineDrainCoordinator: ObservableObject {
             return
         }
         let reason = message(for: error)
+        if let api = error as? APIError, api.isAuthenticationFailure {
+            // The start belongs to captured work, not a conflict: keep it pending for the
+            // preserved replay after re-pairing and hand the credential failure to the app.
+            _ = try? offline.updateState(
+                operationId: start.operationId,
+                state: .pending,
+                error: api.errorDescription ?? reason
+            )
+            offline.refreshCaptureFromStore()
+            offline.setSyncError(api.errorDescription ?? reason)
+            host.drainHostHandle(error)
+            return
+        }
         _ = try? offline.updateState(
             operationId: start.operationId, state: .conflict, error: reason
         )
         offline.refreshCaptureFromStore()
-        if let api = error as? APIError, api.isAuthenticationFailure {
-            host.drainHostHandle(error)
-        } else if let api = error as? APIError {
+        if let api = error as? APIError {
             let code = api.code ?? ""
             if code == "plan_not_bindable" {
                 host.drainHostPrescriptionState = .idle

@@ -179,8 +179,15 @@ final class WatchHandoffCoordinator: ObservableObject {
     func markHandedOffOperationAttempted(_ operationId: String) {
         do {
             _ = try offline.markAttempted(operationId)
+        } catch let error as OfflineCaptureStoreError {
+            // The operation may already have been acknowledged or removed; that is not an error.
+            if case .operationNotFound = error { return }
+            // A live storage failure must not be swallowed: an unattempted held row could later
+            // be renumbered/re-stamped under the same key and turn an idempotent retry into a
+            // conflict. Surface the failure beside the pending work instead.
+            offline.setSyncError(message(for: error))
         } catch {
-            // The operation may already have been acknowledged or removed.
+            offline.setSyncError(message(for: error))
         }
     }
 
@@ -550,8 +557,6 @@ final class WatchHandoffCoordinator: ObservableObject {
         host?.handoffHostObserveWatchStatus(visits: status.visits, ratings: status.ratings)
         guard let host,
               let session = host.handoffHostSession,
-              let workout = host.handoffHostActiveWorkout,
-              workout.status == "completed",
               let deviceID = watchPairing.watchDeviceID,
               status.pendingCount == 0,
               !status.hasUnresolvedConflicts else {
@@ -560,25 +565,38 @@ final class WatchHandoffCoordinator: ObservableObject {
         // Settlement is proof of a server-committed finish for this exact workout. A missing
         // workout id (for example after dismissing the summary while a held finish is still on
         // the phone) is not proof and must not close the window.
-        guard status.workoutId == workout.workoutId,
+        guard let workoutId = status.workoutId,
               status.finishAcknowledged else {
+            return
+        }
+        let activeWorkout = host.handoffHostActiveWorkout
+        // A still-running local workout for this id is not a committed finish yet. A dismissed
+        // summary (activeWorkout is nil) or a newer workout must still be able to settle the
+        // completed session's reconciliation window from the watch heartbeat.
+        if let activeWorkout, activeWorkout.workoutId == workoutId,
+           activeWorkout.status != "completed" {
             return
         }
         // The phone may still own the finish or related work in its outbox, and the mutation
         // journal may still be replaying or holding a conflict. Neither may be bypassed by a
         // watch that has already finished.
         let phoneOutbox = offline.currentOutboxOperations()
-        guard !phoneOutbox.contains(where: { $0.workoutId == workout.workoutId }) else { return }
-        let phoneJournal = host.pendingMutations
-        let workoutPlanID = workout.prescriptionId
+        guard !phoneOutbox.contains(where: { $0.workoutId == workoutId }) else { return }
+        // Read the journal fresh; the coordinator's published mirror can lag an in-flight
+        // journaled write that is already durable.
+        let phoneJournal = client.pendingMutations(
+            for: session, preservedServerId: watchPairing.serverId
+        )
+        let workoutPlanID = activeWorkout?.workoutId == workoutId
+            ? activeWorkout?.prescriptionId : nil
         guard !phoneJournal.contains(where: { entry in
-            entry.targetId == workout.workoutId
+            entry.targetId == workoutId
                 || (entry.kind == .startWorkout
                     && workoutPlanID != nil
                     && entry.targetId == workoutPlanID)
         }) else { return }
         _ = try? await client.reconcileDevice(
-            workoutId: workout.workoutId,
+            workoutId: workoutId,
             deviceId: deviceID,
             session: session,
             idempotencyKey: UUID().uuidString.lowercased()

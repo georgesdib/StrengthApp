@@ -528,11 +528,17 @@ struct ActiveWorkoutView: View {
                     }
                     .onAppear {
                         prepare(workout)
+                        // Restore any unsubmitted set entry this workout had before the app
+                        // was terminated.
+                        drafts.bind(workoutId: workout.workoutId)
                         // Opening a recovered server workout resolves the prompt that led here.
                         model.clearRecoveryIssue()
                         // Re-read the execution view so a change authored on the phone (or on
                         // another session) is visible here (DEC-RESOLVER-23).
                         Task { await model.refreshExecutionView(workoutId: workout.workoutId) }
+                    }
+                    .onChange(of: workout.workoutId) { _, workoutId in
+                        drafts.bind(workoutId: workoutId)
                     }
                     .onChange(of: workout.status) { _, status in
                         if (status == "completed" || status == "abandoned"),
@@ -789,6 +795,7 @@ struct ActiveWorkoutView: View {
         finishAcknowledged = true
         if await model.completeWorkout(request, idempotencyKey: key) {
             finishOperation.acknowledged()
+            drafts.clear()
             if offline.finishPending {
                 // No authoritative summary exists until the queued finish syncs. The report
                 // remains reachable from History after that acknowledgement.
@@ -813,6 +820,7 @@ struct ActiveWorkoutView: View {
         guard !finishLocked else { return }
         abandonError = nil
         if await model.abandonWorkout(idempotencyKey: abandonKey) {
+            drafts.clear()
             dismiss()
         } else {
             abandonError = mutations.mutationError

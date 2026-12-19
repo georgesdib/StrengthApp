@@ -258,6 +258,68 @@ private struct RelayedAddSetFailure: Error {
     let body: AddSetRequest
 }
 
+/// The phone-assigned set index for one handled handoff add-set, remembered by operation id.
+///
+/// A re-send after a lost acknowledgement must send the same request body the server stored its
+/// idempotent receipt for. The phone's index merge depends on the workout's current sets, which
+/// include the set the first attempt just committed, so recomputing it would change the body and
+/// collide with the receipt. Remembering the assigned index keeps the retry stable, including
+/// across a phone relaunch and a background-wake inbox.
+struct RememberedHandoffAddSet: Codable {
+    let operationId: String
+    let workoutId: String
+    let setIndex: Int
+}
+
+/// Durable, cross-launch memory of handoff add-set indices shared by the live coordinator and the
+/// background-wake inbox.
+///
+/// Entries are never evicted by count: a duplicate handoff may arrive after the phone has already
+/// committed and removed the original operation, and losing its remembered index would make the
+/// retry change the body under the same idempotency key (an `idempotency_conflict`). Each entry is
+/// a few bytes keyed by the operation id.
+enum HandoffAddSetIndexMemory {
+    static let defaultsKey = "watch.handoff.addSetIndexes.v1"
+
+    static func entries(in defaults: UserDefaults) -> [RememberedHandoffAddSet] {
+        guard let data = defaults.data(forKey: defaultsKey),
+              let entries = try? JSONDecoder().decode(
+                  [RememberedHandoffAddSet].self, from: data
+              ) else { return [] }
+        return entries
+    }
+
+    static func remembered(
+        operationId: String,
+        workoutId: String,
+        in defaults: UserDefaults
+    ) -> Int? {
+        entries(in: defaults).last {
+            $0.operationId == operationId && $0.workoutId == workoutId
+        }?.setIndex
+    }
+
+    static func remember(
+        _ setIndex: Int,
+        operationId: String,
+        workoutId: String,
+        in defaults: UserDefaults
+    ) {
+        var entries = entries(in: defaults)
+        entries.removeAll {
+            $0.operationId == operationId && $0.workoutId == workoutId
+        }
+        entries.append(RememberedHandoffAddSet(
+            operationId: operationId,
+            workoutId: workoutId,
+            setIndex: setIndex
+        ))
+        if let data = try? JSONEncoder().encode(entries) {
+            defaults.set(data, forKey: defaultsKey)
+        }
+    }
+}
+
 /// Coordinates the phone side of the Apple Watch pairing: minting credentials, pushing the issued
 /// plan, and merging the sets and ratings the watch relays back.
 @MainActor
@@ -362,27 +424,13 @@ final class WatchPairingCoordinator: ObservableObject {
     private var handoffQueue: [WatchHandoffEnvelope] = []
     private var isDrainingHandoff = false
 
-    /// The phone-assigned set index for one handled handoff add-set, remembered by operation id.
-    ///
-    /// A re-send after a lost acknowledgement must send the same request body the server stored
-    /// its idempotent receipt for. The phone's index merge depends on the workout's current sets,
-    /// which include the set the first attempt just committed, so recomputing it would change the
-    /// body and collide with the receipt. Remembering the assigned index keeps the retry stable,
-    /// including across a phone relaunch.
-    private struct RememberedHandoffAddSet: Codable {
-        let operationId: String
-        let workoutId: String
-        let setIndex: Int
-    }
-
     private static let watchBuildKey = "watch.build.last.v1"
-    private static let handoffAddSetIndexKey = "watch.handoff.addSetIndexes.v1"
-    private static let handoffAddSetIndexLimit = 256
     private static let revocationUnconfirmedMessage =
         "The Apple Watch is disabled on this iPhone, but the Home Server did not confirm "
         + "revocation. Check the server or pair the watch again."
     private let defaults: UserDefaults
-    private var rememberedHandoffAddSets: [RememberedHandoffAddSet] = []
+    /// The paired server's identity, used by callers that must read server-scoped state fresh.
+    var serverId: String? { store.serverId }
 
     init(
         client: IOSAPIClient,
@@ -398,12 +446,6 @@ final class WatchPairingCoordinator: ObservableObject {
         self.defaults = defaults
         self.link = store.watchLink
         self.watchBuild = defaults.string(forKey: Self.watchBuildKey)
-        if let data = defaults.data(forKey: Self.handoffAddSetIndexKey),
-           let entries = try? JSONDecoder().decode(
-               [RememberedHandoffAddSet].self, from: data
-           ) {
-            self.rememberedHandoffAddSets = entries
-        }
         connectivity?.delegate = self
         refreshAvailability()
         updatePhase()
@@ -1664,12 +1706,12 @@ final class WatchPairingCoordinator: ObservableObject {
         operationId: String,
         workoutId: String
     ) -> Int? {
-        rememberedHandoffAddSets.last {
-            $0.operationId == operationId && $0.workoutId == workoutId
-        }?.setIndex
+        HandoffAddSetIndexMemory.remembered(
+            operationId: operationId, workoutId: workoutId, in: defaults
+        )
     }
 
-    /// Remembers the assigned set index for this handoff add-set and persists the bounded map.
+    /// Remembers the assigned set index for this handoff add-set.
     ///
     /// The outbox replay also calls this when it renumbers a never-attempted watch set, so a
     /// duplicate handoff resend after the commit reproduces the identical request body and the
@@ -1679,22 +1721,12 @@ final class WatchPairingCoordinator: ObservableObject {
         operationId: String,
         workoutId: String
     ) {
-        rememberedHandoffAddSets.removeAll {
-            $0.operationId == operationId && $0.workoutId == workoutId
-        }
-        rememberedHandoffAddSets.append(RememberedHandoffAddSet(
+        HandoffAddSetIndexMemory.remember(
+            setIndex,
             operationId: operationId,
             workoutId: workoutId,
-            setIndex: setIndex
-        ))
-        if rememberedHandoffAddSets.count > Self.handoffAddSetIndexLimit {
-            rememberedHandoffAddSets.removeFirst(
-                rememberedHandoffAddSets.count - Self.handoffAddSetIndexLimit
-            )
-        }
-        if let data = try? JSONEncoder().encode(rememberedHandoffAddSets) {
-            defaults.set(data, forKey: Self.handoffAddSetIndexKey)
-        }
+            in: defaults
+        )
     }
 
     /// Whether a committed relay response should replace the phone's current workout.
@@ -2194,9 +2226,33 @@ final class WatchPairingCoordinator: ObservableObject {
         guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
             throw APIError.http(status: 400, message: "finish relay is incomplete", fields: [:])
         }
+        var body = try coders.payload(CompleteWorkoutRequest.self, from: request)
+        // A watch finish relayed while this phone still has queued work for the session names
+        // the phone as pending, so the server opens a window for work the wrist never saw ack.
+        if let phoneDeviceID = session.deviceID {
+            let outboxPending = offline?.currentOutboxOperations().contains {
+                $0.workoutId == workoutId && $0.state == .pending
+            } ?? false
+            let journalPending = client.pendingMutations(
+                for: session, preservedServerId: store.serverId
+            ).contains { $0.targetId == workoutId }
+            if outboxPending || journalPending {
+                var devices = body.pendingDevices ?? []
+                if !devices.contains(phoneDeviceID) { devices.append(phoneDeviceID) }
+                body = CompleteWorkoutRequest(
+                    sessionRpe: body.sessionRpe,
+                    notRecorded: body.notRecorded,
+                    durationMin: body.durationMin,
+                    notes: body.notes,
+                    endedAt: body.endedAt,
+                    productivity: body.productivity,
+                    pendingDevices: devices
+                )
+            }
+        }
         let value = try await client.completeWorkout(
             workoutId: workoutId,
-            body: try coders.payload(CompleteWorkoutRequest.self, from: request),
+            body: body,
             session: session,
             idempotencyKey: key,
             journaling: false
@@ -2485,9 +2541,12 @@ extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
             // reconciliation from this status, so an older snapshot could falsely look synced.
             if let current = watchStatus,
                let currentDate = ServerClock.parse(current.updatedAt),
-               let incomingDate = ServerClock.parse(status.updatedAt),
-               incomingDate < currentDate {
-                return
+               let incomingDate = ServerClock.parse(status.updatedAt) {
+                if incomingDate < currentDate { return }
+                // Equal timestamps with different content are ambiguous (two reports inside one
+                // clock tick, or a clock that went backwards). Never let the later-arriving one
+                // overwrite the held state; identical retransmissions are harmless.
+                if incomingDate == currentDate, status != current { return }
             }
             watchStatus = status
             watchHandoffVersion = status.handoffVersion

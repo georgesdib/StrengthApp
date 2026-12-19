@@ -173,6 +173,46 @@ final class OfflineCredentialWipeTests: XCTestCase {
         )
         XCTAssertTrue(model.errorMessage?.contains("permission denied") == true)
     }
+
+    /// A coded device_revoked 403 is credential death, not an ordinary permission refusal: the
+    /// pairing is forgotten through the same preservation path while captured work stays intact.
+    func testDeviceRevoked403ReadForgetsThePairingAndPreservesWork() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PairedStore(defaults: defaults)
+        store.serverURL = "http://127.0.0.1:8000"
+        store.serverId = "server-1"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        let (capture, captureURL) = captureStore()
+        defer { try? FileManager.default.removeItem(at: captureURL) }
+        try seedCapture(capture)
+        let (journal, journalURL) = journalStore()
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        try seedJournal(journal)
+        let tokens = InMemoryTokenStore(token: "token-abc")
+        let transport = StubTransport { _ in
+            (403, Data(#"{"error":"device revoked","code":"device_revoked"}"#.utf8))
+        }
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport, journal: journal),
+            tokens: tokens,
+            store: store,
+            offlineStore: capture
+        )
+
+        await model.onLaunch()
+
+        XCTAssertEqual(model.phase, .pairing)
+        XCTAssertNil(tokens.token)
+        XCTAssertNil(store.device)
+        XCTAssertEqual(
+            model.pairingError, APIError.unauthorized.errorDescription
+        )
+        XCTAssertEqual(try capture.load().operations.map(\.operationId), ["op-add"])
+        XCTAssertNotNil(try capture.load().activeWorkout)
+        XCTAssertEqual(journal.preservedCount(serverId: "server-1"), 1)
+    }
+
     /// A mutation returning 401 wipes the pairing through the coordinator while keeping the
     /// capture and journal, and leaves no stuck saving state or stale mutation error.
     func testMutation401ForgetsThePairingAndPreservesWork() async throws {
@@ -187,7 +227,6 @@ final class OfflineCredentialWipeTests: XCTestCase {
         try seedCapture(capture)
         let (journal, journalURL) = journalStore()
         defer { try? FileManager.default.removeItem(at: journalURL) }
-        try seedJournal(journal)
         let tokens = InMemoryTokenStore(token: "token-abc")
         let transport = StubTransport { request in
             switch request.url?.path {
@@ -208,6 +247,10 @@ final class OfflineCredentialWipeTests: XCTestCase {
         await model.onLaunch()
         XCTAssertEqual(model.phase, .paired)
 
+        // Seed the preserved journal after launch so the tested mutation is not gated by the
+        // recovery replay of an unrelated pending entry.
+        try seedJournal(journal)
+
         await model.recordIllness("start", idempotencyKey: "illness-401")
 
         XCTAssertEqual(model.phase, .pairing)
@@ -218,7 +261,8 @@ final class OfflineCredentialWipeTests: XCTestCase {
         XCTAssertFalse(model.isSaving)
         XCTAssertEqual(try capture.load().operations.map(\.operationId), ["op-add"])
         XCTAssertNotNil(model.activeWorkout)
-        XCTAssertEqual(journal.preservedCount(serverId: "server-1"), 1)
+        // The pre-existing journal entry and the just-attempted illness request are both kept.
+        XCTAssertEqual(journal.preservedCount(serverId: "server-1"), 2)
     }
 
     /// A mutation returning 403 is a permission failure: the pairing and captured work stay,
@@ -235,7 +279,6 @@ final class OfflineCredentialWipeTests: XCTestCase {
         try seedCapture(capture)
         let (journal, journalURL) = journalStore()
         defer { try? FileManager.default.removeItem(at: journalURL) }
-        try seedJournal(journal)
         let tokens = InMemoryTokenStore(token: "token-abc")
         let transport = StubTransport { request in
             switch request.url?.path {
@@ -255,6 +298,8 @@ final class OfflineCredentialWipeTests: XCTestCase {
         )
         await model.onLaunch()
         XCTAssertEqual(model.phase, .paired)
+
+        try seedJournal(journal)
 
         await model.recordIllness("start", idempotencyKey: "illness-403")
 

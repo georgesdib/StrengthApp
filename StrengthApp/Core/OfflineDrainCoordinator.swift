@@ -398,6 +398,19 @@ final class OfflineDrainCoordinator: ObservableObject {
             }
             throw error
         }
+        let activeIDs = [
+            host.drainHostActiveWorkout?.workoutId,
+            offline.capture?.activeWorkout?.workoutId
+        ].compactMap { $0 }
+        if activeIDs.contains(where: { $0 != detail.workoutId }) {
+            // The server accepted the old start, but the phone has moved on to another workout.
+            // Settle the stale operation without replacing that newer view, plan, card or watch
+            // state with a receipt for the superseded workout.
+            _ = try offline.perform { capture in
+                capture.operations.removeAll { $0.operationId == start.operationId }
+            }
+            return true
+        }
         let catalogue = offline.capture?.cachedPlan?.loadCatalogue
         let live = detail.status == "in_progress"
         let updatedCapture = try offline.perform { capture in

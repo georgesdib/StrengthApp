@@ -155,6 +155,110 @@ final class Issue34LoaderTests: XCTestCase {
         XCTAssertEqual(fixture.model.phase, .paired)
         XCTAssertEqual(fixture.model.credentialSession?.token, "new-token")
     }
+
+    func testCatalogueSessionChangeClearsLoadingAndStale401DoesNotUnpair() async throws {
+        let gate = TestGate()
+        let arrived = LoaderSignal()
+        var calls = 0
+        let transport = AsyncStubTransport { request in
+            if let base = baseLoaderResponse(request) { return base }
+            guard request.url?.path == "/api/ios/v1/exercises" else { return (404, Data()) }
+            calls += 1
+            if calls == 1 {
+                await arrived.signal()
+                await gate.wait()
+                return (401, Data(#"{"error":"unauthorized"}"#.utf8))
+            }
+            return (200, Data(#"{"exercises":[{"id":"competition_squat","display":"Competition Squat","pattern":"squat"}]}"#.utf8))
+        }
+        let fixture = makeModel(transport: transport)
+        defer { cleanup(fixture) }
+        await fixture.model.onLaunch()
+
+        let slow = Task { await fixture.model.loadExerciseCatalogue() }
+        await arrived.wait()
+        fixture.model.credentialSession = IOSSession(
+            baseURL: URL(string: "http://127.0.0.1:8000")!,
+            token: "new-token",
+            deviceID: "device-1"
+        )
+        XCTAssertFalse(
+            fixture.model.isLoadingExerciseCatalogue,
+            "a session replacement must release the dropped load's flag"
+        )
+        await fixture.model.loadExerciseCatalogue()
+        XCTAssertEqual(fixture.model.exerciseCatalogue.map(\.id), ["competition_squat"])
+        XCTAssertFalse(fixture.model.isLoadingExerciseCatalogue)
+
+        await gate.openGate()
+        await slow.value
+
+        XCTAssertEqual(fixture.model.phase, .paired)
+        XCTAssertEqual(fixture.model.credentialSession?.token, "new-token")
+        XCTAssertEqual(fixture.model.exerciseCatalogue.map(\.id), ["competition_squat"])
+        XCTAssertNil(fixture.model.exerciseCatalogueError)
+    }
+
+    func testStaleLongevityErrorDoesNotLandInANewerSession() async throws {
+        let gate = TestGate()
+        let arrived = LoaderSignal()
+        let transport = AsyncStubTransport { request in
+            if let base = baseLoaderResponse(request) { return base }
+            guard request.url?.path == "/api/ios/v1/intelligence/longevity" else {
+                return (404, Data())
+            }
+            await arrived.signal()
+            await gate.wait()
+            return (401, Data(#"{"error":"unauthorized"}"#.utf8))
+        }
+        let fixture = makeModel(transport: transport)
+        defer { cleanup(fixture) }
+        await fixture.model.onLaunch()
+
+        let stale = Task { await fixture.model.loadLongevity() }
+        await arrived.wait()
+        fixture.model.credentialSession = IOSSession(
+            baseURL: URL(string: "http://127.0.0.1:8000")!,
+            token: "new-token",
+            deviceID: "device-1"
+        )
+        await gate.openGate()
+        await stale.value
+
+        XCTAssertNil(fixture.model.longevityError)
+        XCTAssertEqual(fixture.model.credentialSession?.token, "new-token")
+    }
+
+    func testStaleExecutionView404DoesNotRaiseRecoveryForANewerSession() async throws {
+        let gate = TestGate()
+        let arrived = LoaderSignal()
+        let transport = AsyncStubTransport { request in
+            if let base = baseLoaderResponse(request) { return base }
+            guard request.url?.path == "/api/ios/v1/workouts/workout-1/execution" else {
+                return (404, Data())
+            }
+            await arrived.signal()
+            await gate.wait()
+            return (404, Data(#"{"error":"not found"}"#.utf8))
+        }
+        let fixture = makeModel(transport: transport)
+        defer { cleanup(fixture) }
+        await fixture.model.onLaunch()
+        fixture.model.replayHostActiveWorkout = loaderWorkout()
+
+        let stale = Task { await fixture.model.refreshExecutionView(workoutId: "workout-1") }
+        await arrived.wait()
+        fixture.model.credentialSession = IOSSession(
+            baseURL: URL(string: "http://127.0.0.1:8000")!,
+            token: "new-token",
+            deviceID: "device-1"
+        )
+        await gate.openGate()
+        await stale.value
+
+        XCTAssertNil(fixture.model.recoveryIssue)
+        XCTAssertEqual(fixture.model.credentialSession?.token, "new-token")
+    }
 }
 
 /// A one-shot awaitable arrival signal for a request the test deliberately suspends.
@@ -188,6 +292,22 @@ private func baseLoaderResponse(_ request: URLRequest) -> (Int, Data)? {
 
 private func detailJSON(_ id: String) -> String {
     "{\"exercise\":{\"id\":\"\(id)\",\"display\":\"\(id)\",\"pattern\":null,\"source\":null},\"properties\":{},\"e1rm_applicable\":false,\"e1rm\":null,\"e1rm_reason\":null}"
+}
+
+private func loaderWorkout(id: String = "workout-1") -> WorkoutDetail {
+    WorkoutDetail(
+        workoutId: id,
+        prescriptionId: nil,
+        forDate: nil,
+        sessionType: nil,
+        status: "in_progress",
+        plan: nil,
+        sets: [],
+        forms: [],
+        elapsedSeconds: 0,
+        sessionRpe: nil,
+        startedAt: nil
+    )
 }
 
 private func progressJSON(sessions: Int) -> String {

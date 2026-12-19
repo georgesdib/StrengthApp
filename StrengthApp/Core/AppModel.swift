@@ -432,7 +432,11 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private let pageSize = 50
     private let loaders = LoaderGuards()
     private var session: IOSSession? {
-        didSet { loaders.sessionChanged() }
+        didSet {
+            loaders.sessionChanged()
+            isLoadingHistory = false; isLoadingExerciseCatalogue = false; isLoadingExerciseDetail = false
+            isLoadingExerciseHistory = false; isLoadingProgress = false
+        }
     }
     private var historyOffset = 0
     private var workoutRefreshGrace = false
@@ -816,8 +820,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             longevityError = "pair with the server to see aerobic activity."
             return
         }
+        let ticket = loaders.begin("longevity")
         do {
             let envelope = try await client.longevity(session: session)
+            guard loaders.isCurrent(ticket) else { return }
             if let summary = LongevitySummary(envelope: envelope) {
                 longevity = summary
                 longevityError = nil
@@ -831,6 +837,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         } catch let error as URLError where error.code == .cancelled {
             return
         } catch {
+            guard loaders.isCurrent(ticket) else { return }
             longevityError = (error as? LocalizedError)?.errorDescription
                 ?? "the longevity assessment could not be loaded."
         }
@@ -4046,6 +4053,11 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             // refresh invalidates it so detail screens do not keep showing old taxonomy.
             exerciseDetailCache.removeAll()
         }
+        guard !isLoadingExerciseCatalogue else { return }
+        let ticket = loaders.begin("exerciseCatalogue")
+        isLoadingExerciseCatalogue = true
+        exerciseCatalogueError = nil
+        defer { if loaders.isCurrent(ticket) { isLoadingExerciseCatalogue = false } }
         if exerciseCatalogue.isEmpty, exerciseCatalogueLoadedServerURL != server {
             // A catalogue cached before the scope became the server identity is still valid for
             // this server; without this fallback the offline picker is empty until the next
@@ -4056,19 +4068,16 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                 exerciseCatalogue = cached.exercises
                 exerciseCatalogueCachedAt = cached.fetchedAt
                 await ExerciseSpotlightIndexer.index(cached.exercises)
+                guard loaders.isCurrent(ticket) else { return }
                 if legacy != server {
                     try? exerciseCatalogueCache.save(
                         scope: server, exercises: cached.exercises, fetchedAt: cached.fetchedAt
                     )
                 }
             }
+            guard loaders.isCurrent(ticket) else { return }
             exerciseCatalogueLoadedServerURL = server
         }
-        guard !isLoadingExerciseCatalogue else { return }
-        let ticket = loaders.begin("exerciseCatalogue")
-        isLoadingExerciseCatalogue = true
-        exerciseCatalogueError = nil
-        defer { if loaders.isCurrent(ticket) { isLoadingExerciseCatalogue = false } }
         do {
             let exercises = try await client.exerciseCatalogue(session: session).exercises
             guard loaders.isCurrent(ticket) else { return }
@@ -4626,17 +4635,20 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     /// Reads the current execution view so a reopened workout shows the changes.
     func refreshExecutionView(workoutId: String) async {
         guard let session, activeWorkout?.workoutId == workoutId else { return }
+        let ticket = loaders.begin("executionView")
         do {
             let envelope = try await client.executionAnalytics(
                 workoutId: workoutId,
                 session: session
             )
+            guard loaders.isCurrent(ticket), activeWorkout?.workoutId == workoutId else { return }
             executionView = envelope.execution ?? executionView
         } catch {
             // A read failure is not a session failure; the next foreground refresh retries. But a
             // workout the server has never heard of never becomes readable, so retrying is a loop
             // that never ends. Surface the recovery banner, whose clear action discards the whole
             // local workout.
+            guard loaders.isCurrent(ticket), activeWorkout?.workoutId == workoutId else { return }
             if let api = error as? APIError, api.isNotFound {
                 recoveryIssue = .workoutEndedElsewhere(workoutId: workoutId)
                 return
@@ -5347,16 +5359,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     /// Clear every authenticated read that belonged to the old pairing.
     func clearSecuredState() {
-        bootstrap = nil
-        today = nil
-        reviewNudges = []
-        sessions = []
-        historyTotal = 0
-        historyOffset = 0
-        hasLoadedHistory = false
-        isLoadingHistory = false
-        WorkoutLiveActivityController.shared.endAll()
-        activeWorkout = nil
+        bootstrap = nil; today = nil; reviewNudges = []; sessions = []
+        historyTotal = 0; historyOffset = 0; hasLoadedHistory = false; isLoadingHistory = false
+        WorkoutLiveActivityController.shared.endAll(); activeWorkout = nil
     }
 
     /// Clear exercise catalogue, detail and history state.
@@ -5382,15 +5387,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     /// Clear progress, prescription and mutation state.
     func resetProgressState() {
-        progress = nil
-        progressError = nil
-        hasLoadedProgress = false
-        prescriptionState = .idle
-        isSaving = false
-        isLoadingProgress = false
+        progress = nil; progressError = nil; hasLoadedProgress = false
+        prescriptionState = .idle; isSaving = false; isLoadingProgress = false
         mutations.resetMutationPresentationState()
-        recoveryIssue = nil
-        workoutRefreshGrace = false
+        recoveryIssue = nil; workoutRefreshGrace = false
     }
 
     /// Turn Health integration off for a device that is no longer paired.

@@ -280,6 +280,23 @@ final class OfflineDrainCoordinatorTests: XCTestCase {
         FaultServerTransport.decodeWorkout(fixture)
     }
 
+    private func newerWorkout() -> WorkoutDetail {
+        WorkoutDetail(
+            workoutId: "workout-2",
+            prescriptionId: "prescription-2",
+            forDate: "2026-11-07",
+            sessionType: "squat",
+            status: "in_progress",
+            plan: nil,
+            sets: [],
+            forms: [],
+            elapsedSeconds: 0,
+            sessionRpe: nil,
+            startedAt: "2026-11-07T17:00:00+00:00",
+            ownerDeviceId: "device-1"
+        )
+    }
+
     private func addSetOperation(
         id: String = "op-add",
         localSetId: Int = -7,
@@ -581,6 +598,47 @@ final class OfflineDrainCoordinatorTests: XCTestCase {
         XCTAssertTrue(
             harness.transport.requests.contains { $0.url?.path.hasSuffix("/sets") == true }
         )
+    }
+
+    /// A manually retried old start may settle its server receipt, but must not replace the newer
+    /// workout the athlete already has open on the phone.
+    func testRetriedOldStartReceiptDoesNotReplaceNewerActiveWorkout() async throws {
+        let harness = try Harness(
+            operations: [startOperation()],
+            handler: { request in
+                if request.httpMethod == "POST",
+                   request.url?.path.hasSuffix("/workouts") == true {
+                    return (200, Data(Fixtures.workoutInProgress.utf8))
+                }
+                if request.url?.path.hasSuffix("/today") == true {
+                    return (200, drainTodayPayload(activeWorkout: Fixtures.workoutInProgress))
+                }
+                return (200, Data("{}".utf8))
+            }
+        )
+        defer { harness.cleanUp() }
+        _ = try harness.offline.updateState(
+            operationId: "op-start", state: .conflict, error: "stale start"
+        )
+        let newer = newerWorkout()
+        _ = try harness.offline.setActiveWorkout(newer)
+        harness.host.activeWorkout = newer
+        harness.host.planExecutionID = "execution-2"
+        harness.host.planIsFromCache = true
+
+        let retried = await harness.coordinator.retryOfflineOperation("op-start")
+
+        XCTAssertTrue(retried)
+        XCTAssertTrue(harness.transport.requests.contains {
+            $0.httpMethod == "POST" && $0.url?.path.hasSuffix("/workouts") == true
+        })
+        XCTAssertEqual(harness.host.activeWorkout?.workoutId, "workout-2")
+        XCTAssertEqual(harness.offline.capture?.activeWorkout?.workoutId, "workout-2")
+        XCTAssertEqual(harness.host.planExecutionID, "execution-2")
+        XCTAssertTrue(harness.host.planIsFromCache)
+        XCTAssertFalse(harness.offline.pendingOperations.contains {
+            $0.operationId == "op-start"
+        })
     }
 
     /// A live workout's queued work is protected, while its plan changes can be discarded.

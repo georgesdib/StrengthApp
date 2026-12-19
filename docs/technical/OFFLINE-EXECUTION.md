@@ -1381,6 +1381,23 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   `today` read (no phone-relay fallback); and `plan_consumed` recovery still requires
   `details.workout_id`. These are preserved/retryable, not silent data loss.
 
+## Issue 42 — loader lifecycle and phone start replay (2026-12-19)
+
+- **Session replacement releases dropped loaders.** Assigning a new live session increments the
+  loader generation and clears the History, catalogue, exercise-detail, exercise-history and
+  Progress loading flags. A stale completion can no longer leave those flags set and block the
+  next load. The catalogue begins its ticket before the cached-catalogue Spotlight await, so a
+  session switch during that await cannot stamp an old-session request as current; its stale 401
+  is ignored like the other guarded loaders. `loadLongevity` and `refreshExecutionView` now carry
+  tickets too, and the execution view re-checks the still-active workout after the await.
+- **A phone start receipt obeys the watch's newer-workout rule.** When a manually retried old
+  start returns after the phone has opened another active workout, the stale start operation is
+  settled and removed without replacing the newer active view, cached plan, catalogue, workout
+  card or watch state. The watch's analogous `retryAdoptsStartReceipt` guard is unchanged.
+- **Tests.** `Issue34LoaderTests` adds catalogue session-switch/stale-401, stale-longevity and
+  stale-execution-view cases; `OfflineDrainCoordinatorTests` adds the retried-old-start against a
+  newer active workout. The AppModel structural budget remains 4344 code lines.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

@@ -1848,6 +1848,9 @@ final class WatchPairingCoordinator: ObservableObject {
                 }
             }
         }
+        let knownServerSetIDs = Set(
+            (currentWorkout?()?.sets ?? []).compactMap(\.setId).filter { $0 > 0 }
+        )
         let value = try await client.addSet(
             workoutId: workoutId,
             body: body,
@@ -1855,10 +1858,13 @@ final class WatchPairingCoordinator: ObservableObject {
             idempotencyKey: key,
             journaling: false
         )
-        if let created = value.sets?
-            .filter({ $0.exerciseId == body.exerciseId })
-            .max(by: { ($0.setId ?? 0) < ($1.setId ?? 0) }),
-           let setId = created.setId {
+        if let setId = AddSetTargetResolver.serverSetID(
+            for: body,
+            originDeviceId: request.deviceID,
+            in: value,
+            knownServerSetIDs: knownServerSetIDs,
+            mappedSetIDs: localSetMap.serverSetIDs
+        ) {
             localSetMap.record(
                 deviceId: request.deviceID ?? "watch",
                 localSetId: key,

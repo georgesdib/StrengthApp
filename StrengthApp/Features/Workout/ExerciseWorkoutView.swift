@@ -551,9 +551,6 @@ struct ExerciseWorkoutView: View {
             return
         }
         editError = nil
-        let loadKey = load.map { String($0) } ?? "nil"
-        let rirKey = rir.map { String($0) } ?? "nil"
-        let velocityKey = velocity.map { String($0) } ?? "nil"
         let corrected = UpdateSetRequest(
             setId: setId,
             loadKg: load,
@@ -562,19 +559,11 @@ struct ExerciseWorkoutView: View {
             velocityMps: velocity
         )
         let saved: Bool
-        // A set the watch logged and the phone committed can appear twice: the wrist's row with
-        // its local id, and the server's row with the id the phone was given. The committed twin
-        // shares the exercise and the set index, so an edit can target it.
-        let committedTwin = setId < 0
-            ? (workout.sets ?? []).first {
-                ($0.setId ?? 0) > 0
-                    && $0.exerciseId == set.exerciseId
-                    && $0.setIndex == set.setIndex
-            }
-            : nil
-        if setId < 0, let serverId = committedTwin?.setId {
-            // The watch logged it and the phone already committed it: the row still carries the
-            // watch's local id, but the server has a set, and that is what an edit targets.
+        // A local row is only ever corrected against an explicit server identity recorded when
+        // its add-set was acknowledged. Exercise and set index are not identity: guessing a
+        // committed twin can edit a different set when identical work exists.
+        if setId < 0,
+           let serverId = model.serverSetId(forLocalSetId: setId, deviceId: set.originDeviceId) {
             saved = await model.updateSet(
                 workoutId: workout.workoutId,
                 body: UpdateSetRequest(
@@ -584,24 +573,7 @@ struct ExerciseWorkoutView: View {
                     rir: rir,
                     velocityMps: velocity
                 ),
-                idempotencyKey: OperationID.derived(
-                    "update-set:\(serverId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
-                )
-            )
-        } else if setId < 0, let device = set.originDeviceId,
-                  let serverId = model.serverSetId(forLocalSetId: setId, deviceId: device) {
-            saved = await model.updateSet(
-                workoutId: workout.workoutId,
-                body: UpdateSetRequest(
-                    setId: serverId,
-                    loadKg: load,
-                    reps: reps,
-                    rir: rir,
-                    velocityMps: velocity
-                ),
-                idempotencyKey: OperationID.derived(
-                    "update-set:\(serverId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
-                )
+                idempotencyKey: UUID().uuidString.lowercased()
             )
         } else if setId < 0 {
             saved = model.correctPendingSet(localSetId: setId, body: corrected)
@@ -618,9 +590,9 @@ struct ExerciseWorkoutView: View {
             saved = await model.updateSet(
                 workoutId: workout.workoutId,
                 body: corrected,
-                idempotencyKey: OperationID.derived(
-                    "update-set:\(setId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
-                )
+                // A fresh key per edit makes A -> B -> A a new operation, not a replay of A's
+                // stored receipt. A retry reuses the key persisted with the queued operation.
+                idempotencyKey: UUID().uuidString.lowercased()
             )
         }
         if saved {

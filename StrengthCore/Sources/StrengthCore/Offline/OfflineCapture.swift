@@ -152,6 +152,24 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
     }
 }
 
+/// One operation whose current body has been claimed for a send attempt.
+///
+/// The drain sends exactly this body and never an earlier snapshot copy. Claiming sets
+/// `attemptedAt` in the same store write that reads the body, so an event merge that lands
+/// before the claim is included in the request and one that lands after it becomes a new
+/// operation instead of changing the body under an idempotency key the server may have seen.
+public struct ClaimedOfflineOperation {
+    /// The operation as stored at the moment of the claim.
+    public let operation: OfflineOperation
+    /// The capture returned by the claim write.
+    public let capture: OfflineCapture
+
+    public init(operation: OfflineOperation, capture: OfflineCapture) {
+        self.operation = operation
+        self.capture = capture
+    }
+}
+
 /// The whole capture file: the active workout, its queued operations and the caches that keep
 /// the app usable offline.
 public struct OfflineCapture: Codable {
@@ -192,6 +210,11 @@ public struct OfflineCapture: Codable {
     /// into a different server or account.
     public var serverId: String?
     public var pairingDeviceId: String?
+    /// The server set id learned for each phone-local negative set id, keyed by
+    /// `String(localSetId)`. The mapping survives acknowledgement so an edit of a row that still
+    /// carries the local id can address the set the server actually committed instead of
+    /// guessing by exercise, index or the highest set id.
+    public var localSetMappings: [String: Int]?
 
     public init(
         version: Int = OfflineCapture.currentVersion,
@@ -204,7 +227,8 @@ public struct OfflineCapture: Codable {
         localExecutionChanges: [ExecutionChange]? = nil,
         removedServerSetIds: [Int]? = nil,
         serverId: String? = nil,
-        pairingDeviceId: String? = nil
+        pairingDeviceId: String? = nil,
+        localSetMappings: [String: Int]? = nil
     ) {
         self.version = version
         self.activeWorkout = activeWorkout
@@ -217,6 +241,7 @@ public struct OfflineCapture: Codable {
         self.removedServerSetIds = removedServerSetIds
         self.serverId = serverId
         self.pairingDeviceId = pairingDeviceId
+        self.localSetMappings = localSetMappings
     }
 }
 
@@ -332,10 +357,38 @@ public final class OfflineCaptureStore {
     ) throws -> OfflineCapture {
         lock.lock()
         defer { lock.unlock() }
-        var capture = try loadUnlocked()
+        let original = try loadUnlocked()
+        var capture = original
         try body(&capture)
+        try Self.validateAttemptedBodiesUnchanged(from: original, to: capture)
         try saveUnlocked(capture)
         return try loadUnlocked()
+    }
+
+    /// Refuses any body change to an operation that has already been attempted.
+    ///
+    /// Removing an attempted entry after its acknowledgement is allowed, as is replacing the
+    /// whole entry with a new operation id whose body is new. Changing the body while keeping
+    /// the id would reuse an idempotency key for a different request, which the server answers
+    /// with `409 idempotency_conflict`.
+    private static func validateAttemptedBodiesUnchanged(
+        from original: OfflineCapture,
+        to updated: OfflineCapture
+    ) throws {
+        let attempted = original.operations.filter { $0.attemptedAt != nil }
+        guard !attempted.isEmpty else { return }
+        var nextById: [String: OfflineOperation] = [:]
+        for operation in updated.operations {
+            nextById[operation.operationId] = operation
+        }
+        for operation in attempted {
+            guard let next = nextById[operation.operationId] else { continue }
+            guard next.body == operation.body else {
+                throw OfflineCaptureStoreError.invalidOperation(
+                    "An operation that has already been sent cannot change its body; queue a new operation instead."
+                )
+            }
+        }
     }
 
     /// Appends events inside a caller's capture mutation, merging only into the newest operation
@@ -545,6 +598,7 @@ public final class OfflineCaptureStore {
         if capture.activeWorkout?.workoutId == workoutId {
             capture.activeWorkout = nil
             capture.removedServerSetIds = nil
+            capture.localSetMappings = nil
         }
         try saveUnlocked(capture)
         return try loadUnlocked()
@@ -621,6 +675,11 @@ public final class OfflineCaptureStore {
                 }), case .addSet(let add) = capture.operations[index].body else {
                     throw OfflineCaptureStoreError.invalidOperation(
                         "The pending set is not queued on this phone."
+                    )
+                }
+                guard capture.operations[index].attemptedAt == nil else {
+                    throw OfflineCaptureStoreError.invalidOperation(
+                        "This set has already been sent. Wait for the sync to finish before correcting it."
                     )
                 }
                 let replacement = AddSetRequest(
@@ -719,6 +778,7 @@ public final class OfflineCaptureStore {
             if capture.activeWorkout?.workoutId == mutation.workoutId {
                 capture.activeWorkout = nil
                 capture.removedServerSetIds = nil
+                capture.localSetMappings = nil
             }
         }
         try saveUnlocked(capture)
@@ -752,6 +812,7 @@ public final class OfflineCaptureStore {
     /// The next phone-local negative set id, unique in the queued ledger.
     private static func nextLocalSetId(in capture: OfflineCapture) -> Int {
         let used = Set(capture.operations.compactMap(\.localSetId))
+            .union((capture.localSetMappings ?? [:]).keys.compactMap(Int.init))
         var candidate = -1
         while used.contains(candidate) { candidate -= 1 }
         return candidate
@@ -844,7 +905,8 @@ public final class OfflineCaptureStore {
     public func acknowledge(
         _ operationId: String,
         activeWorkout: WorkoutDetail?,
-        notingRemovedSetId: Int? = nil
+        notingRemovedSetId: Int? = nil,
+        notingLocalSetMapping: (localSetId: Int, serverSetId: Int)? = nil
     ) throws -> OfflineCapture {
         lock.lock()
         defer { lock.unlock() }
@@ -853,6 +915,11 @@ public final class OfflineCaptureStore {
         try applyActiveWorkout(activeWorkout, to: &capture)
         if let notingRemovedSetId {
             Self.recordRemovedSetIds([notingRemovedSetId], in: &capture)
+        }
+        if let mapping = notingLocalSetMapping {
+            var mappings = capture.localSetMappings ?? [:]
+            mappings[String(mapping.localSetId)] = mapping.serverSetId
+            capture.localSetMappings = mappings
         }
         try saveUnlocked(capture)
         return try loadUnlocked()
@@ -866,6 +933,7 @@ public final class OfflineCaptureStore {
         capture.operations.removeAll { $0.operationId == operationId }
         capture.activeWorkout = nil
         capture.removedServerSetIds = nil
+        capture.localSetMappings = nil
         try saveUnlocked(capture)
         return try loadUnlocked()
     }
@@ -875,7 +943,10 @@ public final class OfflineCaptureStore {
         _ workout: WorkoutDetail?,
         to capture: inout OfflineCapture
     ) throws {
-        guard let workout else { return }
+        guard let workout else {
+            capture.localSetMappings = nil
+            return
+        }
         if let current = capture.activeWorkout?.workoutId,
            current != workout.workoutId,
            !capture.operations.isEmpty {
@@ -886,6 +957,9 @@ public final class OfflineCaptureStore {
         Self.clearRemovedSetIdsIfWorkoutChanged(
             from: capture.activeWorkout?.workoutId, to: workout.workoutId, in: &capture
         )
+        if capture.activeWorkout?.workoutId != workout.workoutId {
+            capture.localSetMappings = nil
+        }
         capture.activeWorkout = workout
     }
 
@@ -983,6 +1057,11 @@ public final class OfflineCaptureStore {
                 "Only an add-set operation has a set index."
             )
         }
+        guard capture.operations[index].attemptedAt == nil else {
+            throw OfflineCaptureStoreError.invalidOperation(
+                "An add-set that has already been attempted cannot change its index; queue a new operation instead."
+            )
+        }
         body = body.withSetIndex(setIndex)
         capture.operations[index].body = .addSet(body)
         try saveUnlocked(capture)
@@ -1019,6 +1098,39 @@ public final class OfflineCaptureStore {
             state: .pending,
             attemptedAt: now()
         )
+    }
+
+    /// Atomically reads the current body of one operation and marks it attempted.
+    ///
+    /// This is the drain's send claim. It is deliberately a single store write: the returned
+    /// body includes execution events merged up to the claim, and the persisted `attemptedAt`
+    /// makes every later rewrite of that body an error. A snapshot taken before the claim is
+    /// used only for ordering, never for the request payload.
+    public func claimForSend(_ operationId: String) throws -> ClaimedOfflineOperation {
+        lock.lock()
+        defer { lock.unlock() }
+        var capture = try loadUnlocked()
+        guard let index = capture.operations.firstIndex(where: {
+            $0.operationId == operationId
+        }) else {
+            throw OfflineCaptureStoreError.operationNotFound(operationId)
+        }
+        guard capture.operations[index].state == .pending else {
+            throw OfflineCaptureStoreError.invalidOperation(
+                "Only a pending operation can be claimed for sending."
+            )
+        }
+        if capture.operations[index].attemptedAt == nil {
+            capture.operations[index].attemptedAt = now()
+        }
+        try saveUnlocked(capture)
+        let saved = try loadUnlocked()
+        guard let operation = saved.operations.first(where: {
+            $0.operationId == operationId
+        }) else {
+            throw OfflineCaptureStoreError.operationNotFound(operationId)
+        }
+        return ClaimedOfflineOperation(operation: operation, capture: saved)
     }
 
     /// Removes an operation only while it has never been sent. Once attempted, server
@@ -1063,6 +1175,7 @@ public final class OfflineCaptureStore {
     public func nextLocalSetId() throws -> Int {
         let capture = try load()
         let used = Set(capture.operations.compactMap(\.localSetId))
+            .union((capture.localSetMappings ?? [:]).keys.compactMap(Int.init))
         var candidate = -1
         while used.contains(candidate) {
             candidate -= 1

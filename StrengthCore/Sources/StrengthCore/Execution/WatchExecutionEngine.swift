@@ -1407,7 +1407,11 @@ public final class WatchExecutionEngine {
             let detail = try await client.startWorkout(
                 issuedPlanId: issuedPlanID,
                 session: session,
-                idempotencyKey: OperationID.derived("start:" + issuedPlanID)
+                // The network-first request carries no execution id or recorded start, so it
+                // must not share the offline start's key for a different body. The server's
+                // consumed-plan path still answers the offline start with the existing execution
+                // when this request committed before it failed.
+                idempotencyKey: OperationID.derived("start-network:" + issuedPlanID)
             )
             // A derived offset larger than a day means the watch clock is wrong, not the server:
             // applying it would push every capture outside the replay window and the workout.
@@ -2172,8 +2176,7 @@ public final class WatchExecutionEngine {
             .compactMap { entry -> WatchHandoffOperation? in
                 guard let wire = WatchHandoffOperation.make(
                     from: entry,
-                    fallbackDeviceId: fallbackDeviceId,
-                    enrichingEvents: { [weak self] event in self?.enrich(event) ?? event }
+                    fallbackDeviceId: fallbackDeviceId
                 ) else { return nil }
                 return supported.contains(wire.operation) ? wire : nil
             }
@@ -2316,6 +2319,9 @@ public final class WatchExecutionEngine {
             : handoffDetail(from: ack.result, matching: operation)
         var record = capture.session
         let currentWorkout = capture.activeWorkout
+        let knownServerSetIDs = Set(
+            (currentWorkout?.sets ?? []).compactMap(\.setId).filter { $0 > 0 }
+        )
         var updatedWorkout: WorkoutDetail?
         if let detail {
             if let currentWorkout, currentWorkout.workoutId == detail.workoutId {
@@ -2329,7 +2335,12 @@ public final class WatchExecutionEngine {
                     )
                 }
                 if case .addSet = operation.body, var current = record,
-                   recordSetIDMapping(for: operation, in: detail, record: &current) {
+                   recordSetIDMapping(
+                       for: operation,
+                       in: detail,
+                       record: &current,
+                       knownServerSetIDs: knownServerSetIDs
+                   ) {
                     record = current
                 }
             } else {
@@ -2375,6 +2386,7 @@ public final class WatchExecutionEngine {
                 stored.operations.removeAll { $0.operationId == ack.operationId }
                 if let updatedWorkout { stored.activeWorkout = updatedWorkout }
                 if let record { stored.session = record }
+                self.enrichUnattemptedEvents(in: &stored)
             }
             handedOffOperations.removeValue(forKey: ack.operationId)
             apply(updated)
@@ -2613,29 +2625,28 @@ public final class WatchExecutionEngine {
         return (updated, updatedRecord)
     }
 
-    /// The newest set the server created for an add-set, preferring the exercise, index and plan
-    /// item the watch sent. The phone may renumber on merge, so the index is only a preference.
-    private func createdSetID(for body: AddSetRequest, in detail: WorkoutDetail) -> Int? {
-        let byExercise = (detail.sets ?? []).filter { $0.exerciseId == body.exerciseId }
-        let byIndex = byExercise.filter { ($0.setIndex ?? -1) == (body.setIndex ?? -1) }
-        let sameItem = (byIndex.isEmpty ? byExercise : byIndex).filter {
-            ($0.planItemIndex ?? -1) == (body.planItemIndex ?? -2)
-        }
-        let pool = sameItem.isEmpty ? (byIndex.isEmpty ? byExercise : byIndex) : sameItem
-        return pool.max(by: { ($0.setId ?? 0) < ($1.setId ?? 0) })?.setId
-    }
-
     /// Records the server set id a committed add-set maps to, or returns false when the detail
-    /// does not name a new set for it.
+    /// does not name exactly one new set for it.
+    ///
+    /// The target comes from the new set id that was not known before this commit and matches
+    /// the performed values and origin; a highest-id or exercise-and-index guess is never used.
     @discardableResult
     private func recordSetIDMapping(
         for operation: OfflineOperation,
         in detail: WorkoutDetail,
-        record: inout WatchSessionRecord
+        record: inout WatchSessionRecord,
+        knownServerSetIDs: Set<Int>
     ) -> Bool {
-        guard case .addSet(let body) = operation.body,
-              let setId = createdSetID(for: body, in: detail) else { return false }
+        guard case .addSet(let body) = operation.body else { return false }
         var mapping = record.eventSetIDs ?? [:]
+        if let existing = mapping[operation.operationId], existing > 0 { return false }
+        guard let setId = AddSetTargetResolver.serverSetID(
+            for: body,
+            originDeviceId: operation.deviceId ?? body.originDeviceId,
+            in: detail,
+            knownServerSetIDs: knownServerSetIDs,
+            mappedSetIDs: Set(mapping.values.filter { $0 > 0 })
+        ) else { return false }
         guard !mapping.values.contains(setId) else { return false }
         mapping[operation.operationId] = setId
         record.eventSetIDs = mapping
@@ -2896,23 +2907,30 @@ public final class WatchExecutionEngine {
         _ operation: OfflineOperation,
         session: IOSSession
     ) async throws {
-        _ = try store.markAttempted(operation.operationId)
-        let detail = try await sendWithAckDeadline(operation, session: session)
+        // Claim the current body atomically with the attempt. The request uses exactly this
+        // body, so telemetry merged before the claim is sent and telemetry appended after it
+        // becomes a new operation instead of mutating the idempotency key already on the wire.
+        let claimed = try store.claimForSend(operation.operationId)
+        let claimedOperation = claimed.operation
+        let knownServerSetIDs = Set(
+            (workout?.sets ?? []).compactMap(\.setId).filter { $0 > 0 }
+        )
+        let detail = try await sendWithAckDeadline(claimedOperation, session: session)
         do {
-            _ = try store.remove(operation.operationId)
+            _ = try store.remove(claimedOperation.operationId)
         } catch let error as OfflineCaptureStoreError {
             // A durable handoff acknowledgement may have removed the row while this live relay
             // send was in flight; the operation is already accepted, so there is nothing to prune.
             guard case .operationNotFound = error else { throw error }
         }
-        handedOffOperations.removeValue(forKey: operation.operationId)
+        handedOffOperations.removeValue(forKey: claimedOperation.operationId)
         if let detail {
-            switch operation.body {
+            switch claimedOperation.body {
             case .updateSet, .removeSet:
                 // A correction or removal reply is folded into the live view like a durable
                 // acknowledgement: a stale receipt cannot regress pending local edits, and a
                 // removal cannot be resurrected by a receipt that still carries the row.
-                try adoptSetMutationReceipt(detail, for: operation)
+                try adoptSetMutationReceipt(detail, for: claimedOperation)
             default:
                 // A session the athlete discarded or cleared must not be recreated by a late
                 // commit receipt for earlier queued work (for example an add-set drained ahead of
@@ -2920,12 +2938,16 @@ public final class WatchExecutionEngine {
                 guard workout != nil || sessionRecord != nil else { break }
                 _ = try store.setActiveWorkout(detail)
                 workout = detail
-                if operation.kind == .addSet {
-                    rememberSetID(for: operation, in: detail)
+                if claimedOperation.kind == .addSet {
+                    rememberSetID(
+                        for: claimedOperation,
+                        in: detail,
+                        knownServerSetIDs: knownServerSetIDs
+                    )
                 }
             }
         }
-        if operation.kind == .completeWorkout {
+        if claimedOperation.kind == .completeWorkout {
             if detail == nil {
                 // A nil result from completeWorkoutHeld means the phone took ownership of the
                 // finish: it is on the iPhone and waiting to sync, not server-committed.
@@ -2959,6 +2981,7 @@ public final class WatchExecutionEngine {
         let updated = try store.perform { stored in
             stored.activeWorkout = merged
             if let record { stored.session = record }
+            self.enrichUnattemptedEvents(in: &stored)
         }
         apply(updated)
     }
@@ -3025,7 +3048,11 @@ public final class WatchExecutionEngine {
         // Direct-to-server fallback: if another device already owns this index, move the set
         // after the server's current maximum and retry once. This is the same never-reject rule
         // the phone applies on the relay path.
-        if !progress.collisionRetried.contains(operation.operationId),
+        // The rewritten set keeps its local identity but gets a new operation id/idempotency key;
+        // the retry guard is keyed by the stable local id so the new entry is not retried forever.
+        let retryKey = operation.localSetId.map { "local:\($0)" }
+            ?? "op:\(operation.operationId)"
+        if !progress.collisionRetried.contains(retryKey),
            isSetIndexConflict(error),
            case .addSet(let body) = operation.body,
            let requested = body.setIndex {
@@ -3037,11 +3064,11 @@ public final class WatchExecutionEngine {
                 ), assigned != requested {
                     // Only an actually different index is a repair; an equal one means the
                     // conflict was about something else, so fall through to the normal mapping.
-                    _ = try store.replaceAddSetIndex(
-                        operationId: operation.operationId,
-                        setIndex: assigned
+                    _ = try replaceAttemptedAddSet(
+                        operation,
+                        body: body.withSetIndex(assigned)
                     )
-                    progress.collisionRetried.insert(operation.operationId)
+                    progress.collisionRetried.insert(retryKey)
                     return .retry(progress)
                 }
             } catch {
@@ -3049,19 +3076,16 @@ public final class WatchExecutionEngine {
                 // the set stays in the ledger.
             }
         }
-        if !progress.offPlanRetried.contains(operation.operationId),
+        if !progress.offPlanRetried.contains(retryKey),
            isPlanItemMismatch(error),
            case .addSet(let body) = operation.body,
            let original = body.planItemIndex {
             do {
-                try applyOffPlanRewrite(
-                    operationId: operation.operationId,
-                    originalIndex: original
-                )
+                _ = try applyOffPlanRewrite(operation: operation, originalIndex: original)
             } catch let storageError {
                 return .stop(.storage(message(for: storageError)))
             }
-            progress.offPlanRetried.insert(operation.operationId)
+            progress.offPlanRetried.insert(retryKey)
             return .retry(progress)
         }
         // No recovery applied: this is a terminal stop for the pass.
@@ -3154,7 +3178,7 @@ public final class WatchExecutionEngine {
         case .executionEvents(let events):
             _ = try await client.submitExecutionEvents(
                 workoutId: operation.workoutId,
-                events: events.map(enrich),
+                events: events,
                 session: session,
                 idempotencyKey: operation.operationId
             )
@@ -3172,10 +3196,13 @@ public final class WatchExecutionEngine {
 
     /// Attaches the acknowledged server set id to a completion event. A missing mapping sends
     /// no set id rather than a guess.
-    private func enrich(_ event: ExecutionEvent) -> ExecutionEvent {
+    private static func enriched(
+        _ event: ExecutionEvent,
+        mapping: [String: Int]
+    ) -> ExecutionEvent {
         guard event.eventType == .setCompleted,
               let local = event.localSetId,
-              let setId = sessionRecord?.eventSetIDs?[local],
+              let setId = mapping[local],
               setId > 0 else {
             return event
         }
@@ -3190,10 +3217,40 @@ public final class WatchExecutionEngine {
         )
     }
 
-    private func rememberSetID(for operation: OfflineOperation, in detail: WorkoutDetail) {
+    /// Folds known server set ids into every never-attempted telemetry batch.
+    ///
+    /// The body is enriched before its first send, never between attempts. A batch already
+    /// attempted keeps the exact events it sent; its events' ids are the idempotency identity.
+    private func enrichUnattemptedEvents(in capture: inout OfflineCapture) {
+        guard let mapping = capture.session?.eventSetIDs, !mapping.isEmpty else { return }
+        for index in capture.operations.indices {
+            guard capture.operations[index].attemptedAt == nil,
+                  case .executionEvents(let events) = capture.operations[index].body else {
+                continue
+            }
+            let enriched = events.map { Self.enriched($0, mapping: mapping) }
+            if enriched != events {
+                capture.operations[index].body = .executionEvents(enriched)
+            }
+        }
+    }
+
+    private func rememberSetID(
+        for operation: OfflineOperation,
+        in detail: WorkoutDetail,
+        knownServerSetIDs: Set<Int>
+    ) {
         guard var record = sessionRecord,
-              recordSetIDMapping(for: operation, in: detail, record: &record) else { return }
-        if let updated = try? store.setSession(record) {
+              recordSetIDMapping(
+                  for: operation,
+                  in: detail,
+                  record: &record,
+                  knownServerSetIDs: knownServerSetIDs
+              ) else { return }
+        if let updated = try? store.perform({ stored in
+            stored.session = record
+            self.enrichUnattemptedEvents(in: &stored)
+        }) {
             apply(updated)
         }
     }
@@ -3363,7 +3420,10 @@ public final class WatchExecutionEngine {
     }
 
     private func mutate(_ body: (inout OfflineCapture) throws -> Void) throws {
-        let capture = try store.perform(body)
+        let capture = try store.perform { capture in
+            try body(&capture)
+            self.enrichUnattemptedEvents(in: &capture)
+        }
         apply(capture)
         handoffPendingOperations()
     }
@@ -3488,47 +3548,151 @@ public final class WatchExecutionEngine {
     }
 
     /// Preserves the set off-plan: the accounting link is cleared, the performed data and the
-    /// original index survive as provenance, and the user is told (contract §10.4).
-    private func applyOffPlanRewrite(operationId: String, originalIndex: Int) throws {
-        try mutate { capture in
+    /// original index survive as provenance, and the user is told (contract §10.4). The rewritten
+    /// request is a new operation because the attempted one must keep the body it sent.
+    @discardableResult
+    private func applyOffPlanRewrite(
+        operation: OfflineOperation,
+        originalIndex: Int
+    ) throws -> OfflineOperation {
+        guard case .addSet(let body) = operation.body else { return operation }
+        let rewritten = AddSetRequest(
+            exerciseId: body.exerciseId,
+            loadKg: body.loadKg,
+            reps: body.reps,
+            rir: body.rir,
+            velocityMps: body.velocityMps,
+            setIndex: body.setIndex,
+            planItemIndex: nil,
+            substitutesPlanItemIndex: body.substitutesPlanItemIndex,
+            repVelocities: body.repVelocities,
+            performedAt: body.performedAt,
+            originDeviceId: body.originDeviceId
+        )
+        return try replaceAttemptedAddSet(
+            operation,
+            body: rewritten,
+            originalPlanItemIndex: originalIndex,
+            offPlanNoted: true
+        )
+    }
+
+    /// Replaces an add-set with a rewritten body under a new operation id and idempotency key.
+    ///
+    /// A server refusal that triggers a rewrite (index collision or off-plan) happens after the
+    /// original request was attempted. Reusing its key for the corrected body would turn a retry
+    /// into an idempotency conflict, so the new operation keeps the local set identity and
+    /// telemetry references but gets a fresh id. The replacement stays at the original queue
+    /// position so it cannot overtake work queued after it.
+    @discardableResult
+    private func replaceAttemptedAddSet(
+        _ operation: OfflineOperation,
+        body: AddSetRequest,
+        originalPlanItemIndex: Int? = nil,
+        offPlanNoted: Bool = false
+    ) throws -> OfflineOperation {
+        let oldId = operation.operationId
+        let newId = UUID().uuidString.lowercased()
+        var replacement: OfflineOperation?
+        _ = try mutate { capture in
             guard let index = capture.operations.firstIndex(where: {
-                $0.operationId == operationId
-            }), case .addSet(let body) = capture.operations[index].body else { return }
-            capture.operations[index].body = .addSet(AddSetRequest(
-                exerciseId: body.exerciseId,
-                loadKg: body.loadKg,
-                reps: body.reps,
-                rir: body.rir,
-                velocityMps: body.velocityMps,
-                setIndex: body.setIndex,
-                planItemIndex: nil,
-                substitutesPlanItemIndex: body.substitutesPlanItemIndex,
-                repVelocities: body.repVelocities,
-                performedAt: body.performedAt
-            ))
-            capture.operations = capture.operations.map { operation in
-                guard case .executionEvents(let events) = operation.body else { return operation }
-                let updated = events.map { event -> ExecutionEvent in
-                    guard event.localSetId == operationId,
-                          event.eventType == .setCompleted else { return event }
-                    var payload = event.payload ?? [:]
-                    payload["original_plan_item_index"] = .number(Double(originalIndex))
-                    return ExecutionEvent(
-                        eventId: event.eventId,
-                        eventType: event.eventType,
-                        occurredAt: event.occurredAt,
-                        planItemIndex: nil,
-                        setId: event.setId,
-                        localSetId: event.localSetId,
-                        payload: payload
-                    )
-                }
-                var copy = operation
-                copy.body = .executionEvents(updated)
-                return copy
+                $0.operationId == oldId
+            }) else {
+                throw OfflineCaptureStoreError.operationNotFound(oldId)
             }
-            guard var record = capture.session else { return }
-            record.offPlanNoted = true
+            let old = capture.operations[index]
+            let next = OfflineOperation(
+                operationId: newId,
+                workoutId: old.workoutId,
+                body: .addSet(body),
+                createdAt: old.createdAt,
+                localSetId: old.localSetId,
+                localFormId: old.localFormId,
+                state: .pending,
+                lastError: nil,
+                attemptedAt: nil,
+                deviceId: old.deviceId,
+                deviceSeq: old.deviceSeq,
+                createdAtLocal: old.createdAtLocal,
+                clockOffsetSeconds: old.clockOffsetSeconds,
+                planWatermark: old.planWatermark,
+                ackState: .pending
+            )
+            capture.operations.remove(at: index)
+            capture.operations.insert(next, at: index)
+            self.rekeyLocalSet(
+                from: oldId,
+                to: newId,
+                originalPlanItemIndex: originalPlanItemIndex,
+                in: &capture
+            )
+            if offPlanNoted, var record = capture.session {
+                record.offPlanNoted = true
+                capture.session = record
+            }
+            replacement = next
+        }
+        guard let replacement else {
+            throw OfflineCaptureStoreError.invalidOperation(
+                "The set to rewrite is no longer queued."
+            )
+        }
+        handedOffOperations.removeValue(forKey: oldId)
+        return replacement
+    }
+
+    /// Moves telemetry and the session's local-set identity from the old operation id to its
+    /// replacement. Only never-attempted telemetry bodies may change; an attempted batch keeps
+    /// the payload it sent.
+    private func rekeyLocalSet(
+        from oldId: String,
+        to newId: String,
+        originalPlanItemIndex: Int?,
+        in capture: inout OfflineCapture
+    ) {
+        for index in capture.operations.indices {
+            guard capture.operations[index].attemptedAt == nil,
+                  case .executionEvents(let events) = capture.operations[index].body else {
+                continue
+            }
+            var changed = false
+            let updated = events.map { event -> ExecutionEvent in
+                guard event.localSetId == oldId else { return event }
+                var payload = event.payload
+                var planItemIndex = event.planItemIndex
+                if event.eventType == .setCompleted, let originalPlanItemIndex {
+                    var nextPayload = payload ?? [:]
+                    nextPayload["original_plan_item_index"] = .number(
+                        Double(originalPlanItemIndex)
+                    )
+                    payload = nextPayload
+                    planItemIndex = nil
+                }
+                changed = true
+                return ExecutionEvent(
+                    eventId: event.eventId,
+                    eventType: event.eventType,
+                    occurredAt: event.occurredAt,
+                    planItemIndex: planItemIndex,
+                    setId: event.setId,
+                    localSetId: newId,
+                    payload: payload
+                )
+            }
+            if changed {
+                capture.operations[index].body = .executionEvents(updated)
+            }
+        }
+        if var record = capture.session {
+            if let mapped = record.eventSetIDs?.removeValue(forKey: oldId) {
+                record.eventSetIDs?[newId] = mapped
+            }
+            if record.lastConfirmedLocalSetID == oldId {
+                record.lastConfirmedLocalSetID = newId
+            }
+            if record.activeSet?.localSetID == oldId {
+                record.activeSet?.localSetID = newId
+            }
             capture.session = record
         }
     }

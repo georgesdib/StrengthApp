@@ -104,12 +104,12 @@ public extension WatchHandoffOperation {
     /// Builds the wire operation for a replayable watch ledger entry.
     ///
     /// Returns nil when the entry has no watch-authored handoff representation (an execution
-    /// change or bootstrap). `enrichingEvents` lets the engine attach the acknowledged server set
-    /// id to completion events, exactly as its live flush does.
+    /// change or bootstrap). The body travels exactly as stored: set-id enrichment is frozen
+    /// into the queued entry before its first attempt, never added by the handoff or the live
+    /// flush.
     static func make(
         from entry: OfflineOperation,
-        fallbackDeviceId: String?,
-        enrichingEvents: ((ExecutionEvent) -> ExecutionEvent)? = nil
+        fallbackDeviceId: String?
     ) -> WatchHandoffOperation? {
         let relayOperation: WatchRelayOperation
         let payload: Data?
@@ -130,9 +130,8 @@ public extension WatchHandoffOperation {
             payload = WatchHandoffCoding.encodeSnakeCase(body)
         case .executionEvents(let events):
             relayOperation = .executionEvents
-            let enriched = events.map { enrichingEvents?($0) ?? $0 }
             payload = WatchHandoffCoding.encodeSnakeCase(
-                ExecutionEventsRequest(events: enriched)
+                ExecutionEventsRequest(events: events)
             )
         case .rateForm(let body):
             relayOperation = .rateForm

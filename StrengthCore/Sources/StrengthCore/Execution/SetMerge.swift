@@ -115,6 +115,11 @@ public struct LocalSetMap: Codable, Equatable, Sendable {
         entries[Self.key(deviceId: deviceId, localSetId: localSetId)]
     }
 
+    /// Every server set id this map already ties to a local reference.
+    public var serverSetIDs: Set<Int> {
+        Set(entries.values)
+    }
+
     /// Resolves an edit/remove target. A local set the server has already acknowledged uses the
     /// server id; an unsent local set has no server id and must be edited in the local ledger.
     public func reference(

@@ -2079,7 +2079,7 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(model.pendingOfflineOperations.count, 1)
     }
 
-    func testAPendingSetIsCorrectableAfterAFailedAttempt() async throws {
+    func testAnAttemptedPendingSetIsNotCorrectable() async throws {
         // Reads succeed and the set write fails, so the replay reaches the add and stamps an
         // attempt without landing it (the /today read dies first on an all-offline transport).
         let today = todayWithServerSet()
@@ -2117,17 +2117,24 @@ final class Phase2AppModelTests: XCTestCase {
         await model.syncOfflineCapture()
         XCTAssertNotNil(model.pendingOfflineOperations.first?.attemptedAt)
 
+        let attempted = try XCTUnwrap(model.pendingOfflineOperations.first)
+        XCTAssertNotNil(attempted.attemptedAt)
+
         let corrected = model.correctPendingSet(
             localSetId: localId,
             body: UpdateSetRequest(setId: localId, loadKg: 155, reps: 4, rir: 1)
         )
 
-        XCTAssertTrue(corrected, "an attempted-but-unsent add must be correctable")
+        XCTAssertFalse(corrected, "an attempted add must not change body under its key")
+        XCTAssertEqual(
+            model.mutationError,
+            "This set has already been sent. Wait for the sync to finish, then correct it."
+        )
         guard case .addSet(let queued)? = model.pendingOfflineOperations.first?.body else {
-            return XCTFail("the corrected add should still be queued")
+            return XCTFail("the original add should still be queued")
         }
-        XCTAssertEqual(queued.loadKg, 155)
-        XCTAssertEqual(queued.reps, 4)
+        XCTAssertEqual(queued.loadKg, 140)
+        XCTAssertEqual(queued.reps, 3)
     }
 
     func testStartIsLocalFirstEvenWhenKnownOffline() async throws {

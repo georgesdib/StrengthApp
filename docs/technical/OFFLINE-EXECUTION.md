@@ -82,6 +82,9 @@ Every queued action is an `OfflineOperation`. The important fields are:
   `abandon`.
 - `localSetId` / `localFormId` — negative local ids for a set or form the server
   has not assigned an id to yet. Positive ids are server ids.
+- `localSetMappings` — phone-local negative set id to the server set id learned
+  when the add-set was acknowledged. Corrections target this mapping instead of
+  guessing by exercise, index or the highest set id.
 - `state` — `pending` is replayable; `failed`, `conflict` and `expired`
   are kept and surfaced rather than silently dropped (expired work is not
   replayable).
@@ -124,8 +127,10 @@ server assigns the real one.
 
 Not all operations are rewritten when another one arrives:
 
-- A correction of an unsynced set (negative id) rewrites the queued add instead of
-  producing an update for an id the server has never seen.
+- A correction of an unsynced, never-attempted set (negative id) rewrites the
+  queued add instead of producing an update for an id the server has never seen.
+  Once that add has been attempted, editing it is refused until it resolves; the
+  correction then targets the server set id under a fresh operation id.
 - A newer unattempted correction for the same server set replaces the earlier one;
   a removal drops a pending correction for that set.
 - A newer unattempted substitution for the same plan slot replaces the earlier one.
@@ -154,11 +159,16 @@ while a pass is running, the loop takes one more pass after the current one.
    still accepts late work inside its reconciliation window; the server's answer —
    not the app — decides that.
 5. Walk the ledger snapshot in creation order. For each pending entry:
-   - A never-attempted add-set is renumbered against the server's sets and the
-     earlier queued add-sets that will commit ahead of it. A tried entry keeps its
-     body unchanged.
-   - Mark the entry attempted, then send it with its original operation id as the
-     idempotency key.
+   - Re-read the entry and claim its current body atomically immediately before
+     sending (`claimForSend`). Events merged into a still-unattempted batch before
+     the claim are included in the request; events appended after the claim become
+     a new operation. A never-attempted add-set is renumbered against the server's
+     sets and the earlier queued add-sets that will commit ahead of it. A tried
+     entry keeps its body unchanged.
+   - The claim marks the entry attempted; send the claimed body with its original
+     operation id as the idempotency key. The store refuses any later rewrite of
+     that body. Work appended after the pass's snapshot is drained by a follow-up
+     pass, including writes from the background handoff inbox.
    - On success, remove the entry and apply the server's authoritative workout or
      execution view. Still-pending operations are re-applied over the snapshot so
      unacknowledged rows stay visible. The phone pushes the updated state to the
@@ -225,8 +235,9 @@ optimistic projection differ.
   also closes its rest and records its visit telemetry in the same write.
 - **Correction.** A full snapshot (load, reps, RIR, velocity) replays under the
   same set identity; the newest correction wins, and both edits remain in the
-  server's append-only event stream. A correction of a pending set rewrites the
-  queued add (see coalescing above).
+  server's append-only event stream. A correction of a never-attempted pending
+  set rewrites the queued add (see coalescing above); an attempted add is edited
+  only after it resolves, against the server set id.
 - **Removal.** The row disappears locally at once; the removal replays with the
   set id. The phone records confirmed removals in `removedServerSetIds` and
   repeats them in pushes until the workout ends, because the watch merges sets by
@@ -730,9 +741,11 @@ Both now queue, replay under the same set identity, and never lose the change.
 - **Repeated corrections coalesce.** Fixing the same set twice offline sends one request with the
   last values. Only an operation that has never been attempted is replaced: an attempted one keeps
   its id and body, because the server may already hold its receipt.
-- **A pending set is corrected in place.** A set that has not synced has no server identity, so the
-  correction rewrites the queued add instead of enqueuing an update for an id the server has never
-  seen. The Edit button now appears for those rows too.
+- **A never-attempted pending set is corrected in place.** A set that has not been sent has no
+  server identity, so the correction rewrites the queued add instead of enqueuing an update for an
+  id the server has never seen. Once the add has been attempted, editing is refused with a visible
+  message until it resolves; the correction then uses the server set id under a fresh operation
+  id. The Edit button appears for those rows too.
 - **A removal leaves the screen at once.** The row disappears and derived totals follow it; the
   server's answer replaces the local view on replay. A correction queued for the same set is
   dropped, since correcting a set the athlete removed has no meaning.
@@ -1017,6 +1030,33 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   the new fault-matrix row covers held ack + credential wipe + re-pair; watch tests cover the
   held/committed state, relaunch, authoritative completion and 403 handling. Server tests live
   in `strength-training-app/tests/test_ios_preserved_replay.py`.
+
+## Frozen bodies, fresh correction keys and explicit set targets (2026-12-19, issue #16)
+
+- **A drain sends what it claimed.** `OfflineCaptureStore.claimForSend(_:)` reads an operation's
+  current body and marks it attempted in one write. The phone and watch drains send that body, so
+  telemetry merged into a still-unattempted batch before the claim is included and telemetry
+  appended after the claim becomes a new operation. A background handoff write during a pass is
+  drained by a follow-up pass. The store rejects every body change to an attempted entry; a
+  changed body is a new operation with a new idempotency key.
+- **Corrections use fresh keys.** Phone edits no longer derive their key from set id and values.
+  A -> B -> A is three operations and the final A applies instead of replaying the first A's
+  receipt; a lost-response retry reuses the id stored with the queued operation. Attempted
+  phone-local add-sets are no longer rewritten: the edit is refused until the add resolves.
+- **Watch rewrites re-key.** Off-plan and set-index-collision recoveries replace the attempted
+  operation in place with a new operation id, migrating the local-set identity on unattempted
+  telemetry and the session mapping. Telemetry enrichment is frozen into the queued body before
+  the first attempt; sending and handoff no longer add `set_id`. Network-first and offline watch
+  starts use distinct keys because their request bodies differ.
+- **Targets are not guessed.** An acknowledged add-set records the server set id resolved from
+  the new set in the response, filtered by the performed values and origin, with plan item and
+  index as tie-breakers. Ambiguous results stay unresolved. The local mapping is stored in the
+  capture (`localSetMappings`) and used for later corrections/removals; the old highest-set-id
+  and exercise-plus-index twin guesses are gone.
+- **Conflict state survives a pass.** A pass that skips conflicted or failed work no longer clears
+  `isOffline` or the conflict summary; a successful read does not hide refused work either. Tests
+  in `OfflineIssue16Tests` cover the mid-pass merge, the 409 double, attempted-body immutability,
+  fresh correction keys, target resolution and conflict persistence.
 
 ## Status and accepted limitations
 

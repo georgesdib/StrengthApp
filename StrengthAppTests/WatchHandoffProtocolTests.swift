@@ -233,12 +233,13 @@ final class WatchHandoffProtocolTests: XCTestCase {
         XCTAssertEqual(body.originDeviceId, "watch-1")
     }
 
-    func testEventsAreEnrichedBeforeHandoff() throws {
+    func testEventsTravelExactlyAsStored() throws {
         let event = ExecutionEvent(
             eventId: "event-1",
             eventType: .setCompleted,
             occurredAt: "2026-11-07T16:05:05.000Z",
             planItemIndex: 0,
+            setId: 42,
             localSetId: "op-set-1"
         )
         let entry = OfflineOperation(
@@ -249,18 +250,7 @@ final class WatchHandoffProtocolTests: XCTestCase {
         )
         let wire = try XCTUnwrap(WatchHandoffOperation.make(
             from: entry,
-            fallbackDeviceId: "watch-1",
-            enrichingEvents: { original in
-                ExecutionEvent(
-                    eventId: original.eventId,
-                    eventType: original.eventType,
-                    occurredAt: original.occurredAt,
-                    planItemIndex: original.planItemIndex,
-                    setId: 42,
-                    localSetId: original.localSetId,
-                    payload: original.payload
-                )
-            }
+            fallbackDeviceId: "watch-1"
         ))
         XCTAssertEqual(wire.operation, .executionEvents)
         guard let decoded = wire.decodedBody(),

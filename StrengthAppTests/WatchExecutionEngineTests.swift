@@ -327,6 +327,24 @@ final class WatchExecutionEngineTests: XCTestCase {
         )
     }
 
+    func testARevokedDeviceFlushReportsMissingCredentialsAndKeepsTheQueue() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            return (403, Data(#"{"error":"device revoked","code":"device_revoked"}"#.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        let result = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertEqual(result.stop, .credentialsMissing)
+        let operations = try store.load().operations
+        XCTAssertFalse(operations.isEmpty)
+        XCTAssertTrue(operations.allSatisfy { $0.state == .pending })
+    }
+
     func testAForbiddenFlushWithoutAServerCodeStillReportsPermission() async throws {
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/workouts") == true {

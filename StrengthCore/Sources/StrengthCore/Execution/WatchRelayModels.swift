@@ -165,7 +165,7 @@ public enum WatchRemoteError {
         case "workout_not_found", "not_found":
             return 404
         case "watch_disabled", "watch_read_only", "not_phone", "origin_not_in_pairing",
-             "forbidden":
+             "forbidden", "device_revoked":
             return 403
         default:
             return 400

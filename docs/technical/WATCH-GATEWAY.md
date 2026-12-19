@@ -90,10 +90,11 @@ the server reports the workout as completed. The server's finish 409 carries `de
 the ack factory drops field messages before details so that status survives the ack size cap. The
 server sends the conflict as
 `400 set_index_conflict`; the watch also accepts the legacy `400 validation_failed` envelope
-whose message starts with `set_index_conflict`. A relayed 403 remains a permission failure that keeps
-the queued operation. A relayed 401 for an execution write is the phone's credential failure: the
-phone handles its own re-auth and returns a retryable reply, while the watch keeps its own
-credential. A relayed bootstrap 401 is now the same phone-credential failure, because the phone
+whose message starts with `set_index_conflict`. A relayed 403 `device_revoked` is the phone's
+credential failure, as is a relayed 401 for an execution write: the phone handles its own re-auth
+and returns a retryable reply, while the watch keeps its own credential. Any other relayed 403
+remains a permission failure that keeps the queued operation. A relayed bootstrap 401 is the same
+phone-credential failure, because the phone
 uses its own session for that read as well; the watch still sends its token on bootstrap only so
 an older phone can keep using it. The legacy `409 plan_item_mismatch` fallback remains for a
 replayed older plan: the set is rewritten off-plan once, preserving it and its original index; the

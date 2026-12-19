@@ -202,7 +202,8 @@ queued optimistically with catalogue prefill, while other plan editing remains s
   short-circuits UI/read work. Server refusals stay in the outbox with their message instead of
   being discarded, and the capture schema remains version 3. Watch handoff operations share the
   same store append path.
-- 401/403 clears the local pairing and returns to the pairing screen. Other 4xx show the server
+- 401, or a 403 carrying `device_revoked`, clears the local pairing and returns to the pairing
+  screen; other 403s are permission refusals that keep the pairing and queued work. Other 4xx show the server
   message/code; 5xx shows a generic failure.
 - The watch has its own server device/token. The phone holds that token in memory only until the
   watch acknowledges it; the watch stores it in its own Keychain. Non-secret watch metadata

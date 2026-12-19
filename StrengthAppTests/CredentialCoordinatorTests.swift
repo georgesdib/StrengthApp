@@ -283,6 +283,25 @@ final class CredentialCoordinatorTests: XCTestCase {
         XCTAssertNil(sut.store.device)
     }
 
+    /// A coded `device_revoked` 403 is credential death and takes the same forget path as a 401.
+    func testForgetIfAuthenticationFailureForgetsOnDeviceRevoked() throws {
+        let sut = try makeSUT()
+        defer { cleanUp(sut) }
+
+        let revoked = APIError.server(
+            status: 403,
+            code: "device_revoked",
+            message: "device revoked",
+            fields: [:],
+            details: [:]
+        )
+
+        XCTAssertTrue(sut.coordinator.forgetIfAuthenticationFailure(revoked))
+        XCTAssertEqual(sut.host.finishedMessage, revoked.errorDescription)
+        XCTAssertNil(sut.tokens.token)
+        XCTAssertNil(sut.store.device)
+    }
+
     /// The session's device id wins over the paired device and preserved capture owner.
     func testRevokePrefersTheSessionDeviceIdentity() throws {
         let sut = try makeSUT(

@@ -3837,10 +3837,11 @@ public final class WatchExecutionEngine {
         guard let api = error as? APIError else {
             return transient(error)
         }
-        // A 403 is a permission refusal, not credential death: keep the credential, the session
-        // and the queued operation, and surface the server's own code and message.
-        if api.isPermissionFailure { return permissionFailure(api) }
+        // A revoked credential (`device_revoked`) is credential death: stop using the dead token.
+        // A 403 permission refusal keeps the credential, the session and the queued operation,
+        // and surfaces the server's own code and message.
         if api.isAuthenticationFailure { return .credentialsMissing }
+        if api.isPermissionFailure { return permissionFailure(api) }
         switch api {
         case .server(let status, let code, let text, _, _):
             if status == 401 { return .credentialsMissing }

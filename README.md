@@ -16,7 +16,7 @@ refresh/reconnect reconciliation, idle and ended-elsewhere messaging and the mir
 controls. Physical Apple Watch acceptance was owner-confirmed 2026-11-14. The AFC-2i session
 report is implemented.
 
-Offline execution and watch reliability are complete: unified offline execution §1–§22 (§1–§21
+The offline-execution workstreams are closed: unified offline execution §1–§22 (§1–§21
 closed 2026-11-23; §22 closed by owner decision 2026-12-18 with its device pass waived),
 offline-execution reliability WP0–WP6 (closed 2026-12-18; WP6 closed by owner decision without
 itemised device scenario results), and the credential-wipe preservation, drain/correction residual

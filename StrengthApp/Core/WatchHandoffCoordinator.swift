@@ -344,7 +344,17 @@ final class WatchHandoffCoordinator: ObservableObject {
     ) throws -> WatchPairingCoordinator.HeldReply {
         guard !events.isEmpty else { return .held(nil) }
         guard let entry = handoffEntry(operation, deviceID: deviceID) else { return .declined }
-        _ = try offline.record(entry)
+        let enriched = events.map { event in
+            guard let localSetId = event.localSetId else { return event }
+            return event.attaching(
+                setId: watchPairing.serverSetID(deviceId: deviceID, localSetId: localSetId)
+            )
+        }
+        var queued = entry
+        if case .executionEvents = queued.body {
+            queued.body = .executionEvents(enriched)
+        }
+        _ = try offline.record(queued)
         offline.setTelemetryError(nil)
         offline.setOffline(true)
         return .held(nil)

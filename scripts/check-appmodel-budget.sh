@@ -18,8 +18,9 @@
 # The root defaults to the StrengthApp repository containing this script.
 set -euo pipefail
 
-# Pinned 2026-12-19 after #23; lowered after #27, #28, #29, #30 and #31 (both slices). Lower only.
-CODE_LINE_BUDGET=4346
+# Pinned 2026-12-19 after #23; lowered after #27, #28, #29, #30 and #31 (both slices), and after
+# the item #34 loader guards. Lower only.
+CODE_LINE_BUDGET=4344
 PUBLISHED_BUDGET=85
 FUNC_BUDGET=232
 

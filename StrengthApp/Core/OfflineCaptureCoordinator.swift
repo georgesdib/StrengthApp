@@ -253,6 +253,18 @@ final class OfflineCaptureCoordinator: ObservableObject, CredentialCaptureBridgi
     /// Drops an acknowledged finish and clears the active workout in one write.
     func acknowledgeCompletion(_ operationId: String) throws -> OfflineCapture { try publish(offlineStore.acknowledgeCompletion(operationId)) }
 
+    /// Records the server id for a watch event's local set identity and enriches queued
+    /// unattempted completion events in the same write.
+    func recordWatchSetMapping(localSetId: String, serverSetId: Int) {
+        do {
+            _ = try publish(offlineStore.recordWatchSetMapping(
+                localSetId: localSetId, serverSetId: serverSetId
+            ))
+        } catch {
+            persistenceError = message(for: error)
+        }
+    }
+
     /// Updates one operation's replay state and error details.
     func updateState(
         operationId: String,

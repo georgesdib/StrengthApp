@@ -339,6 +339,8 @@ final class WatchPairingCoordinator: ObservableObject {
     private let client: IOSAPIClient
     private let store: PairedStore
     private let connectivity: WatchConnectivitySession?
+    /// The phone capture, when wired, so watch set ids can be persisted beside queued telemetry.
+    private let offline: OfflineCaptureCoordinator?
     private var session: IOSSession?
     private var homeBaseURL: String?
     private var pendingToken: String?
@@ -386,11 +388,13 @@ final class WatchPairingCoordinator: ObservableObject {
         client: IOSAPIClient,
         store: PairedStore,
         connectivity: WatchConnectivitySession? = nil,
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        offline: OfflineCaptureCoordinator? = nil
     ) {
         self.client = client
         self.store = store
         self.connectivity = connectivity
+        self.offline = offline
         self.defaults = defaults
         self.link = store.watchLink
         self.watchBuild = defaults.string(forKey: Self.watchBuildKey)
@@ -403,6 +407,20 @@ final class WatchPairingCoordinator: ObservableObject {
         connectivity?.delegate = self
         refreshAvailability()
         updatePhase()
+    }
+
+    /// Records the server set id for a watch operation's local set identity in memory and in the
+    /// capture, so queued telemetry for the same set is enriched before its first send.
+    func recordSetID(deviceId: String?, localSetId: String, setId: Int) {
+        localSetMap.record(deviceId: deviceId ?? "watch", localSetId: localSetId, setId: setId)
+        offline?.recordWatchSetMapping(localSetId: localSetId, serverSetId: setId)
+    }
+
+    /// The server set id resolved for a watch local set identity, preferring the persisted capture
+    /// mapping so it survives a phone relaunch.
+    func serverSetID(deviceId: String, localSetId: String) -> Int? {
+        offline?.capture?.localSetMappings?[localSetId]
+            ?? localSetMap.serverSetId(deviceId: deviceId, localSetId: localSetId)
     }
 
     var canPair: Bool {
@@ -2036,11 +2054,7 @@ final class WatchPairingCoordinator: ObservableObject {
             knownServerSetIDs: knownServerSetIDs,
             mappedSetIDs: localSetMap.serverSetIDs
         ) {
-            localSetMap.record(
-                deviceId: request.deviceID ?? "watch",
-                localSetId: key,
-                setId: setId
-            )
+            recordSetID(deviceId: request.deviceID, localSetId: key, setId: setId)
         }
         if handoff == nil || shouldAdoptRelayedWorkout(value, operation: .addSet) {
             onRelayedWorkout?(value)
@@ -2133,9 +2147,17 @@ final class WatchPairingCoordinator: ObservableObject {
         guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
             throw APIError.http(status: 400, message: "event relay is incomplete", fields: [:])
         }
+        let deviceID = request.deviceID ?? "watch"
+        let events = try coders.payload(ExecutionEventsRequest.self, from: request).events.map {
+            event -> ExecutionEvent in
+            guard let localSetId = event.localSetId else { return event }
+            return event.attaching(
+                setId: serverSetID(deviceId: deviceID, localSetId: localSetId)
+            )
+        }
         let value = try await client.submitExecutionEvents(
             workoutId: workoutId,
-            events: try coders.payload(ExecutionEventsRequest.self, from: request).events,
+            events: events,
             session: session,
             idempotencyKey: key
         )

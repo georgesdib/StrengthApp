@@ -266,6 +266,17 @@ final class OfflineDrainCoordinator: ObservableObject {
                         )
                     }
                 }
+                if operation.kind == .executionEvents, operation.attemptedAt == nil {
+                    do {
+                        replayOperation = try replay.enrichQueuedExecutionEvents(operation)
+                    } catch {
+                        if replay.handleReplayFailure(error, operation: operation) {
+                            stoppedByFailure = true
+                            break
+                        }
+                        continue
+                    }
+                }
                 let claimed = try offline.claimForSend(replayOperation.operationId)
                 let claimedOperation = claimed.operation
                 do {

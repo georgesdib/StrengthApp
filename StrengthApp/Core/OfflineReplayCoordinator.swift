@@ -125,13 +125,21 @@ final class OfflineReplayCoordinator: ObservableObject {
                 journaling: false,
                 preservedPairingDeviceId: preservedPairing
             )
+            let mapping = resolveLocalSetMapping(
+                operation: operation, body: body, updated: updated
+            )
             try acknowledgeOperation(
                 operation.operationId,
                 with: updated,
-                notingLocalSetMapping: resolveLocalSetMapping(
-                    operation: operation, body: body, updated: updated
-                )
+                notingLocalSetMapping: mapping
             )
+            if let mapping, isWatchCapturedOperation(operation) {
+                watchPairing.recordSetID(
+                    deviceId: operation.deviceId,
+                    localSetId: operation.operationId,
+                    setId: mapping.serverSetId
+                )
+            }
             watchHandoff.pushExecutionToWatch()
             return false
         case .executionChange(let body):
@@ -361,6 +369,33 @@ final class OfflineReplayCoordinator: ObservableObject {
             sets[setIndex] = sets[setIndex].renumbered(to: body.setIndex)
             host.replayHostActiveWorkout = handoffWorkoutPreservingProvenance(current, sets: sets)
         }
+    }
+
+    /// Attaches known server set ids to a queued telemetry batch before it is claimed and sent.
+    ///
+    /// The batch's operation id stays the idempotency key; only an unattempted body is changed, so
+    /// a retry can never reuse a key with a different body. Returns the operation whose body the
+    /// caller should send.
+    func enrichQueuedExecutionEvents(_ operation: OfflineOperation) throws -> OfflineOperation {
+        guard operation.attemptedAt == nil,
+              case .executionEvents(let events) = operation.body else { return operation }
+        let deviceId = operation.deviceId ?? host?.replayHostDeviceID ?? ""
+        let enriched = events.map { event in
+            guard let localSetId = event.localSetId else { return event }
+            return event.attaching(
+                setId: watchPairing.serverSetID(deviceId: deviceId, localSetId: localSetId)
+            )
+        }
+        guard enriched != events else { return operation }
+        var updated = operation
+        updated.body = .executionEvents(enriched)
+        _ = try offline.perform { capture in
+            guard let index = capture.operations.firstIndex(where: {
+                $0.operationId == operation.operationId
+            }), capture.operations[index].attemptedAt == nil else { return }
+            capture.operations[index].body = .executionEvents(enriched)
+        }
+        return updated
     }
 
     /// True when the outbox entry was captured by the paired watch rather than this phone. Only

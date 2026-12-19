@@ -226,9 +226,10 @@ public struct OfflineCapture: Codable {
     public var serverId: String?
     public var pairingDeviceId: String?
     /// The server set id learned for each phone-local negative set id, keyed by
-    /// `String(localSetId)`. The mapping survives acknowledgement so an edit of a row that still
-    /// carries the local id can address the set the server actually committed instead of
-    /// guessing by exercise, index or the highest set id.
+    /// `String(localSetId)`, and for a watch event's local set identity. The mapping survives
+    /// acknowledgement so an edit of a row that still carries the local id can address the set
+    /// the server actually committed instead of guessing by exercise, index or the highest set id,
+    /// and so a queued watch completion can carry the committed server id.
     public var localSetMappings: [String: Int]?
 
     public init(
@@ -951,6 +952,47 @@ public final class OfflineCaptureStore {
         capture.localSetMappings = nil
         try saveUnlocked(capture)
         return try loadUnlocked()
+    }
+
+    /// Learns the server set id for one watch telemetry local-set identity and folds it into any
+    /// queued, never-attempted completion events, so their first send already carries it.
+    ///
+    /// The mapping is stored with the phone-local ones in `localSetMappings`, keyed by the watch's
+    /// local set id. Attempted batches are never rewritten: their event ids already identify the
+    /// body that was sent.
+    public func recordWatchSetMapping(
+        localSetId: String,
+        serverSetId: Int
+    ) throws -> OfflineCapture {
+        lock.lock()
+        defer { lock.unlock() }
+        var capture = try loadUnlocked()
+        var mappings = capture.localSetMappings ?? [:]
+        mappings[localSetId] = serverSetId
+        capture.localSetMappings = mappings
+        Self.attachSetID(serverSetId, to: localSetId, in: &capture)
+        try saveUnlocked(capture)
+        return try loadUnlocked()
+    }
+
+    /// Adds a known server set id to the set-completion events of every unattempted telemetry batch.
+    private static func attachSetID(
+        _ setId: Int,
+        to localSetId: String,
+        in capture: inout OfflineCapture
+    ) {
+        for index in capture.operations.indices {
+            let operation = capture.operations[index]
+            guard operation.state == .pending,
+                  operation.attemptedAt == nil,
+                  case .executionEvents(let events) = operation.body else { continue }
+            let updated = events.map { event in
+                event.localSetId == localSetId ? event.attaching(setId: setId) : event
+            }
+            if updated != events {
+                capture.operations[index].body = .executionEvents(updated)
+            }
+        }
     }
 
     /// Apply the active-workout half of a write, refusing a switch while work is queued.

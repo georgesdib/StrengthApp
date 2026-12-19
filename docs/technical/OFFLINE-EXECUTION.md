@@ -1321,6 +1321,28 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   oversize ack retaining details; the server `test_ios_workflow.py` asserts the finish conflict's
   details.
 
+## Issue 34 — handoff telemetry enrichment and loader scope (2026-12-19)
+
+- **Watch set completions gain the committed server set id.** The watch still freezes its queued
+  event body before its first attempt, so a watch `set_completed` is stored without a `set_id`.
+  When the phone commits the matching watch add-set it records the server id under that watch
+  operation id in `localSetMappings` (including on the direct relay path) and enriches every
+  queued, never-attempted telemetry batch whose `local_set_id` matches. The direct relay of an
+  event batch and the held-event path apply the same mapping before the first send, and the drain
+  enriches a queued batch before claiming it, so a mapping survives relaunch and late delivery.
+  Attempted batches are never rewritten; the watch's own enrichment for direct-server sends is
+  unchanged.
+- **Authenticated loaders are session-scoped and latest-wins.** `LoaderGuards` gives each loader a
+  ticket carrying the session generation and the latest request for its key. Exercise detail no
+  longer drops exercise B behind an in-flight load for A, a Progress window change supersedes the
+  in-flight request, and a History refresh supersedes a load; ordinary pagination stays
+  single-flight. Stale results and errors are ignored, and a stale loader's 401 cannot unpair a
+  newer session because credential invalidation is skipped for a stale ticket.
+- **Tests.** `Issue34LoaderTests` covers the exercise B load, Progress window change, History
+  refresh and the stale-401 session guard; `WatchHandoffReceiverTests` covers the held and direct
+  watch set-completion set-id paths. The phone's `WatchPairingTests`, relay and offline coordinator
+  suites stay green.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

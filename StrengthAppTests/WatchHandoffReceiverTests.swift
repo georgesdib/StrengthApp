@@ -817,6 +817,51 @@ final class WatchHandoffReceiverTests: XCTestCase {
         XCTAssertEqual(server.committedKeys, [events.operationId, form.operationId])
     }
 
+    func testHeldWatchSetCompletionCarriesTheCommittedServerSetId() async throws {
+        let server = FaultServerTransport(activeWorkoutJSON: Fixtures.workoutInProgress)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        await harness.launch()
+        server.offlinePosts = true
+        let addSet = FaultTestData.addSetOperation(id: "watch-set-1", setIndex: 1)
+        let events = linkedEventsOperation(addSetID: addSet.operationId)
+
+        harness.connectivity.receiveUserInfo(FaultTestData.message([addSet, events]))
+        let acks = await waitForAcks(harness.connectivity, count: 2)
+        XCTAssertEqual(acks.map(\.status), [.accepted, .accepted])
+
+        server.offlinePosts = false
+        await harness.model.syncOfflineCapture()
+        await waitUntil { harness.model.pendingOfflineOperations.isEmpty }
+
+        let body = try XCTUnwrap(server.body(forKey: events.operationId))
+        let sent = try XCTUnwrap(
+            WatchHandoffCoding.decodeSnakeCase(ExecutionEventsRequest.self, from: body)
+        )
+        XCTAssertEqual(sent.events.first?.setId, 1)
+        XCTAssertEqual(sent.events.first?.localSetId, addSet.operationId)
+    }
+
+    func testDirectWatchSetCompletionCarriesTheCommittedServerSetId() async throws {
+        let server = FaultServerTransport(activeWorkoutJSON: Fixtures.workoutInProgress)
+        let harness = try HandoffModelHarness(server: server)
+        defer { harness.cleanUp() }
+        await harness.launch()
+        let addSet = FaultTestData.addSetOperation(id: "watch-set-direct", setIndex: 1)
+        let events = linkedEventsOperation(addSetID: addSet.operationId)
+
+        harness.connectivity.receiveUserInfo(FaultTestData.message([addSet, events]))
+        _ = await waitForAcks(harness.connectivity, count: 2)
+        XCTAssertEqual(server.committedKeys, [addSet.operationId, events.operationId])
+
+        let body = try XCTUnwrap(server.body(forKey: events.operationId))
+        let sent = try XCTUnwrap(
+            WatchHandoffCoding.decodeSnakeCase(ExecutionEventsRequest.self, from: body)
+        )
+        XCTAssertEqual(sent.events.first?.setId, 1)
+        XCTAssertEqual(sent.events.first?.localSetId, addSet.operationId)
+    }
+
     func testDuplicateWithinOneEnvelopeIsProcessedOnce() async throws {
         let server = FaultServerTransport(activeWorkoutJSON: Fixtures.workoutInProgress)
         let harness = HandoffCoordinatorHarness(server: server)
@@ -1870,5 +1915,32 @@ final class WatchHandoffReceiverTests: XCTestCase {
         )
         XCTAssertEqual(decoded.errorStatus, 409)
         XCTAssertEqual(decoded.errorCode, "workout_not_active")
+    }
+
+    /// One watch telemetry operation whose set completion names the add-set operation it describes.
+    private func linkedEventsOperation(addSetID: String) -> WatchHandoffOperation {
+        let createdAt = FaultTestData.clock.addingTimeInterval(120)
+        let entry = OfflineOperation(
+            operationId: "watch-events-\(addSetID)",
+            workoutId: "workout-1",
+            body: .executionEvents([
+                ExecutionEvent(
+                    eventId: "event-\(addSetID)",
+                    eventType: .setCompleted,
+                    occurredAt: "2026-11-07T16:05:05.000Z",
+                    planItemIndex: 0,
+                    localSetId: addSetID
+                )
+            ]),
+            createdAt: createdAt,
+            deviceId: FaultTestData.watchDeviceID,
+            deviceSeq: 7,
+            createdAtLocal: createdAt.addingTimeInterval(-2),
+            clockOffsetSeconds: 30,
+            planWatermark: 2
+        )
+        return WatchHandoffOperation.make(
+            from: entry, fallbackDeviceId: FaultTestData.watchDeviceID
+        )!
     }
 }

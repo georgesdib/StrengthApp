@@ -50,6 +50,23 @@ public struct ExecutionEvent: Codable, Equatable, Identifiable, Sendable {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.string(from: Date())
     }
+
+    /// Returns a copy carrying the resolved server set id on a set completion. Other events and
+    /// a completion that already carries an id are returned unchanged.
+    public func attaching(setId: Int?) -> ExecutionEvent {
+        guard eventType == .setCompleted, self.setId == nil, let setId, setId > 0 else {
+            return self
+        }
+        return ExecutionEvent(
+            eventId: eventId,
+            eventType: eventType,
+            occurredAt: occurredAt,
+            planItemIndex: planItemIndex,
+            setId: setId,
+            localSetId: localSetId,
+            payload: payload
+        )
+    }
 }
 
 /// A batch of journalled events replayed to the server in one call.

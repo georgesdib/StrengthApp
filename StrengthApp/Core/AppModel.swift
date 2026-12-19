@@ -430,7 +430,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private let healthKitActivity: any HealthKitActivityProviding
     private let healthKitDefaults: UserDefaults
     private let pageSize = 50
-    private var session: IOSSession?
+    private let loaders = LoaderGuards()
+    private var session: IOSSession? {
+        didSet { loaders.sessionChanged() }
+    }
     private var historyOffset = 0
     private var workoutRefreshGrace = false
     private var healthKitOperation = OperationKey<HealthKitBodyweightRequest>()
@@ -502,9 +505,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         let apiClient = client ?? IOSAPIClient(journal: MutationJournal())
         let tokenStore = tokens ?? KeychainTokenStore()
         let watchPairing = WatchPairingCoordinator(
-            client: apiClient,
-            store: store,
-            connectivity: watchConnectivity
+            client: apiClient, store: store, connectivity: watchConnectivity,
+            offline: offlineCoordinator
         )
         let pendingCoordinator = PendingMutationCoordinator(
             client: apiClient,
@@ -2799,18 +2801,14 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     }
 
     func loadHistory(reset: Bool = false) async {
-        guard let session, !isLoadingHistory else { return }
-        if reset {
-            historyOffset = 0
-        }
+        guard let session, reset || !isLoadingHistory else { return }
+        let ticket = loaders.begin("history")
+        if reset { historyOffset = 0 }
         isLoadingHistory = true
-        defer { isLoadingHistory = false }
+        defer { if loaders.isCurrent(ticket) { isLoadingHistory = false } }
         do {
-            let page = try await client.history(
-                session: session,
-                limit: pageSize,
-                offset: historyOffset
-            )
+            let page = try await client.history(session: session, limit: pageSize, offset: historyOffset)
+            guard loaders.isCurrent(ticket) else { return }
             historyTotal = page.total
             if reset {
                 sessions = page.sessions
@@ -2825,6 +2823,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             hasLoadedHistory = true
             errorMessage = nil
         } catch {
+            guard loaders.isCurrent(ticket) else { return }
             handle(error)
         }
     }
@@ -4066,17 +4065,20 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             exerciseCatalogueLoadedServerURL = server
         }
         guard !isLoadingExerciseCatalogue else { return }
+        let ticket = loaders.begin("exerciseCatalogue")
         isLoadingExerciseCatalogue = true
         exerciseCatalogueError = nil
-        defer { isLoadingExerciseCatalogue = false }
+        defer { if loaders.isCurrent(ticket) { isLoadingExerciseCatalogue = false } }
         do {
             let exercises = try await client.exerciseCatalogue(session: session).exercises
+            guard loaders.isCurrent(ticket) else { return }
             exerciseCatalogue = exercises
             exerciseCatalogueCachedAt = nil
             exerciseCatalogueLoadedServerURL = server
             try? exerciseCatalogueCache.save(scope: server, exercises: exercises)
             await ExerciseSpotlightIndexer.index(exercises)
         } catch {
+            guard loaders.isCurrent(ticket) else { return }
             noteOfflineHint(for: error)
             if exerciseCatalogue.isEmpty {
                 // The reference bundle already carries every exercise's display and pattern, so
@@ -4256,30 +4258,30 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     /// - Parameter forceNetwork: ask the server even when the app already believes it is offline.
     func loadExerciseDetail(exerciseId: String, forceNetwork: Bool = false) async {
         guard let session else { return }
+        let ticket = loaders.begin("exerciseDetail")
         exerciseDetail = exerciseDetailCache[exerciseId]
+        exerciseDetailError = nil
         // Answer from the captured bundle instead of waiting for a request that cannot land.
         if !forceNetwork, knownOffline {
             if let cached = cachedReference(exerciseId)?.detail {
                 exerciseDetail = cached
-                exerciseDetailError = nil
             } else if exerciseDetail == nil {
                 exerciseDetailError = "This exercise's detail needs the server. It will load when it is reachable."
             }
+            isLoadingExerciseDetail = false
             return
         }
-        guard !isLoadingExerciseDetail else { return }
         isLoadingExerciseDetail = true
-        exerciseDetailError = nil
-        defer { isLoadingExerciseDetail = false }
+        defer { if loaders.isCurrent(ticket) { isLoadingExerciseDetail = false } }
         do {
-            let detail = try await client.exerciseDetail(
-                exerciseId: exerciseId, session: session
-            )
+            let detail = try await client.exerciseDetail(exerciseId: exerciseId, session: session)
+            guard loaders.isCurrent(ticket) else { return }
             exerciseDetailCache[exerciseId] = detail
             exerciseDetail = detail
             cacheReference(exerciseId: exerciseId, detail: detail)
             offlineHint.noteSuccess()
         } catch {
+            guard loaders.isCurrent(ticket) else { return }
             noteOfflineHint(for: error)
             exerciseDetailError = message(for: error)
             credentials.forgetIfAuthenticationFailure(error)
@@ -4291,11 +4293,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     var exerciseHistoryExerciseID: String? { exerciseHistoryExerciseId }
 
     /// - Parameter forceNetwork: ask the server even when the app already believes it is offline.
-    func loadExerciseHistory(
-        exerciseId: String, reset: Bool = false, forceNetwork: Bool = false
-    ) async {
+    func loadExerciseHistory(exerciseId: String, reset: Bool = false, forceNetwork: Bool = false) async {
         guard let session else { return }
-        if reset || exerciseHistoryExerciseId != exerciseId {
+        let newExercise = exerciseHistoryExerciseId != exerciseId
+        if reset || newExercise {
             exerciseHistoryExerciseId = exerciseId
             exerciseHistorySessions = []
             exerciseHistoryIncluded = []
@@ -4308,6 +4309,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         // still the one on screen, so a slow reply cannot overwrite another screen's history.
         // Answer from the captured bundle instead of waiting for a request that cannot land. A
         // later page has nothing cached, so pagination simply stops until the server is back.
+        if !reset, !newExercise, isLoadingExerciseHistory { return }
+        let ticket = loaders.begin("exerciseHistory")
         if !forceNetwork, knownOffline {
             if reset, let cached = cachedReference(exerciseId)?.history {
                 exerciseHistorySessions = cached.sessions
@@ -4319,23 +4322,16 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                 exerciseHistoryError = "History needs the server. It will load when it is reachable."
                 exerciseHistoryHasMore = false
             }
+            isLoadingExerciseHistory = false
             return
         }
-        guard !isLoadingExerciseHistory || reset else { return }
         isLoadingExerciseHistory = true
-        if reset {
-            exerciseHistoryError = nil
-        }
-        defer { isLoadingExerciseHistory = false }
+        if reset { exerciseHistoryError = nil }
+        defer { if loaders.isCurrent(ticket) { isLoadingExerciseHistory = false } }
         do {
             let offset = reset ? 0 : exerciseHistorySessions.count
-            let response = try await client.exerciseHistory(
-                exerciseId: exerciseId,
-                limit: 20,
-                offset: offset,
-                session: session
-            )
-            guard exerciseHistoryExerciseId == exerciseId else { return }
+            let response = try await client.exerciseHistory(exerciseId: exerciseId, limit: 20, offset: offset, session: session)
+            guard loaders.isCurrent(ticket), exerciseHistoryExerciseId == exerciseId else { return }
             if reset {
                 exerciseHistorySessions = response.sessions
             } else {
@@ -4352,7 +4348,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             }
             offlineHint.noteSuccess()
         } catch {
-            guard exerciseHistoryExerciseId == exerciseId else { return }
+            guard loaders.isCurrent(ticket), exerciseHistoryExerciseId == exerciseId else { return }
             noteOfflineHint(for: error)
             exerciseHistoryError = message(for: error)
             credentials.forgetIfAuthenticationFailure(error)
@@ -4911,19 +4907,20 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     }
 
     func loadProgress(weeks: Int = 8) async {
-        guard let session, !isLoadingProgress else { return }
+        guard let session else { return }
+        let ticket = loaders.begin("progress")
         isLoadingProgress = true
-        defer { isLoadingProgress = false }
+        defer { if loaders.isCurrent(ticket) { isLoadingProgress = false } }
         do {
-            progress = try await client.progress(weeks: weeks, session: session)
+            let value = try await client.progress(weeks: weeks, session: session)
+            guard loaders.isCurrent(ticket) else { return }
+            progress = value
             progressError = nil
             hasLoadedProgress = true
         } catch {
-            if let api = error as? APIError, api.isAuthenticationFailure {
-                handle(error)
-            } else {
-                progressError = message(for: error)
-            }
+            guard loaders.isCurrent(ticket) else { return }
+            if let api = error as? APIError, api.isAuthenticationFailure { handle(error) }
+            else { progressError = message(for: error) }
         }
     }
 
@@ -5357,6 +5354,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         historyTotal = 0
         historyOffset = 0
         hasLoadedHistory = false
+        isLoadingHistory = false
         WorkoutLiveActivityController.shared.endAll()
         activeWorkout = nil
     }

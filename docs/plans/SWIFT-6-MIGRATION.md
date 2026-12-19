@@ -1,28 +1,36 @@
 # Swift 6 language-mode migration (A1d)
 
-**Status:** package modules and StrengthWidgets migrated 2026-12-19; app/watch/tests deferred until after A1c. Tracks StrengthApp issue #23.
+**Status:** complete 2026-12-19; all six Xcode targets and the three SwiftPM targets use Swift 6 language mode. Tracks StrengthApp issue #23.
 **Base:** `development` at `e4db153`, Xcode 27.3 (27C47), Swift 6.4.4.
-**Scope:** spike complete; the package modules and widget migration followed the order below. The
-app, watch and test targets remain on Swift 5 and are not part of this change.
+**Scope:** spike and full migration complete. App, watch and tests were migrated ahead of A1c at
+the owner's direction; A1c's new coordinator types will be built under Swift 6.
 
 ## Implementation progress (2026-12-19)
 
-- **StrengthCore, StrengthIntents and StrengthIntelligence are on Swift 6** via per-target
-  `swiftSettings: [.swiftLanguageMode(.v6)]`. **StrengthWidgets** is on Swift 6 via
+- **All nine build units are on Swift 6:** StrengthCore, StrengthIntents and StrengthIntelligence
+  via per-target `swiftSettings: [.swiftLanguageMode(.v6)]`; StrengthApp, StrengthWatch,
+  StrengthAppTests, StrengthAppUITests, StrengthWatchUITests and StrengthWidgets via
   `SWIFT_VERSION = 6.0`.
-- The AppIntent metadata declarations that caused most diagnostics are now `static let`.
-- Concurrency annotations added where the migration required them: `Sendable` on `IOSSession`,
-  the bootstrap/plan/workout models, request and offline-ledger types, execution-event models and
-  HealthKit activity models; `IntentDataProviding` and `WatchRelayTransport` now require
+- AppIntent metadata declarations are `static let`; `Sendable` was added to `IOSSession`, the
+  bootstrap/plan/workout models, request and offline-ledger types, execution-event models and
+  HealthKit activity models. `IntentDataProviding` and `WatchRelayTransport` now require
   `Sendable`; `AsyncDeadline.run` requires a `Sendable` result and a `@Sendable` operation.
-- A few test fakes that conform to the newly Sendable protocols are now `@MainActor`. The test
-  targets themselves remain Swift 5.
-- Verification: a clean `scripts/ci.sh` run passed both schemes with warnings-as-errors and 997
-  tests (4 known simulator skips, 0 failures), with no compiler warnings.
-- **Not started:** StrengthApp, StrengthWatch, StrengthAppTests, StrengthAppUITests and
-  StrengthWatchUITests. The issue's after-A1c sequencing still applies. Re-run the diagnostic
-  matrix for those targets when they start; the isolated-flip counts below predate the new
-  StrengthCore/StrengthIntents concurrency annotations.
+- Additional fixes required once the app/watch/test targets moved:
+  - WatchConnectivity delegate payloads are snapshotted as property-list `Data` through
+    `WatchPayloadCoding` before hopping to the main actor; the one-shot WCSession reply handler
+    crosses in a private `@unchecked Sendable` box.
+  - ActivityKit's non-Sendable `Activity` is handed to its async update/end calls through a
+    private `LiveActivityHandle` `@unchecked Sendable` box.
+  - AppIntent `requestChoice` options are created and consumed in a nonisolated helper that
+    returns only the chosen index.
+  - Test classes are explicitly `@MainActor` where they touch MainActor APIs, their lifecycle
+    overrides are async, and the URLProtocol stub's handler is lock-protected. XCTest targets do
+    not use default MainActor isolation.
+- Verification: clean `scripts/ci.sh` passed both schemes with warnings-as-errors, 997 tests (4
+  known simulator skips, 0 failures), and no compiler warnings.
+- No `@preconcurrency` imports, no `nonisolated(unsafe)`, and no suppressed warnings. The migration
+  adds two narrow production `@unchecked Sendable` boundary boxes where Apple SDK types lack the
+  annotation; existing ones remain to review.
 
 ## Method
 
@@ -77,26 +85,28 @@ used for XCTest targets.
    returns a non-Sendable `BootstrapResponse`; `Models/Phase2Models.swift`'s `PlansStateResponse.none`
    sits on a non-Sendable type. Those are the changes most likely to alter public concurrency
    annotations in StrengthCore, so re-run every dependent target after Core moves.
-3. **The app's remaining errors are small and isolated.** Outside AppIntent metadata they are
-   `NetworkMonitor.swift` closure isolation (static signature helper, main-actor `lastSignature`),
-   two HealthKit `isLocked` calls from nonisolated synchronous contexts, and six MainActor
-   initializer calls in the intent files. No errors surfaced in the WatchConnectivity or HealthKit
-   delegate bridges that carry non-Sendable payloads into `Task { @MainActor in ... }`; the app and
-   watch targets already have MainActor default isolation and the app has approachable concurrency.
-   That was the expected hard area and it did not materialize in this configuration.
-4. **Tests are mostly annotation work.** The 537 warnings are concentrated in 11 app-test files,
-   `StrengthAppUITests.swift`, and `WatchSmokeTests.swift`; the repeated pattern is calling
-   MainActor-isolated XCTest/UI APIs from nonisolated test classes or functions. Add explicit
-   `@MainActor` annotations to those classes/functions. Do not default-isolate XCTest targets.
-   Tests with XCTestCase lifecycle overrides need method/helper-level annotations where a
-   class-level annotation conflicts with the nonisolated override.
+3. **The isolated app counts were a lower bound.** In the app-only spike the non-AppIntent
+   diagnostics were `NetworkMonitor` closure isolation, two HealthKit `isLocked` calls, and six
+   intent initializer calls. Once the package modules and app moved together, more surfaced:
+   non-Sendable API results returned from main-actor client methods, AppIntents `requestChoice`
+   options, Apple's non-Sendable `Activity`, and WatchConnectivity delegate payloads/reply
+   handlers. The full migration addresses those with `Sendable` response additions, a nonisolated
+   choice helper, the `LiveActivityHandle` box and `WatchPayloadCoding` snapshots.
+4. **Tests are mostly annotation work.** The 537 spike warnings were concentrated in test and UI
+   test files; the repeated pattern is calling MainActor-isolated XCTest/UI APIs from nonisolated
+   test classes or functions. The migration adds explicit `@MainActor` annotations to those
+   classes/functions, converts `setUp`/`tearDown` on MainActor test classes to their async forms,
+   and leaves XCTest targets without default MainActor isolation. Some classes only surfaced once
+   earlier errors were fixed, so the spike counts were also a lower bound for tests.
 5. **Isolated-flip caveat.** These counts measure each target alone against existing Swift 5
    dependencies. Once StrengthCore/StrengthIntents publish Swift 6 concurrency annotations, the
-   downstream app/watch/widget/test counts can shift. Re-run the matrix in the same order after
-   each module change. There is no SwiftPM test target; package changes are validated through the
-   app and watch builds and `StrengthAppTests`.
+   downstream app/watch/widget/test counts shift. The full migration confirmed that: engine/SDK
+   boundary errors (WatchConnectivity payload sends, ActivityKit `Activity` sends, AppIntents
+   choice options, test lifecycle overrides) appeared only after earlier errors were fixed. Treat
+   the table as a lower bound rather than an estimate of total work. There is no SwiftPM test
+   target; package changes are validated through the app and watch builds and `StrengthAppTests`.
 
-## Proposed migration order
+## Migration order used
 
 1. **StrengthIntelligence** — 0 diagnostics today; safe canary and iOS-only. Flip it first if a
    zero-risk first module is wanted.
@@ -104,32 +114,34 @@ used for XCTest targets.
    the watch scheme for Intents as well as the app scheme.
 3. **StrengthCore** — first substantive module; fix the generic/sending and actor-crossing issues
    plus its 6 metadata statics, then rebuild app, watch, widgets and tests to re-measure.
-4. **StrengthApp** and **StrengthWatch** — after A1c's AppModel decomposition. The app's 77
-   AppIntent metadata errors plus five actor-isolation errors and the watch's 21 metadata errors
-   should be mostly mechanical; keep the new coordinator types Swift-6-ready while A1c runs.
+4. **StrengthApp** and **StrengthWatch** — migrated ahead of A1c at the owner's direction. The
+   app's diagnostics were mostly AppIntent metadata plus NetworkMonitor/HealthKit/intent
+   isolation and API-result Sendability; the watch's were AppIntent metadata plus WatchConnectivity
+   delegate payload sends.
 5. **StrengthAppTests**, **StrengthAppUITests**, **StrengthWatchUITests** — last, using explicit
-   `@MainActor` annotations; keep CI's warnings-as-errors gate and run both schemes.
+   `@MainActor` annotations and async lifecycle overrides; keep CI's warnings-as-errors gate and
+   run both schemes.
 
 Keep the existing app/watch isolation settings (`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`;
 app `SWIFT_APPROACHABLE_CONCURRENCY = YES`). Do not add default MainActor isolation to XCTest
 targets. Decide separately whether tests need `SWIFT_APPROACHABLE_CONCURRENCY`; the spike did not
 establish a benefit there.
 
-## Known blockers and risks
+## Follow-ups and residual risks
 
-- AppIntent metadata may not all be convertible to `static let`; confirm each protocol
-  requirement and framework type before changing it. Do not silence with `@preconcurrency` or
+- Future AppIntent metadata should be confirmed against each protocol requirement and framework
+  type before changing it. Do not silence diagnostics with `@preconcurrency` or
   `nonisolated(unsafe)`.
-- `AsyncDeadline`'s generic API and `WatchToday`'s `IOSSession`/`BootstrapResponse` crossing need
-  deliberate Sendable/actor-isolation decisions; they can ripple into callers in the app/watch
-  targets.
-- The 3 production `@unchecked Sendable` classes (`ChatToolbox`, `DeepSeekClient`,
-  `ToolFailureLog`) should be reviewed while touching concurrency. The spike did not treat them
-  as blockers.
+- `AsyncDeadline` now requires a `Sendable` result and a `@Sendable` operation, and
+  `WatchToday`'s session/bootstrap crossing relies on the added `Sendable` conformances; new callers
+  and new API response types need to keep those guarantees.
+- The production `@unchecked Sendable` boundaries now include `ChatToolbox`, `DeepSeekClient`,
+  `ToolFailureLog`, `WatchReplyHandler` and `LiveActivityHandle`; the last two exist because the
+  current WatchConnectivity and ActivityKit SDK types do not declare `Sendable`. Revisit them if
+  Apple adds those annotations.
 - Test annotations must respect XCTestCase's nonisolated lifecycle overrides; default MainActor
   isolation is not a shortcut.
 - No SwiftPM test target exists, so each package module move must be verified through both app
   and watch schemes (and the full test target).
-- Run the implementation after A1c's decomposition as the issue requests; do not mix it with
-  coordinator refactors. The isolated counts suggest a small-to-medium migration, not a rewrite,
-  but re-measure after Core because its public annotations are the shared contract.
+- This ran ahead of A1c at the owner's direction; A1c's new coordinator types must remain
+  Swift-6-ready. The migration is a small-to-medium set of concurrency fixes, not a rewrite.

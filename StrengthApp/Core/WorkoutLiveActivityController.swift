@@ -5,6 +5,22 @@ import StrengthCore
 import UIKit
 import os
 
+/// Carries one ActivityKit handle into its async update/end call. The SDK's `Activity` class does
+/// not declare `Sendable`; the controller still owns the activity on the main actor, and this box
+/// only marks the narrow handoff to ActivityKit's nonisolated async operations. Keep it private to
+/// this controller so the unchecked assertion cannot spread to other code.
+private nonisolated struct LiveActivityHandle: @unchecked Sendable {
+    let activity: Activity<WorkoutActivityAttributes>
+
+    func update(_ content: ActivityContent<WorkoutActivityAttributes.ContentState>) async {
+        await activity.update(content)
+    }
+
+    func end() async {
+        await activity.end(nil, dismissalPolicy: .immediate)
+    }
+}
+
 /// Owns the single workout Live Activity.
 ///
 /// The card is scoped to the training session rather than to one rest: while a rest is open it
@@ -109,7 +125,8 @@ final class WorkoutLiveActivityController: ObservableObject {
         // A card the system still lists means the last recorded reason is stale.
         lastProblem = nil
         for extra in activities.dropFirst() {
-            Task { await extra.end(nil, dismissalPolicy: .immediate) }
+            let handle = LiveActivityHandle(activity: extra)
+            Task { @MainActor in await handle.end() }
         }
         if let state = currentState, state.phase == .resting,
            let end = state.endDate, end <= Date() {
@@ -202,7 +219,8 @@ final class WorkoutLiveActivityController: ObservableObject {
         retryPendingStart = false
         lastProblem = nil
         let content = content(for: state)
-        Task { await current.update(content) }
+        let handle = LiveActivityHandle(activity: current)
+        Task { @MainActor in await handle.update(content) }
         return true
     }
 
@@ -238,7 +256,7 @@ final class WorkoutLiveActivityController: ObservableObject {
         startRequests += 1
         lastStartOutcome = "requested"
         let content = content(for: state)
-        Task { [weak self] in
+        Task { @MainActor [weak self] in
             await Self.closeAll()
             do {
                 let requested = try Activity.request(
@@ -246,7 +264,8 @@ final class WorkoutLiveActivityController: ObservableObject {
                     content: content
                 )
                 guard let self else {
-                    await requested.end(nil, dismissalPolicy: .immediate)
+                    let handle = LiveActivityHandle(activity: requested)
+                    await handle.end()
                     return
                 }
                 self.stored = requested
@@ -260,7 +279,8 @@ final class WorkoutLiveActivityController: ObservableObject {
                 if let pending = self.pendingState {
                     self.pendingState = nil
                     self.currentState = pending
-                    await requested.update(self.content(for: pending))
+                    let handle = LiveActivityHandle(activity: requested)
+                    await handle.update(self.content(for: pending))
                 } else {
                     self.currentState = state
                 }
@@ -301,7 +321,8 @@ final class WorkoutLiveActivityController: ObservableObject {
         )
         currentState = state
         let content = content(for: state)
-        Task { await current.update(content) }
+        let handle = LiveActivityHandle(activity: current)
+        Task { @MainActor in await handle.update(content) }
     }
 
     // MARK: - Ending
@@ -321,7 +342,8 @@ final class WorkoutLiveActivityController: ObservableObject {
         currentState = nil
         retryPendingStart = false
         lastEnd = ("workout \(workoutId)", Date())
-        Task { await current.end(nil, dismissalPolicy: .immediate) }
+        let handle = LiveActivityHandle(activity: current)
+        Task { @MainActor in await handle.end() }
     }
 
     func endAll() {
@@ -349,7 +371,8 @@ final class WorkoutLiveActivityController: ObservableObject {
 
     private static func closeAll() async {
         for activity in Activity<WorkoutActivityAttributes>.activities {
-            await activity.end(nil, dismissalPolicy: .immediate)
+            let handle = LiveActivityHandle(activity: activity)
+            await handle.end()
         }
     }
 

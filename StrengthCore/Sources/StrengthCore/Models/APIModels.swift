@@ -222,7 +222,7 @@ public struct CoachingCue: Codable, Equatable, Sendable {
 /// The Today read for one date: any active workout, the programme header, and the server's
 /// coaching cue and illness episode state. Every block except `date` is optional so that an older
 /// server or an unanchored profile still decodes.
-public struct TodayResponse: Decodable {
+public struct TodayResponse: Decodable, Sendable {
     public let date: String
     /// The server's illness episode state for the day, when it sends one.
     public let illness: IllnessState?
@@ -280,7 +280,7 @@ public struct IllnessState: Decodable, Equatable, Sendable {
 
 /// A page of completed-session summaries. `total`, `limit` and `offset` echo the request, so the
 /// client pages from server counts instead of deriving them.
-public struct HistoryResponse: Decodable {
+public struct HistoryResponse: Decodable, Sendable {
     public let total: Int
     public let limit: Int
     public let offset: Int
@@ -415,7 +415,7 @@ public struct HistoryDetailSet: Decodable, Identifiable {
 }
 
 /// One completed session's summary row in the history list.
-public struct HistorySession: Decodable, Identifiable {
+public struct HistorySession: Decodable, Identifiable, Sendable {
     public let sessionId: String
     public let occurredOn: String
     public let sessionType: String?

@@ -12,8 +12,8 @@ enum SiriPlanSessionType: String, AppEnum {
     case benchAndHinge
     case accessory
 
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Session type")
-    static var caseDisplayRepresentations: [SiriPlanSessionType: DisplayRepresentation] = [
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Session type")
+    static let caseDisplayRepresentations: [SiriPlanSessionType: DisplayRepresentation] = [
         .automatic: "Auto (server decides)",
         .squat: "Squat",
         .hinge: "Hinge",
@@ -41,8 +41,8 @@ enum SiriTopSetStructure: String, AppEnum {
     case required
     case straightSets
 
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Main-lift structure")
-    static var caseDisplayRepresentations: [SiriTopSetStructure: DisplayRepresentation] = [
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Main-lift structure")
+    static let caseDisplayRepresentations: [SiriTopSetStructure: DisplayRepresentation] = [
         .serverDefault: "Server default",
         .preferred: "Prefer top set and back-off",
         .required: "Require top set and back-off",
@@ -65,8 +65,8 @@ enum SiriDeloadChoice: String, AppEnum {
     case deferDecision = "defer"
     case dismiss
 
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Scheduled deload decision")
-    static var caseDisplayRepresentations: [SiriDeloadChoice: DisplayRepresentation] = [
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Scheduled deload decision")
+    static let caseDisplayRepresentations: [SiriDeloadChoice: DisplayRepresentation] = [
         .accept: "Accept",
         .deferDecision: "Defer one prescription",
         .dismiss: "Dismiss for this block",
@@ -196,11 +196,11 @@ private enum ScheduledDeloadResolution {
 /// Answers the server's scheduled-deload question by accepting, deferring, or dismissing it.
 @AppIntent(.tool)
 struct ScheduledDeloadIntent: AppIntent {
-    static var title: LocalizedStringResource = "Decide Scheduled Deload"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Decide Scheduled Deload"
+    static let description = IntentDescription(
         "Accept, defer, or dismiss the scheduled deload decision requested by the server."
     )
-    static var openAppWhenRun = true
+    static let openAppWhenRun = true
 
     @Parameter(title: "Decision", description: "Accept, defer one prescription, or dismiss the scheduled deload.")
     var decision: SiriDeloadChoice?
@@ -362,11 +362,11 @@ struct ScheduledDeloadIntent: AppIntent {
 /// server read back as effective.
 @AppIntent(.tool)
 struct PlanSettingsIntent: AppIntent {
-    static var title: LocalizedStringResource = "Request Workout Settings"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Request Workout Settings"
+    static let description = IntentDescription(
         "Request a workout using only the settings you state, then report the effective settings read back from the server."
     )
-    static var openAppWhenRun = true
+    static let openAppWhenRun = true
 
     @Parameter(title: "Session type", description: "The requested session type.")
     var sessionType: SiriPlanSessionType?
@@ -550,11 +550,11 @@ private enum SubstituteExerciseResolution {
 /// Replaces one unambiguous exercise row in the active workout with another catalogue exercise.
 @AppIntent(.tool)
 struct SubstituteWorkoutExerciseIntent: AppIntent {
-    static var title: LocalizedStringResource = "Substitute Workout Exercise"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Substitute Workout Exercise"
+    static let description = IntentDescription(
         "Replace one unambiguous exercise row in the active workout with another catalogue exercise."
     )
-    static var openAppWhenRun = true
+    static let openAppWhenRun = true
 
     @Parameter(title: "Exercise to replace", description: "The exercise row in the active workout to replace.")
     var fromExercise: ExerciseEntity?
@@ -740,11 +740,11 @@ private enum AddedExerciseResolution {
 /// Adds a named catalogue exercise after one unambiguous row in the active workout.
 @AppIntent(.tool)
 struct AddWorkoutExerciseIntent: AppIntent {
-    static var title: LocalizedStringResource = "Add Workout Exercise"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Add Workout Exercise"
+    static let description = IntentDescription(
         "Add an explicitly named catalogue exercise after one unambiguous row in the active workout."
     )
-    static var openAppWhenRun = true
+    static let openAppWhenRun = true
 
     @Parameter(title: "Exercise", description: "The catalogue exercise to add as extra work.")
     var exercise: ExerciseEntity?

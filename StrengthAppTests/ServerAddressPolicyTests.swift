@@ -8,6 +8,7 @@ import StrengthCore
 /// boundary below was measured on the iOS 27.2 runtime with a probe request: private RFC1918
 /// addresses reach the network layer, while a public address and a Tailscale CGNAT address are
 /// refused with -1022 before a packet is sent.
+@MainActor
 final class ServerAddressPolicyTests: XCTestCase {
     func testPublicHostNameOverHTTPIsBlocked() {
         XCTAssertTrue(ServerAddressPolicy.cleartextIsBlocked("http://odroid.tailnet.ts.net:8000"))

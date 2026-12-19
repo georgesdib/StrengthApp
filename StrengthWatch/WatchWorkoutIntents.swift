@@ -7,8 +7,8 @@ import StrengthIntents
 enum StrengthWorkoutStyle: String, AppEnum {
     case strength
 
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Workout")
-    static var caseDisplayRepresentations: [StrengthWorkoutStyle: DisplayRepresentation] = [
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Workout")
+    static let caseDisplayRepresentations: [StrengthWorkoutStyle: DisplayRepresentation] = [
         .strength: DisplayRepresentation(title: "Strength"),
     ]
 }
@@ -16,11 +16,11 @@ enum StrengthWorkoutStyle: String, AppEnum {
 /// Registers Strength under Settings > Action button > Workout. Apple requires this intent to be
 /// compiled into the watch app, never an AppIntentsExtension.
 struct ActionButtonStartWorkoutIntent: StartWorkoutIntent {
-    static var title: LocalizedStringResource = "Start Workout"
-    static var description = IntentDescription("Start the workout your iPhone has already requested for this watch.")
-    static var openAppWhenRun: Bool = true
+    static let title: LocalizedStringResource = "Start Workout"
+    static let description = IntentDescription("Start the workout your iPhone has already requested for this watch.")
+    static let openAppWhenRun: Bool = true
 
-    static var suggestedWorkouts: [ActionButtonStartWorkoutIntent] = [ActionButtonStartWorkoutIntent()]
+    static let suggestedWorkouts: [ActionButtonStartWorkoutIntent] = [ActionButtonStartWorkoutIntent()]
 
     @Parameter(title: "Workout")
     var workoutStyle: StrengthWorkoutStyle
@@ -63,9 +63,9 @@ struct ActionButtonStartWorkoutIntent: StartWorkoutIntent {
 /// "open the finish screen" behaviour, so this does not finish anything by itself: it brings the
 /// session forward so sRPE can be entered.
 struct ActionButtonOpenFinishIntent: AppIntent {
-    static var title: LocalizedStringResource = "Finish Workout"
-    static var description = IntentDescription("Opens the running workout so you can finish it with sRPE.")
-    static var openAppWhenRun: Bool = true
+    static let title: LocalizedStringResource = "Finish Workout"
+    static let description = IntentDescription("Opens the running workout so you can finish it with sRPE.")
+    static let openAppWhenRun: Bool = true
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {

@@ -174,6 +174,7 @@ private func waitForAcks(
     return acks
 }
 
+@MainActor
 private func waitUntil(
     timeout: TimeInterval = 5,
     _ condition: () -> Bool

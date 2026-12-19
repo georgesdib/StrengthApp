@@ -3,6 +3,13 @@ import Foundation
 import StrengthCore
 import WatchConnectivity
 
+/// Carries the one-shot WatchConnectivity reply handler across the actor hop. `WCSession` hands
+/// the delegate a plain closure it may invoke after the callback returns; the SDK does not yet
+/// annotate that closure as `Sendable`.
+private nonisolated struct WatchReplyHandler: @unchecked Sendable {
+    let call: ([String: Any]) -> Void
+}
+
 /// Receives watch-session activation, context, message and queued-delivery callbacks on the main
 /// actor so the handoff logic can touch `AppModel` without hopping.
 @MainActor
@@ -144,7 +151,11 @@ final class LiveWatchConnectivitySession: NSObject, WatchConnectivitySession, WC
         _ session: WCSession,
         didReceiveApplicationContext applicationContext: [String: Any]
     ) {
-        Task { @MainActor in self.delegate?.watchConnectivityDidReceive(applicationContext) }
+        guard let payload = WatchPayloadCoding.encode(applicationContext) else { return }
+        Task { @MainActor in
+            guard let applicationContext = WatchPayloadCoding.decode(payload) else { return }
+            self.delegate?.watchConnectivityDidReceive(applicationContext)
+        }
     }
 
     nonisolated func session(
@@ -152,15 +163,26 @@ final class LiveWatchConnectivitySession: NSObject, WatchConnectivitySession, WC
         didReceiveMessage message: [String: Any],
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
+        guard let payload = WatchPayloadCoding.encode(message) else {
+            replyHandler(["kind": "unsupported"])
+            return
+        }
+        let reply = WatchReplyHandler(call: replyHandler)
         Task { @MainActor in
+            guard let message = WatchPayloadCoding.decode(payload) else {
+                reply.call(["kind": "unsupported"])
+                return
+            }
             self.delegate?.watchConnectivityDidReceiveMessage(
-                message, replyHandler: replyHandler
+                message, replyHandler: { reply.call($0) }
             )
         }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
+        guard let payload = WatchPayloadCoding.encode(userInfo) else { return }
         Task { @MainActor in
+            guard let userInfo = WatchPayloadCoding.decode(payload) else { return }
             // The workout Live Activity is handled independently of the pairing coordinator: a
             // background launch may not have created the app model yet.
             WatchRestReceiver.shared.handleUserInfo(userInfo)
@@ -186,8 +208,10 @@ final class LiveWatchConnectivitySession: NSObject, WatchConnectivitySession, WC
         let metadata = file.metadata ?? [:]
         guard (metadata["kind"] as? String) == WatchHandoffProtocol.Kind.file else { return }
         guard let copiedURL = Self.copyHandoffFile(file.fileURL) else { return }
+        guard let metadataPayload = WatchPayloadCoding.encode(metadata) else { return }
         Task { @MainActor in
             defer { try? FileManager.default.removeItem(at: copiedURL) }
+            guard let metadata = WatchPayloadCoding.decode(metadataPayload) else { return }
             if let delegate = self.delegate, delegate.isReadyForHandoff {
                 delegate.watchConnectivityDidReceiveFile(copiedURL, metadata: metadata)
             } else {

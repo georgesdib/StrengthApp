@@ -3,7 +3,7 @@ import StrengthCore
 
 /// One completed workout, read from the history list. Presentation only: every value is the
 /// server's, and nothing here recomputes a metric.
-public struct LastWorkoutSummary: Equatable {
+public struct LastWorkoutSummary: Equatable, Sendable {
     public let occurredOn: String
     public let sessionType: String?
     public let durationMin: Double?

@@ -4,6 +4,7 @@ import StrengthCore
 import StrengthIntelligence
 import StrengthIntents
 
+@MainActor
 final class SiriEstimateIntentTests: XCTestCase {
     func testPairsOnlyTheRequestedValidFieldAndKeepsTheAuthoritativeValue() throws {
         let facts = facts(

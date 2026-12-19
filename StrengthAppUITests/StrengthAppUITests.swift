@@ -1,5 +1,6 @@
 import XCTest
 
+@MainActor
 final class StrengthAppUITests: XCTestCase {
     func testPairReadRelaunchAndForgetAgainstTheLiveServer() throws {
         guard LiveConfig.enabled else {

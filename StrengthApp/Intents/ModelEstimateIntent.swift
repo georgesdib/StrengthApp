@@ -11,8 +11,8 @@ enum SiriEstimateField: String, AppEnum {
     case todayPlannedLoad = "today_planned_load"
     case otherEstimate = "other_estimate"
 
-    static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Estimate field")
-    static var caseDisplayRepresentations: [SiriEstimateField: DisplayRepresentation] = [
+    static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Estimate field")
+    static let caseDisplayRepresentations: [SiriEstimateField: DisplayRepresentation] = [
         .estimatedOneRepMax: "e1RM",
         .todayPlannedLoad: "Today's planned load",
         .otherEstimate: "Another estimate (open StrengthApp)",
@@ -137,11 +137,11 @@ struct SiriEstimatePresentation {
 /// value. Estimates never feed back into a prescription.
 @AppIntent(.tool)
 struct ModelEstimateIntent: AppIntent {
-    static var title: LocalizedStringResource = "Model Estimate"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Model Estimate"
+    static let description = IntentDescription(
         "Give a fresh, labelled estimate for e1RM or today's planned load. The server value is shown first; estimates are never used for your plan. Other estimates open StrengthApp."
     )
-    static var openAppWhenRun = true
+    static let openAppWhenRun = true
 
     @Parameter(title: "Field", description: "The type of estimate you are explicitly requesting.")
     var field: SiriEstimateField?

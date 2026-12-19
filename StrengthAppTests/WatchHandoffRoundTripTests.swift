@@ -15,18 +15,18 @@ final class WatchHandoffRoundTripTests: XCTestCase {
     private var clock: Date!
     private let baseURL = "http://home.local:8000"
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         defaultsSuite = "WatchHandoffRoundTrip-\(UUID().uuidString)"
         captureURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("watch-handoff-roundtrip-\(UUID().uuidString).json")
         clock = ServerClock.parse("2026-11-07T16:00:00+00:00")!
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         UserDefaults(suiteName: defaultsSuite)?.removePersistentDomain(forName: defaultsSuite)
         try? FileManager.default.removeItem(at: captureURL)
-        super.tearDown()
+        try await super.tearDown()
     }
 
     func testWatchStartSetFinishRoundTripsThroughThePhoneToTheServer() async throws {

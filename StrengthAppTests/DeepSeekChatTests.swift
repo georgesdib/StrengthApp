@@ -2,8 +2,32 @@ import XCTest
 import StrengthCore
 import StrengthIntelligence
 
+/// Holds the URLProtocol stub's handler behind a lock. `URLProtocol` callbacks run off the test's
+/// actor, so the handler cannot be a plain nonisolated static var in Swift 6.
+private final class MockURLHandler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+
+    var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            storage = newValue
+        }
+    }
+}
+
 private final class MockURLProtocol: URLProtocol {
-    static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+    private static let handlers = MockURLHandler()
+    static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))? {
+        get { handlers.handler }
+        set { handlers.handler = newValue }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }

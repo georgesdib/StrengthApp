@@ -654,9 +654,13 @@ extension WatchSessionController: WCSessionDelegate {
         activationDidCompleteWith activationState: WCSessionActivationState,
         error: Error?
     ) {
+        let context = activationState == .activated ? session.receivedApplicationContext : [:]
+        let payload = WatchPayloadCoding.encode(context)
         Task { @MainActor in
             if activationState == .activated {
-                self.process(session.receivedApplicationContext)
+                if let payload, let context = WatchPayloadCoding.decode(payload) {
+                    self.process(context)
+                }
                 self.sendAcknowledgement()
                 self.flushPendingRest()
                 self.flushPendingStatus()
@@ -671,7 +675,9 @@ extension WatchSessionController: WCSessionDelegate {
         _ session: WCSession,
         didReceiveApplicationContext applicationContext: [String: Any]
     ) {
+        guard let payload = WatchPayloadCoding.encode(applicationContext) else { return }
         Task { @MainActor in
+            guard let applicationContext = WatchPayloadCoding.decode(payload) else { return }
             self.process(applicationContext)
             self.sendAcknowledgement()
         }
@@ -681,7 +687,9 @@ extension WatchSessionController: WCSessionDelegate {
         _ session: WCSession,
         didReceiveUserInfo userInfo: [String: Any] = [:]
     ) {
+        guard let payload = WatchPayloadCoding.encode(userInfo) else { return }
         Task { @MainActor [weak self] in
+            guard let userInfo = WatchPayloadCoding.decode(payload) else { return }
             if let ack = WatchHandoffAck.decode(userInfo) {
                 self?.onHandoffAck?(ack)
                 return

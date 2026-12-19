@@ -11,17 +11,17 @@ final class WatchExecutionEngineTests: XCTestCase {
     private var clock: Date!
     private var store: OfflineCaptureStore!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         fileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("watch-engine-\(UUID().uuidString).json")
         clock = ServerClock.parse("2026-11-07T16:00:00+00:00")!
         store = OfflineCaptureStore(fileURL: fileURL, now: { [unowned self] in self.clock })
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         try? FileManager.default.removeItem(at: fileURL)
-        super.tearDown()
+        try await super.tearDown()
     }
 
     // MARK: - Start
@@ -750,8 +750,9 @@ final class WatchExecutionEngineTests: XCTestCase {
 
         mode.failing = false
         mode.setRequests = 0
-        async let first = engine.flush(session: session())
-        async let second = engine.flush(session: session())
+        let engineSession = session()
+        async let first = engine.flush(session: engineSession)
+        async let second = engine.flush(session: engineSession)
         // Let both flushes reach the blocked set request, then release it.
         for _ in 0..<200 where mode.setRequests == 0 {
             await Task.yield()

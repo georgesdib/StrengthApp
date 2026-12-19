@@ -8,7 +8,7 @@ import os
 /// The seam that produces a non-authoritative estimate from server facts. Estimates never replace
 /// the server's value; they are shown beside it.
 @MainActor
-protocol SiriEstimateModelGenerating {
+protocol SiriEstimateModelGenerating: Sendable {
     var modelName: String { get }
     func generate(facts: SiriEstimateFacts) async throws -> ModelEstimateDraft
 }

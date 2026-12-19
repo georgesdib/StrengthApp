@@ -3,6 +3,22 @@ import Foundation
 import StrengthCore
 import StrengthIntents
 
+private extension AppIntent {
+    /// Presents the recorded-set disambiguation without sending App Intents' non-Sendable choice
+    /// types across an actor boundary. The option and dialog values are created and consumed in
+    /// one nonisolated helper, and only the chosen index returns to the main actor.
+    nonisolated func recordedSetChoiceIndex(for labels: [String]) async throws -> Int? {
+        let options = labels.map {
+            IntentChoiceOption(title: LocalizedStringResource(stringLiteral: $0))
+        }
+        let choice = try await requestChoice(
+            between: options,
+            dialog: IntentDialog(stringLiteral: "Which recorded set do you mean?")
+        )
+        return options.firstIndex(of: choice)
+    }
+}
+
 /// Resolves the active workout an intent may write to, including the durable offline path the
 /// phone is allowed to record into when the server cannot be reached.
 @MainActor
@@ -145,11 +161,11 @@ private enum LogSetInputOutcome {
 /// Records explicitly dictated performed-work values through the app's normal offline-aware path.
 @AppIntent(.tool)
 struct LogSetIntent: AppIntent {
-    static var title: LocalizedStringResource = "Log a Workout Set"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Log a Workout Set"
+    static let description = IntentDescription(
         "Record a set you performed in the active workout using the exercise and values you state."
     )
-    static var openAppWhenRun = true
+    static let openAppWhenRun = true
 
     @Parameter(title: "Exercise", description: "The exercise you performed, selected from your server's exercise catalogue.")
     var exercise: ExerciseEntity?
@@ -347,11 +363,11 @@ private enum CorrectSetTarget {
 /// Corrects one uniquely resolved server set and preserves every field not explicitly changed.
 @AppIntent(.tool)
 struct CorrectSetIntent: AppIntent {
-    static var title: LocalizedStringResource = "Correct a Workout Set"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Correct a Workout Set"
+    static let description = IntentDescription(
         "Correct one set in the active workout by matching it to the server-recorded set and preserving unchanged values."
     )
-    static var openAppWhenRun = true
+    static let openAppWhenRun = true
 
     @Parameter(title: "Exercise", description: "The exercise of the recorded set, if needed to identify it.")
     var exercise: ExerciseEntity?
@@ -496,12 +512,7 @@ struct CorrectSetIntent: AppIntent {
         guard Set(labels).count == labels.count else {
             return .unanswered("Several recorded sets are indistinguishable by the available details. Open StrengthApp and select the set; nothing was changed.")
         }
-        let options = labels.map { IntentChoiceOption(title: LocalizedStringResource(stringLiteral: $0)) }
-        let choice = try await requestChoice(
-            between: options,
-            dialog: IntentDialog(stringLiteral: "Which recorded set do you mean?")
-        )
-        guard let index = options.firstIndex(of: choice) else {
+        guard let index = try await recordedSetChoiceIndex(for: labels) else {
             return .unanswered("No set was selected. Nothing was changed.")
         }
         return .resolved(candidates[index])
@@ -555,11 +566,11 @@ private enum RemoveSetTarget {
 /// Removes only a server-issued set selected from the fresh active-workout response.
 @AppIntent(.tool)
 struct RemoveSetIntent: AppIntent {
-    static var title: LocalizedStringResource = "Remove a Workout Set"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Remove a Workout Set"
+    static let description = IntentDescription(
         "Select and confirm one server-recorded set to remove from the active workout."
     )
-    static var openAppWhenRun = true
+    static let openAppWhenRun = true
 
     @Parameter(title: "Exercise", description: "The exercise of the recorded set, if needed to identify it.")
     var exercise: ExerciseEntity?
@@ -654,12 +665,7 @@ struct RemoveSetIntent: AppIntent {
         guard Set(labels).count == labels.count else {
             return .unanswered("Several recorded sets are indistinguishable by the available details. Open StrengthApp and select the set; nothing was removed.")
         }
-        let options = labels.map { IntentChoiceOption(title: LocalizedStringResource(stringLiteral: $0)) }
-        let choice = try await requestChoice(
-            between: options,
-            dialog: IntentDialog(stringLiteral: "Which recorded set do you mean?")
-        )
-        guard let index = options.firstIndex(of: choice) else {
+        guard let index = try await recordedSetChoiceIndex(for: labels) else {
             return .unanswered("No set was selected. Nothing was removed.")
         }
         return .resolved(candidates[index])
@@ -678,11 +684,11 @@ struct RemoveSetIntent: AppIntent {
 /// Records a dictated 1–5 form rating for a lift present in the active workout.
 @AppIntent(.tool)
 struct RecordFormIntent: AppIntent {
-    static var title: LocalizedStringResource = "Rate Exercise Form"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Rate Exercise Form"
+    static let description = IntentDescription(
         "Record your explicitly stated form rating for an exercise in the active workout."
     )
-    static var openAppWhenRun = true
+    static let openAppWhenRun = true
 
     @Parameter(title: "Exercise", description: "The exercise in the active workout whose form you are rating.")
     var exercise: ExerciseEntity?
@@ -774,11 +780,11 @@ private enum FinishWorkoutInputOutcome {
 /// Completes an active workout only after reading the proposed completion back and confirming it.
 @AppIntent(.tool)
 struct FinishWorkoutIntent: AppIntent {
-    static var title: LocalizedStringResource = "Finish Workout"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Finish Workout"
+    static let description = IntentDescription(
         "Finish the active workout after confirming the session RPE or explicitly marking it not recorded."
     )
-    static var openAppWhenRun = true
+    static let openAppWhenRun = true
 
     @Parameter(
         title: "Session RPE",

@@ -10,17 +10,17 @@ final class Issue14WatchRecoveryTests: XCTestCase {
     private var clock: Date!
     private var store: OfflineCaptureStore!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         fileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("issue14-watch-\(UUID().uuidString).json")
         clock = ServerClock.parse("2026-11-07T16:00:00+00:00")!
         store = OfflineCaptureStore(fileURL: fileURL, now: { [unowned self] in self.clock })
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         try? FileManager.default.removeItem(at: fileURL)
-        super.tearDown()
+        try await super.tearDown()
     }
 
     // MARK: - Relay path recoveries

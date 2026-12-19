@@ -147,6 +147,7 @@ final class TodaySummaryModelTests: XCTestCase {
     }
 }
 
+@MainActor
 final class TodaySummaryConsentTests: XCTestCase {
     /// The on-device model never leaves the phone, so the toggle does not apply to it.
     func testTheOnDeviceModelNeedsNoOffDeviceConsent() {

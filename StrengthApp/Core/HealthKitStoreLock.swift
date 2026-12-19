@@ -7,7 +7,7 @@ import HealthKit
 /// activation, after the unlock.
 enum HealthKitStoreLock {
     /// True when HealthKit refused the query only because the device is locked.
-    static func isLocked(_ error: Error) -> Bool {
+    nonisolated static func isLocked(_ error: Error) -> Bool {
         let nsError = error as NSError
         return nsError.domain == HKErrorDomain
             && HKError.Code(rawValue: nsError.code) == .errorDatabaseInaccessible

@@ -139,6 +139,7 @@ struct WatchSessionSheet: View {
                         .font(.caption2)
                         .foregroundStyle(.red)
                 }
+                WatchConflictReviewButton(execution: execution)
                 WatchSceneNotice(execution: execution)
                 Button("Refresh") {
                     Task { await execution.reconcileNow() }
@@ -274,6 +275,7 @@ struct WatchFinishProgressView: View {
                         .font(.caption2)
                         .foregroundStyle(.red)
                 }
+                WatchConflictReviewButton(execution: execution)
                 WatchSceneNotice(execution: execution)
                 WatchHealthKitStatus(execution: execution)
                 Button("Retry sync") {
@@ -330,6 +332,7 @@ struct WatchFinishedView: View {
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
+                WatchConflictReviewButton(execution: execution)
                 WatchHealthKitStatus(execution: execution)
                 Button("Done") { execution.dismissSummary() }
                     .font(.footnote)
@@ -361,6 +364,7 @@ struct WatchReadOnlyView: View {
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
+                WatchConflictReviewButton(execution: execution)
                 Button("Clear record") { confirmingClear = true }
                     .font(.footnote)
             }

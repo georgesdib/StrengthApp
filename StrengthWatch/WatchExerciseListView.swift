@@ -136,6 +136,7 @@ struct WatchExerciseListView: View {
                         .font(.caption2)
                         .foregroundStyle(.red)
                 }
+                WatchConflictReviewButton(execution: execution)
             }
         }
     }

@@ -156,6 +156,7 @@ final class WatchSessionController: NSObject, ObservableObject {
         let workoutId: String?
         let sessionId: String?
         let pendingCount: Int
+        let conflictCount: Int?
         let phase: String
         let finishAcknowledged: Bool
         let healthKitActive: Bool
@@ -171,6 +172,7 @@ final class WatchSessionController: NSObject, ObservableObject {
             workoutId: status.workoutId,
             sessionId: status.sessionId,
             pendingCount: status.pendingCount,
+            conflictCount: status.conflictCount,
             phase: status.phase,
             finishAcknowledged: status.finishAcknowledged,
             healthKitActive: status.healthKitActive ?? false,

@@ -1153,17 +1153,14 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertNotEqual(engine.workout?.plan?.items.first?.loadKg, 999)
     }
 
-    func testPlanItemMismatchRetriesOffPlanAndKeepsTheSet() async throws {
+    func testRetiredPlanItemMismatchIsATerminalConflict() async throws {
         final class SetCounter { var attempts = 0 }
         let counter = SetCounter()
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/sets") == true {
                 counter.attempts += 1
-                if counter.attempts == 1 {
-                    let body = "{\"error\":\"the plan item changed\",\"code\":\"plan_item_mismatch\"}"
-                    return (409, Data(body.utf8))
-                }
-                return (200, Data(Fixtures.workoutWithSet.utf8))
+                let body = "{\"error\":\"the plan item changed\",\"code\":\"plan_item_mismatch\"}"
+                return (409, Data(body.utf8))
             }
             if request.url?.path.hasSuffix("/execution-events") == true {
                 return (200, Data(Self.eventsAccepted.utf8))
@@ -1177,26 +1174,14 @@ final class WatchExecutionEngineTests: XCTestCase {
         let result = await engine.logSet(entry(setIndex: 1), session: session())
 
         XCTAssertTrue(result.persisted)
-        XCTAssertEqual(result.stop, .allSent)
-        XCTAssertEqual(counter.attempts, 2, "exactly one off-plan retry")
-        XCTAssertEqual(engine.workout?.sets?.count, 1, "the set is preserved")
-        XCTAssertEqual(engine.sessionRecord?.offPlanNoted, true)
-        XCTAssertEqual(engine.pendingCount, 0)
-
-        let eventsRequest = try XCTUnwrap(
-            transport.requests.last { $0.url?.path.hasSuffix("/execution-events") == true }
+        XCTAssertEqual(
+            result.stop,
+            .conflict(code: "plan_item_mismatch", message: "the plan item changed")
         )
-        let object = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: try XCTUnwrap(eventsRequest.httpBody))
-                as? [String: Any]
-        )
-        let events = try XCTUnwrap(object["events"] as? [[String: Any]])
-        let completed = try XCTUnwrap(
-            events.first { ($0["event_type"] as? String) == "set_completed" }
-        )
-        XCTAssertNil(completed["plan_item_index"])
-        let payload = try XCTUnwrap(completed["payload"] as? [String: Any])
-        XCTAssertEqual(payload["original_plan_item_index"] as? Int, 0)
+        XCTAssertEqual(counter.attempts, 1, "the retired code must not be retried")
+        XCTAssertEqual(engine.conflictCount, 1, "the refused set is preserved as a conflict")
+        XCTAssertEqual(engine.pendingCount, 1)
+        XCTAssertEqual(try store.load().operations.first?.lastErrorCode, "plan_item_mismatch")
     }
 
     // MARK: - Selection

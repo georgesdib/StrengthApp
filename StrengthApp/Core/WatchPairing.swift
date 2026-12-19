@@ -256,6 +256,10 @@ final class WatchPairingCoordinator: ObservableObject {
     /// Applied after a relayed watch write so the phone's merged view stays current and a
     /// consumed phone-side plan preview cannot outlive the start that used it.
     var onRelayedWorkout: ((WorkoutDetail) -> Void)?
+    /// Called when the phone's own credential is refused while committing a relayed watch write.
+    /// Relayed execution writes are authorised as the phone, so that 401 is the phone's credential
+    /// failure, never the watch's. The relay reply to the watch is retryable and keeps its work.
+    var onAuthenticationFailure: ((String?) -> Void)?
     /// Called when the watch reports its pending work, so a synced watch can settle an open
     /// reconciliation window instead of leaving it open for the full seven days.
     var onWatchStatus: ((WatchWorkoutStatus) -> Void)?
@@ -1637,12 +1641,36 @@ final class WatchPairingCoordinator: ObservableObject {
             ) {
                 return held
             }
+            let api = error as? APIError
+            // Relayed execution writes use the phone's credential. A 401 here says the phone needs
+            // to pair again, not that the watch token is dead; keep the watch operation retryable
+            // and let the phone's own invalidation path handle its credential. The bootstrap read
+            // is the one relayed operation that carries the watch token, so its 401 stays faithful
+            // and reaches the watch's own credential handling.
+            if request.operation != .bootstrap, let api, api.isAuthenticationFailure {
+                let failure = api.errorDescription
+                Task { @MainActor [weak self] in
+                    self?.onAuthenticationFailure?(failure)
+                }
+                return WatchRelayResponse(
+                    requestId: request.requestId,
+                    ok: false,
+                    errorMessage: message(for: error),
+                    retryable: true,
+                    errorCode: "phone_authentication_required"
+                )
+            }
+            let fields = api?.fields ?? [:]
+            let details = api?.details ?? [:]
             return WatchRelayResponse(
                 requestId: request.requestId,
                 ok: false,
                 errorMessage: message(for: error),
                 retryable: Self.isRetryable(error),
-                errorCode: (error as? APIError)?.code
+                errorCode: api?.code,
+                errorStatus: api?.statusCode,
+                errorFields: fields.isEmpty ? nil : fields,
+                errorDetails: details.isEmpty ? nil : details
             )
         }
     }

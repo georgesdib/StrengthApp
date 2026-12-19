@@ -519,9 +519,10 @@ physical-device acceptance is tracked in
 - **Merge.** The phone merges a relayed set against its committed sets: a colliding
   `(exercise, set_index)` is renumbered after the current maximum in capture order, warm-up
   indexes `>= 1000` stay in their band, and device/plan provenance is retained. No set is rejected.
-  The acknowledged server id is recorded in a per-device `LocalSetMap`. If the watch has to write
-  directly to the server and receives `set_index_conflict`, it reads the active workout, renumbers
-  the queued set the same way, and retries once instead of dropping it.
+  The acknowledged server id is recorded in a per-device `LocalSetMap`. When a watch write is
+  refused with `set_index_conflict`, on the direct path, live relay or durable handoff, the watch
+  reads the active workout, renumbers the queued set the same way, and retries once instead of
+  dropping it.
 - **Late reconciliation.** The phone settles the window through
   `POST /workouts/{id}/reconciliation` when the watch reports nothing left to send. A refused late
   set (`409 reconciliation_window_closed`) remains visible on the device as unsent; the server has
@@ -1043,11 +1044,11 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   A -> B -> A is three operations and the final A applies instead of replaying the first A's
   receipt; a lost-response retry reuses the id stored with the queued operation. Attempted
   phone-local add-sets are no longer rewritten: the edit is refused until the add resolves.
-- **Watch rewrites re-key.** Off-plan and set-index-collision recoveries replace the attempted
-  operation in place with a new operation id, migrating the local-set identity on unattempted
-  telemetry and the session mapping. Telemetry enrichment is frozen into the queued body before
-  the first attempt; sending and handoff no longer add `set_id`. Network-first and offline watch
-  starts use distinct keys because their request bodies differ.
+- **Watch rewrites re-key.** A set-index-collision recovery replaces the attempted operation in
+  place with a new operation id, migrating the local-set identity on unattempted telemetry and the
+  session mapping. Telemetry enrichment is frozen into the queued body before the first attempt;
+  sending and handoff no longer add `set_id`. Network-first and offline watch starts use distinct
+  keys because their request bodies differ.
 - **Targets are not guessed.** An acknowledged add-set records the server set id resolved from
   the new set in the response, filtered by the performed values and origin, with plan item and
   index as tie-breakers. Ambiguous results stay unresolved. The local mapping is stored in the
@@ -1057,6 +1058,34 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   `isOffline` or the conflict summary; a successful read does not hide refused work either. Tests
   in `OfflineIssue16Tests` cover the mid-pass merge, the 409 double, attempted-body immutability,
   fresh correction keys, target resolution and conflict persistence.
+
+## Issue 14 — relay error fidelity and watch conflicts (2026-12-19)
+
+- **Faithful relay errors.** `WatchRelayResponse` and `WatchHandoffAck` carry the server's optional
+  error status, fields and details alongside its code and message. The phone forwards them from
+  `APIError`; the watch reconstructs the typed error instead of a synthetic
+  `.server(400, "relay_failed")`. A legacy phone that sends only a known code still maps to its
+  status (for example `set_index_conflict` to 400 and `workout_not_active` to 409); a reply with
+  neither status nor code keeps the old `relay_failed` fallback. New optional fields leave the
+  wire format and the handoff protocol version unchanged.
+- **One recovery pipeline.** Live-relay failures and durable-handoff rejections feed the same
+  `handleFlushFailure`. A relayed `set_index_conflict` on an add-set is renumbered and resent under
+  a fresh operation id; a 409 finish is settled as server-committed only when the server's
+  `details.status` is `completed`. The retired `plan_consumed` and `plan_item_mismatch` recoveries
+  are gone and surface as conflicts.
+- **Phone-owned relay 401.** Relayed execution writes commit with the phone's credential, so a 401
+  on that path is the phone's auth failure: the phone runs its own invalidation path and returns a
+  retryable reply, and the watch keeps its own credential and operation. A 403 is a permission
+  refusal that keeps the operation pending. The relayed bootstrap read still carries the watch
+  token, so its 401 remains faithful to the watch.
+- **Persisted, counted conflicts.** Conflict operations keep their status and code in the ledger and
+  survive relaunch. `pendingCount` includes unresolved conflicts for the active (or just-finished)
+  workout, and `WatchWorkoutStatus.conflictCount` reports the same count to a new phone; the phone
+  will not settle a reconciliation window while either is nonzero. Conflicts for an older workout
+  stay visible but do not block a new session. `finish()` refuses while blocking conflicts exist.
+  The watch lists each conflict with the server's message and code and offers **Retry** (same
+  operation identity; safe to replay) or **Discard** (after confirmation; removes the local effect
+  and reconciles with the server).
 
 ## Status and accepted limitations
 

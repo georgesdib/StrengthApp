@@ -336,6 +336,13 @@ public struct WatchHandoffAck: Codable, Equatable, Sendable {
     public let held: Bool?
     /// The server's error code for a rejection, when the server provided one.
     public let errorCode: String?
+    /// The HTTP status the server answered with, when known. Optional so mixed-version peers
+    /// still decode and an older phone's code-only rejection keeps the legacy handling.
+    public let errorStatus: Int?
+    /// The server's field-level validation messages, when it sent any.
+    public let errorFields: [String: String]?
+    /// The server's structured error details, when it sent any, bounded by the ack size cap.
+    public let errorDetails: [String: JSONValue]?
     public let errorMessage: String?
     /// The snake_case `WorkoutDetail` from an immediate server commit, when there is one.
     public let result: Data?
@@ -346,6 +353,9 @@ public struct WatchHandoffAck: Codable, Equatable, Sendable {
         status: WatchHandoffAckStatus,
         held: Bool? = nil,
         errorCode: String? = nil,
+        errorStatus: Int? = nil,
+        errorFields: [String: String]? = nil,
+        errorDetails: [String: JSONValue]? = nil,
         errorMessage: String? = nil,
         result: Data? = nil,
         acknowledgedAt: String = ServerClock.encodedISO(Date()),
@@ -356,6 +366,9 @@ public struct WatchHandoffAck: Codable, Equatable, Sendable {
         self.status = status
         self.held = held
         self.errorCode = errorCode
+        self.errorStatus = errorStatus
+        self.errorFields = errorFields
+        self.errorDetails = errorDetails
         self.errorMessage = errorMessage
         self.result = result
         self.acknowledgedAt = acknowledgedAt

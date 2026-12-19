@@ -109,6 +109,17 @@ public enum APIError: LocalizedError, Equatable {
         return nil
     }
 
+    /// The HTTP status behind this failure, when it came from a server response.
+    public var statusCode: Int? {
+        switch self {
+        case .unauthorized: return 401
+        case .forbidden: return 403
+        case .http(let status, _, _): return status
+        case .server(let status, _, _, _, _): return status
+        default: return nil
+        }
+    }
+
     /// Field-specific validation messages, attached to the matching form input instead of
     /// showing one opaque banner.
     public var fields: [String: String] {
@@ -358,6 +369,21 @@ public final class IOSAPIClient {
             let message = response.errorMessage ?? "The phone could not relay the request."
             if response.retryable == true {
                 throw APIError.transport(message)
+            }
+            // A relayed execution write is committed with the phone's credential, so a 401 there
+            // is the phone's auth failure (the phone now reports it retryable). Keep the watch's
+            // own credential out of that decision; only the bootstrap read carries the watch token.
+            if operation != .bootstrap, response.errorStatus == 401 {
+                throw APIError.transport(message)
+            }
+            if response.errorStatus != nil || response.errorCode != nil {
+                throw WatchRemoteError.make(
+                    status: response.errorStatus,
+                    code: response.errorCode,
+                    message: message,
+                    fields: response.errorFields,
+                    details: response.errorDetails
+                )
             }
             throw APIError.server(
                 status: 400,

@@ -160,5 +160,98 @@ final class WatchRelayTests: XCTestCase {
             }
         }
     }
-}
 
+    func testRelayedServerRefusalCarriesStatusFieldsAndDetails() async throws {
+        let relay = RecordingRelay()
+        relay.response = WatchRelayResponse(
+            requestId: "request-1",
+            ok: false,
+            errorMessage: "The workout already ended.",
+            retryable: false,
+            errorCode: "workout_not_active",
+            errorStatus: 409,
+            errorFields: ["status": "required"],
+            errorDetails: ["status": .string("completed")]
+        )
+        let client = IOSAPIClient(transport: StubTransport { _ in (200, Data()) })
+        client.relay = relay
+        client.requiresPhoneRelay = true
+        let session = IOSSession(
+            baseURL: URL(string: "http://home.local:8000")!, token: "watch-token"
+        )
+
+        do {
+            _ = try await client.startWorkout(
+                issuedPlanId: "plan-1", session: session, idempotencyKey: "start-key"
+            )
+            XCTFail("expected the relayed refusal to throw")
+        } catch let error as APIError {
+            guard case let .server(status, code, message, fields, details) = error else {
+                return XCTFail("expected the original server error, got \(error)")
+            }
+            XCTAssertEqual(status, 409)
+            XCTAssertEqual(code, "workout_not_active")
+            XCTAssertEqual(message, "The workout already ended.")
+            XCTAssertEqual(fields, ["status": "required"])
+            XCTAssertEqual(details["status"], .string("completed"))
+        }
+    }
+
+    func testARelayed401FromThePhonesCredentialDoesNotInvalidateTheWatch() async throws {
+        let relay = RecordingRelay()
+        relay.response = WatchRelayResponse(
+            requestId: "request-1",
+            ok: false,
+            errorMessage: "The Home Server rejected this iPhone's credential.",
+            retryable: false,
+            errorStatus: 401
+        )
+        let client = IOSAPIClient(transport: StubTransport { _ in (200, Data()) })
+        client.relay = relay
+        client.requiresPhoneRelay = true
+        let session = IOSSession(
+            baseURL: URL(string: "http://home.local:8000")!, token: "watch-token"
+        )
+
+        do {
+            _ = try await client.startWorkout(
+                issuedPlanId: "plan-1", session: session, idempotencyKey: "start-key"
+            )
+            XCTFail("expected the relayed phone-auth failure to throw")
+        } catch let error as APIError {
+            guard case .transport = error else {
+                return XCTFail("a phone credential failure must stay retryable, got \(error)")
+            }
+        }
+    }
+
+    func testALegacyCodeOnlyRefusalStillCarriesTheServerCode() async throws {
+        let relay = RecordingRelay()
+        relay.response = WatchRelayResponse(
+            requestId: "request-1",
+            ok: false,
+            errorMessage: "That set index is already taken.",
+            retryable: false,
+            errorCode: "set_index_conflict"
+        )
+        let client = IOSAPIClient(transport: StubTransport { _ in (200, Data()) })
+        client.relay = relay
+        client.requiresPhoneRelay = true
+        let session = IOSSession(
+            baseURL: URL(string: "http://home.local:8000")!, token: "watch-token"
+        )
+
+        do {
+            _ = try await client.startWorkout(
+                issuedPlanId: "plan-1", session: session, idempotencyKey: "start-key"
+            )
+            XCTFail("expected the relayed refusal to throw")
+        } catch let error as APIError {
+            guard case let .server(status, code, _, _, _) = error else {
+                return XCTFail("expected a server error, got \(error)")
+            }
+            XCTAssertEqual(status, 400)
+            XCTAssertEqual(code, "set_index_conflict")
+        }
+    }
+}

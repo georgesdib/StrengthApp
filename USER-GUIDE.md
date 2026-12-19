@@ -560,6 +560,11 @@ attempt, so a slow or unreachable iPhone never disables the set controls. The se
 **Saved on watch · N pending** and flushes when the iPhone is reachable again; only a real
 server conflict is reported as an error.
 
+If the server refuses a watch operation, the watch keeps it and shows **Review N unsaved**.
+**Retry** sends the same operation again; **Discard** asks first and removes that unsaved item
+(or restores the server's set for a refused correction or removal). Finishing and the phone's
+settlement wait until the unsaved items are resolved, and the list survives a relaunch.
+
 Requested a workout for the wrong target? The ready card on Today offers **Request another
 workout**, which supersedes the pending plan; a watch only drops the old plan at its next refresh.
 

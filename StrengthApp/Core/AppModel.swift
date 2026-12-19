@@ -1365,6 +1365,9 @@ final class AppModel: ObservableObject {
         watchPairing.onRelayedWorkout = { [weak self] workout in
             self?.adoptRelayedWorkout(workout)
         }
+        watchPairing.onAuthenticationFailure = { [weak self] message in
+            self?.forgetLocally(message: message)
+        }
         watchPairing.onWatchStatus = { [weak self] status in
             Task { @MainActor in
                 await self?.settleWatchReconciliation(status)
@@ -1711,6 +1714,9 @@ final class AppModel: ObservableObject {
             watchPairing.currentWorkout = { [weak self] in self?.activeWorkout }
             watchPairing.onRelayedWorkout = { [weak self] workout in
                 self?.adoptRelayedWorkout(workout)
+            }
+            watchPairing.onAuthenticationFailure = { [weak self] message in
+                self?.forgetLocally(message: message)
             }
             watchPairing.onWatchStatus = { [weak self] status in
                 Task { @MainActor in
@@ -6812,7 +6818,8 @@ final class AppModel: ObservableObject {
               let workout = activeWorkout,
               workout.status == "completed",
               let deviceID = watchPairing.watchDeviceID,
-              status.pendingCount == 0 else {
+              status.pendingCount == 0,
+              !status.hasUnresolvedConflicts else {
             return
         }
         // The watch either finished this workout or has no session at all. A status naming a

@@ -65,6 +65,19 @@ leaves it queued.
 to the relay; a 4xx/5xx response is surfaced unchanged and never retried through the phone. This
 keeps the phone a transport, not a second authority.
 
+## Error fidelity (2026-12-19)
+
+The phone now forwards the server's HTTP status, code, message, field errors and structured
+details in its relay and durable-handoff replies, and the watch reconstructs the typed `APIError`.
+The live relay and handoff rejection paths therefore share the watch's recovery rules: a
+`set_index_conflict` is renumbered and resent, and a 409 finish is treated as committed only when
+the server reports the workout as completed. A relayed 403 remains a permission failure that keeps
+the queued operation. A relayed 401 for an execution write is the phone's credential failure: the
+phone handles its own re-auth and returns a retryable reply, while the watch keeps its own
+credential; only the relayed bootstrap read uses the watch token. Retired legacy codes
+(`plan_consumed`, `plan_item_mismatch`) now stop as visible, resolvable watch conflicts rather than
+being silently rewritten.
+
 ## Security and identity
 
 - The watch token travels only over the encrypted WatchConnectivity session; the phone uses it

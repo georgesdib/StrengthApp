@@ -89,6 +89,23 @@ final class WatchHandoffProtocolTests: XCTestCase {
         XCTAssertEqual(decoded.errorMessage, "The set was removed.")
     }
 
+    func testARejectionAckCarriesStatusFieldsAndDetails() throws {
+        let ack = WatchHandoffAck(
+            operationId: "op-set-1",
+            status: .rejected,
+            errorCode: "workout_not_active",
+            errorStatus: 409,
+            errorFields: ["status": "required"],
+            errorDetails: ["status": .string("completed")],
+            errorMessage: "The workout already ended."
+        )
+        let decoded = try XCTUnwrap(WatchHandoffAck.decode(try XCTUnwrap(ack.message)))
+        XCTAssertEqual(decoded.errorStatus, 409)
+        XCTAssertEqual(decoded.errorFields, ["status": "required"])
+        XCTAssertEqual(decoded.errorDetails?["status"], .string("completed"))
+        XCTAssertEqual(decoded.errorCode, "workout_not_active")
+    }
+
     func testCapabilityRoundTripsThroughUserInfo() throws {
         let capability = WatchHandoffCapability(
             supported: true,

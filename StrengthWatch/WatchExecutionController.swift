@@ -24,6 +24,9 @@ final class WatchExecutionController: ObservableObject {
     @Published private(set) var workout: WorkoutDetail?
     @Published private(set) var rest: RestInterval?
     @Published private(set) var pendingCount = 0
+    /// Unresolved ledger refusals the athlete can review, retry or discard. Kept separate from
+    /// `pendingCount` so a conflict can still be shown after its session was cleared.
+    @Published private(set) var conflicts: [OfflineOperation] = []
     @Published private(set) var completedSetCount = 0
     @Published private(set) var selectedItem: PrescriptionItem?
     /// An addition selected from the list; it has no plan slot but still needs a logging screen.
@@ -844,7 +847,7 @@ final class WatchExecutionController: ObservableObject {
     /// True while the ledger holds any unsent operation, including telemetry and a pending
     /// abandon restored after a relaunch with no active session. Used by Today's retry hint.
     var hasPendingOperations: Bool {
-        pendingCount > 0 || !engine.pending.isEmpty
+        pendingCount > 0 || !engine.pending.isEmpty || !conflicts.isEmpty
     }
 
     /// Opens an exercise from the list. Telemetry starts with the first set, not the tap.
@@ -982,6 +985,15 @@ final class WatchExecutionController: ObservableObject {
         }
         #endif
         await handle(stop)
+        guard engine.sessionRecord?.finish != nil else {
+            // The local conflict gate refused the finish (or it failed before a finish intent was
+            // stored): keep the session live so the athlete can resolve the issue and try again.
+            sync()
+            if case .conflict(let code, let message) = stop {
+                lastError = "\(message) (\(code))"
+            }
+            return
+        }
         if engine.sessionRecord?.finish != nil, let sessionID = engine.sessionRecord?.sessionUUID {
             if let outcome = await WatchSceneAutomation.shared.run(
                 event: "ended", sessionID: sessionID
@@ -1290,6 +1302,30 @@ final class WatchExecutionController: ObservableObject {
         }
     }
 
+    /// Re-queues one conflict after the athlete chooses Retry, then drains the queue.
+    func retryConflict(_ conflict: OfflineOperation) async {
+        guard engine.retryConflict(conflict.operationId) else {
+            sync()
+            return
+        }
+        sync()
+        await flushNow()
+    }
+
+    /// Removes one conflict after confirmation. An authoritative reconcile then restores the
+    /// server's row for a refused correction or removal and refreshes the view.
+    func discardConflict(_ conflict: OfflineOperation) async {
+        guard engine.discardConflict(conflict.operationId) else {
+            sync()
+            return
+        }
+        sync()
+        if currentSession() != nil, engine.workout != nil,
+           engine.phase == .active || engine.phase == .finishing {
+            await reconcileNow()
+        }
+    }
+
     /// The phone just became reachable: flush queued sets immediately instead of waiting for the
     /// retry ladder. reconcileNow flushes first and only fetches the authoritative snapshot after
     /// a clean pass.
@@ -1320,7 +1356,7 @@ final class WatchExecutionController: ObservableObject {
     func applyHandoffAck(_ ack: WatchHandoffAck) async {
         let sessionID = engine.sessionRecord?.sessionUUID
         let wasActiveSession = engine.phase == .active || engine.phase == .finishing
-        let stop = engine.applyHandoffAck(ack)
+        let stop = await engine.applyHandoffAck(ack, session: currentSession())
         switch stop {
         case .retry:
             // The engine cleared the operation's sent mark; sync() schedules the bounded resend.
@@ -1594,6 +1630,7 @@ final class WatchExecutionController: ObservableObject {
         workout = engine.workout
         rest = engine.sessionRecord?.rest
         pendingCount = engine.pendingCount
+        conflicts = engine.conflicts
         completedSetCount = engine.completedSetCount
         selectedItem = engine.selectedItem
         canUndo = engine.canUndoLastSet
@@ -1629,6 +1666,7 @@ final class WatchExecutionController: ObservableObject {
             workoutId: engine.workout?.workoutId,
             sessionId: engine.sessionRecord?.sessionUUID,
             pendingCount: engine.pendingCount,
+            conflictCount: engine.blockingConflictCount,
             phase: String(describing: engine.phase),
             // The wire flag stays commit-only for old phones: a phone-held finish is not
             // acknowledged, and its phase already tells the phone the session finished locally.

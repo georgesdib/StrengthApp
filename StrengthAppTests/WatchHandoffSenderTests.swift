@@ -597,7 +597,7 @@ final class WatchHandoffSenderTests: XCTestCase {
         XCTAssertEqual(stored.lastError, "The set index moved.")
         XCTAssertFalse(stored.isReplayable)
         XCTAssertTrue(engine.pending.isEmpty)
-        XCTAssertEqual(engine.pendingCount, 0)
+        XCTAssertEqual(engine.pendingCount, 1, "the preserved conflict still blocks settlement")
 
         // Rejected work is preserved but never re-sent automatically, even by a forced handoff.
         engine.handoffPendingOperations(force: true)

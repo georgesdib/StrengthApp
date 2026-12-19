@@ -87,6 +87,11 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
     public let localFormId: Int?
     public var state: OfflineOperationState
     public var lastError: String?
+    /// HTTP status of the conflict that stopped this operation, when known. Optional so older
+    /// captures keep decoding and the conflict can still be shown with its server code.
+    public var lastErrorStatus: Int?
+    /// Server error code of the conflict that stopped this operation, when known.
+    public var lastErrorCode: String?
     public var attemptedAt: Date?
     /// Ledger provenance. Optional on a version-1 decode; the store fills them in place.
     public var deviceId: String?
@@ -117,6 +122,8 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
         localFormId: Int? = nil,
         state: OfflineOperationState = .pending,
         lastError: String? = nil,
+        lastErrorStatus: Int? = nil,
+        lastErrorCode: String? = nil,
         attemptedAt: Date? = nil,
         deviceId: String? = nil,
         deviceSeq: Int? = nil,
@@ -133,6 +140,8 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
         self.localFormId = localFormId
         self.state = state
         self.lastError = lastError
+        self.lastErrorStatus = lastErrorStatus
+        self.lastErrorCode = lastErrorCode
         self.attemptedAt = attemptedAt
         self.deviceId = deviceId
         self.deviceSeq = deviceSeq
@@ -1072,6 +1081,8 @@ public final class OfflineCaptureStore {
         operationId: String,
         state: OfflineOperationState,
         error: String? = nil,
+        status: Int? = nil,
+        code: String? = nil,
         attemptedAt: Date? = nil
     ) throws -> OfflineCapture {
         lock.lock()
@@ -1085,6 +1096,8 @@ public final class OfflineCaptureStore {
         capture.operations[index].state = state
         capture.operations[index].ackState = OfflineOperation.ackState(for: state)
         capture.operations[index].lastError = error
+        capture.operations[index].lastErrorStatus = status
+        capture.operations[index].lastErrorCode = code
         if let attemptedAt {
             capture.operations[index].attemptedAt = attemptedAt
         }

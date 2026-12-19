@@ -451,6 +451,60 @@ final class WatchRelayGatewayTests: XCTestCase {
 
     // MARK: Helpers
 
+    func testARelayedPhoneCredentialFailureStaysRetryableAndReportsThePhoneFailure() async throws {
+        let transport = StubTransport { _ in (401, Data()) }
+        let coordinator = makeCoordinator(transport: transport)
+        let probe = AuthProbe()
+        let failed = expectation(description: "phone authentication failure")
+        coordinator.onAuthenticationFailure = { message in
+            probe.messages.append(message ?? "")
+            failed.fulfill()
+        }
+        let request = WatchRelayRequest(
+            operation: .start,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-1",
+            issuedPlanId: "plan-1",
+            idempotencyKey: "watch-start-401"
+        )
+
+        let response = try await sendRelay(request, coordinator: coordinator)
+
+        XCTAssertFalse(response.ok)
+        XCTAssertEqual(response.retryable, true)
+        XCTAssertNil(response.errorStatus, "the phone's 401 is not the watch's credential failure")
+        XCTAssertEqual(response.errorCode, "phone_authentication_required")
+        await fulfillment(of: [failed], timeout: 5)
+        XCTAssertEqual(probe.messages.count, 1)
+    }
+
+    func testARefusedRelayedWriteKeepsTheServerStatusForTheWatch() async throws {
+        let transport = StubTransport { _ in
+            (403, Data(#"{"error":"This watch is read-only.","code":"watch_read_only"}"#.utf8))
+        }
+        let coordinator = makeCoordinator(transport: transport)
+        let probe = AuthProbe()
+        coordinator.onAuthenticationFailure = { _ in probe.messages.append("called") }
+        let request = WatchRelayRequest(
+            operation: .updateSet,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-1",
+            workoutId: "workout-1",
+            idempotencyKey: "watch-update-403",
+            payload: try snakeCaseEncoder().encode(UpdateSetRequest(setId: 1, loadKg: 155))
+        )
+
+        let response = try await sendRelay(request, coordinator: coordinator)
+
+        XCTAssertFalse(response.ok)
+        XCTAssertNotEqual(response.retryable, true)
+        XCTAssertEqual(response.errorStatus, 403)
+        XCTAssertEqual(response.errorCode, "watch_read_only")
+        XCTAssertTrue(probe.messages.isEmpty, "403 is a permission refusal, not credential death")
+    }
+
     private func makeCoordinator(transport: HTTPTransport) -> WatchPairingCoordinator {
         let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
         let coordinator = WatchPairingCoordinator(
@@ -490,6 +544,10 @@ final class WatchRelayGatewayTests: XCTestCase {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         return encoder
+    }
+
+    private final class AuthProbe {
+        var messages: [String] = []
     }
 }
 

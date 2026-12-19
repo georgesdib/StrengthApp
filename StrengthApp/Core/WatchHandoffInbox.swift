@@ -41,6 +41,9 @@ enum WatchHandoffAckFactory {
         return rejected(
             operation.operationId,
             code: response.errorCode,
+            status: response.errorStatus,
+            fields: response.errorFields,
+            details: response.errorDetails,
             message: response.errorMessage
         )
     }
@@ -76,12 +79,18 @@ enum WatchHandoffAckFactory {
     static func rejected(
         _ operationId: String,
         code: String?,
+        status: Int? = nil,
+        fields: [String: String]? = nil,
+        details: [String: JSONValue]? = nil,
         message: String?
     ) -> WatchHandoffAck {
         WatchHandoffAck(
             operationId: operationId,
             status: .rejected,
             errorCode: code,
+            errorStatus: status,
+            errorFields: fields,
+            errorDetails: details,
             errorMessage: message
         )
     }
@@ -97,10 +106,22 @@ enum WatchHandoffAckFactory {
             candidate = candidate.withoutResult()
         }
         if let data = try? JSONEncoder().encode(candidate),
-           data.count > WatchHandoffProtocol.maximumUserInfoBytes / 2,
-           let errorMessage = candidate.errorMessage,
-           errorMessage.count > 512 {
-            candidate = candidate.withErrorMessage(String(errorMessage.prefix(512)))
+           data.count > WatchHandoffProtocol.maximumUserInfoBytes / 2 {
+            if let errorMessage = candidate.errorMessage, errorMessage.count > 512 {
+                candidate = candidate.withErrorMessage(String(errorMessage.prefix(512)))
+            }
+            // Details and fields are useful fidelity but must never make the ack too large to
+            // deliver. Status, code and message travel first; drop details then fields if needed.
+            if candidate.errorDetails != nil,
+               let data = try? JSONEncoder().encode(candidate),
+               data.count > WatchHandoffProtocol.maximumUserInfoBytes / 2 {
+                candidate = candidate.withoutErrorDetails()
+            }
+            if candidate.errorFields != nil,
+               let data = try? JSONEncoder().encode(candidate),
+               data.count > WatchHandoffProtocol.maximumUserInfoBytes / 2 {
+                candidate = candidate.withoutErrorFields()
+            }
         }
         return candidate.message
     }
@@ -135,6 +156,9 @@ private extension WatchHandoffAck {
             status: status,
             held: held,
             errorCode: errorCode,
+            errorStatus: errorStatus,
+            errorFields: errorFields,
+            errorDetails: errorDetails,
             errorMessage: errorMessage,
             result: nil,
             acknowledgedAt: acknowledgedAt,
@@ -149,7 +173,44 @@ private extension WatchHandoffAck {
             status: status,
             held: held,
             errorCode: errorCode,
+            errorStatus: errorStatus,
+            errorFields: errorFields,
+            errorDetails: errorDetails,
             errorMessage: message,
+            result: result,
+            acknowledgedAt: acknowledgedAt,
+            version: version
+        )
+    }
+
+    /// A copy without structured details, keeping status, code and fields.
+    func withoutErrorDetails() -> WatchHandoffAck {
+        WatchHandoffAck(
+            operationId: operationId,
+            status: status,
+            held: held,
+            errorCode: errorCode,
+            errorStatus: errorStatus,
+            errorFields: errorFields,
+            errorDetails: nil,
+            errorMessage: errorMessage,
+            result: result,
+            acknowledgedAt: acknowledgedAt,
+            version: version
+        )
+    }
+
+    /// A copy without field-level validation messages, keeping status, code and details.
+    func withoutErrorFields() -> WatchHandoffAck {
+        WatchHandoffAck(
+            operationId: operationId,
+            status: status,
+            held: held,
+            errorCode: errorCode,
+            errorStatus: errorStatus,
+            errorFields: nil,
+            errorDetails: errorDetails,
+            errorMessage: errorMessage,
             result: result,
             acknowledgedAt: acknowledgedAt,
             version: version

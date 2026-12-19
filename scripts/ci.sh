@@ -45,6 +45,10 @@ done
 # The watch identity and installed-state checks are pure shell; run them before the builds.
 "$SCRIPT_DIR/test-watch-inputs.sh"
 
+# Version and release-tag checks are pure shell too.
+"$SCRIPT_DIR/test-version.sh"
+"$SCRIPT_DIR/version.sh" --check
+
 # Documentation must stay on its shelves; the client check is pure shell.
 "$SCRIPT_DIR/check-docs-taxonomy.sh"
 

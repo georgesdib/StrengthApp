@@ -866,9 +866,7 @@ final class WatchPairingCoordinator: ObservableObject {
             )
             await adopt(minted: minted, manual: true)
         } catch {
-            if !notifyAuthenticationFailure(error) {
-                errorMessage = message(for: error)
-            }
+            report(error)
         }
     }
 
@@ -895,12 +893,10 @@ final class WatchPairingCoordinator: ObservableObject {
         } catch let error as APIError where Self.isNotFound(error) {
             errorMessage = nil
         } catch {
-            if !notifyAuthenticationFailure(error) {
-                // The server may have revoked the watch before its response was lost, or may
-                // still have it active. Either way this iPhone stays closed and retries on
-                // foreground.
-                errorMessage = Self.revocationUnconfirmedMessage
-            }
+            // The server may have revoked the watch before its response was lost, or may still
+            // have it active. Either way this iPhone stays closed and retries on foreground.
+            errorMessage = Self.revocationUnconfirmedMessage
+            notifyAuthenticationFailure(error)
         }
     }
 
@@ -1034,9 +1030,7 @@ final class WatchPairingCoordinator: ObservableObject {
             updatePhase()
         } catch {
             // A foreground check must not create a watch token when the server is unreachable.
-            if !notifyAuthenticationFailure(error) {
-                errorMessage = message(for: error)
-            }
+            report(error)
         }
     }
 
@@ -1061,9 +1055,7 @@ final class WatchPairingCoordinator: ObservableObject {
             guard isActive else { return }
             await adopt(minted: minted, manual: false)
         } catch {
-            if !notifyAuthenticationFailure(error) {
-                errorMessage = message(for: error)
-            }
+            report(error)
         }
     }
 
@@ -2339,6 +2331,11 @@ final class WatchPairingCoordinator: ObservableObject {
 
     /// Report a credential-death error to the app's forget-and-re-pair path; other failures stay
     /// visible in this coordinator's own error message.
+    private func report(_ error: Error) {
+        errorMessage = message(for: error)
+        notifyAuthenticationFailure(error)
+    }
+
     @discardableResult
     private func notifyAuthenticationFailure(_ error: Error) -> Bool {
         guard let api = error as? APIError, api.isAuthenticationFailure else { return false }

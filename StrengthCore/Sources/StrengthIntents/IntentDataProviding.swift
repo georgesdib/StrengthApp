@@ -66,7 +66,7 @@ public struct SiriEstimateFacts: Equatable, Sendable {
 ///
 /// Main-actor bound because the app's API client is: intents hop once with `await`.
 @MainActor
-public protocol IntentDataProviding: AnyObject {
+public protocol IntentDataProviding: AnyObject, Sendable {
     func overview(windowWeeks: Int) async throws -> IntelligenceEnvelope
     func weeklyReview() async throws -> IntelligenceEnvelope
     func progression(exerciseID: String) async throws -> IntelligenceEnvelope

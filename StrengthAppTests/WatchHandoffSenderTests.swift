@@ -1038,6 +1038,7 @@ private final class FakeHandoffTransport: WatchHandoffTransport {
 }
 
 /// A stub phone relay returning canned server payloads by operation kind, for the mixed-pair path.
+@MainActor
 private final class HandoffStubRelay: WatchRelayTransport {
     var payloads: [String: Data] = [:]
     /// Operations the phone takes durable ownership of instead of committing, as a held reply.

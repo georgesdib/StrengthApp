@@ -366,7 +366,7 @@ public enum PrescriptionTopSetIntent: String, Codable, CaseIterable, Sendable {
 }
 
 /// Workout settings sent with a request. The phone chooses an input; the server owns the plan.
-public struct PlanSettings: Codable, Equatable {
+public struct PlanSettings: Codable, Equatable, Sendable {
     public var sessionType: String = "auto"
     public var minimumSession: Bool = false
     public var minimumTargetMinutes: Int?
@@ -430,7 +430,7 @@ public struct PlanRequestAck: Decodable {
 
 /// The server's structured plan failure. `code` is the machine-readable reason and `suggestions`
 /// lists the recovery options the owner can act on, if any.
-public struct PlanErrorBody: Decodable, Equatable {
+public struct PlanErrorBody: Decodable, Equatable, Sendable {
     public let code: String
     public let message: String
     /// Per-session identities and the reason each is unavailable, when the server has them.
@@ -440,7 +440,7 @@ public struct PlanErrorBody: Decodable, Equatable {
 }
 
 /// The authoritative read: status is queued, building, ready, error or none.
-public struct PlansStateResponse: Decodable {
+public struct PlansStateResponse: Decodable, Sendable {
     public let status: String
     public let issuedPlanId: String?
     public let executionId: String?
@@ -666,7 +666,7 @@ public struct PlanProgress: Equatable {
 ///
 /// Local optimistic changes may overlay this view, but acknowledged server
 /// workout and set data remain the source of truth.
-public struct WorkoutDetail: Codable, Identifiable {
+public struct WorkoutDetail: Codable, Identifiable, Sendable {
     public let workoutId: String
     public let prescriptionId: String?
     public let forDate: String?
@@ -871,7 +871,7 @@ public struct WorkoutRepSummary: Codable, Sendable, Equatable {
 }
 
 /// The owner's form-quality rating for one exercise in a workout, with an optional note.
-public struct WorkoutForm: Codable, Identifiable {
+public struct WorkoutForm: Codable, Identifiable, Sendable {
     public let formId: Int?
     public let workoutId: String?
     public let exerciseId: String
@@ -1134,7 +1134,7 @@ public struct ScheduledDeloadDecisionRequest: Encodable, Equatable, Sendable {
 
 /// A start request for an issued plan. `executionId` binds the workout id, and `startedAt` carries
 /// the athlete's recorded start when the start came from a cached plan while offline.
-public struct StartWorkoutRequest: Codable, Equatable {
+public struct StartWorkoutRequest: Codable, Equatable, Sendable {
     public let issuedPlanId: String
     /// The plan's execution identity; it binds the workout id. Omitted by older clients.
     public let executionId: String?
@@ -1163,7 +1163,7 @@ public struct RepVelocity: Codable, Equatable, Sendable, Identifiable {
 
 /// A request to add one performed set, including its attribution to a plan slot and any per-rep
 /// velocities. `originDeviceId` names the capturing device and is validated against the pairing.
-public struct AddSetRequest: Codable, Equatable {
+public struct AddSetRequest: Codable, Equatable, Sendable {
     public let exerciseId: String
     public let loadKg: Double?
     public let reps: Int
@@ -1238,7 +1238,7 @@ public struct AddSetRequest: Codable, Equatable {
 }
 
 /// A form-quality rating for one exercise in a workout.
-public struct FormRatingRequest: Codable, Equatable {
+public struct FormRatingRequest: Codable, Equatable, Sendable {
     public let exerciseId: String
     public let rating: Int
     public let note: String?
@@ -1251,7 +1251,7 @@ public struct FormRatingRequest: Codable, Equatable {
 }
 
 /// A request to remove one set by its server id.
-public struct RemoveSetRequest: Codable, Equatable {
+public struct RemoveSetRequest: Codable, Equatable, Sendable {
     public let setId: Int
 
     public init(setId: Int) {
@@ -1261,7 +1261,7 @@ public struct RemoveSetRequest: Codable, Equatable {
 
 /// One correction to a performed set. The server appends a correction event; the set keeps its
 /// `set_id` and `set_index`, which the merge map and telemetry links depend on.
-public struct UpdateSetRequest: Codable, Equatable {
+public struct UpdateSetRequest: Codable, Equatable, Sendable {
     public let setId: Int
     public let loadKg: Double?
     public let reps: Int?
@@ -1285,7 +1285,7 @@ public struct UpdateSetRequest: Codable, Equatable {
 
 /// A request to finish a workout. `pendingDevices` names devices whose events had not arrived; a
 /// non-empty list opens the server's late-reconciliation window.
-public struct CompleteWorkoutRequest: Codable, Equatable {
+public struct CompleteWorkoutRequest: Codable, Equatable, Sendable {
     public let sessionRpe: Double?
     public let notRecorded: Bool
     public let durationMin: Double?

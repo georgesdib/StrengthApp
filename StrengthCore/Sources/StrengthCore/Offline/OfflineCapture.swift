@@ -6,7 +6,7 @@ import Foundation
 /// render UI, or replay operations. Chunk 3/4 wire those behaviours on top of this contract.
 
 /// The operations an offline workout can queue for replay.
-public enum OfflineOperationKind: String, Codable, CaseIterable {
+public enum OfflineOperationKind: String, Codable, CaseIterable, Sendable {
     case start
     case addSet
     case updateSet
@@ -33,7 +33,7 @@ public enum OfflineOperationKind: String, Codable, CaseIterable {
 }
 
 /// Local sync state of one queued operation; only `pending` is replayable.
-public enum OfflineOperationState: String, Codable {
+public enum OfflineOperationState: String, Codable, Sendable {
     case pending
     case synced
     case failed
@@ -42,7 +42,7 @@ public enum OfflineOperationState: String, Codable {
 }
 
 /// The request body for a queued operation, tagged by the operation kind.
-public enum OfflineOperationBody: Codable, Equatable {
+public enum OfflineOperationBody: Codable, Equatable, Sendable {
     case start(StartWorkoutRequest)
     case addSet(AddSetRequest)
     case updateSet(UpdateSetRequest)
@@ -69,7 +69,7 @@ public enum OfflineOperationBody: Codable, Equatable {
 }
 
 /// Server acknowledgement recorded for one ledger entry, kept separate from the local sync state.
-public enum LedgerAckState: String, Codable, Equatable {
+public enum LedgerAckState: String, Codable, Equatable, Sendable {
     case pending
     case acknowledged
     case failed
@@ -78,7 +78,7 @@ public enum LedgerAckState: String, Codable, Equatable {
 
 /// One durable ledger entry. The v1 capture called this an operation; the fields below make the
 /// ledger contract explicit while remaining optional so a version-1 file still decodes.
-public struct OfflineOperation: Codable, Equatable, Identifiable {
+public struct OfflineOperation: Codable, Equatable, Identifiable, Sendable {
     public let operationId: String
     public let workoutId: String
     public var body: OfflineOperationBody

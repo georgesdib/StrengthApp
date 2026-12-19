@@ -2,6 +2,7 @@ import XCTest
 @testable import StrengthApp
 import StrengthCore
 
+@MainActor
 private final class RecordingRelay: WatchRelayTransport {
     var requests: [WatchRelayRequest] = []
     var response: WatchRelayResponse?

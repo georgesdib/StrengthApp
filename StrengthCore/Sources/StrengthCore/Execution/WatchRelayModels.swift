@@ -374,7 +374,7 @@ public struct WatchHealthUnsaved: Codable, Equatable, Sendable {
 }
 
 /// The phone-side transport that forwards a relayed request to the server.
-public protocol WatchRelayTransport: AnyObject {
+public protocol WatchRelayTransport: AnyObject, Sendable {
     func send(_ request: WatchRelayRequest) async throws -> WatchRelayResponse
 }
 

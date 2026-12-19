@@ -1,7 +1,7 @@
 import Foundation
 
 /// One paired server session: the base URL the owner entered and the Keychain-held token.
-public struct IOSSession: Equatable {
+public struct IOSSession: Equatable, Sendable {
     public let baseURL: URL
     public let token: String
     public let deviceID: String?

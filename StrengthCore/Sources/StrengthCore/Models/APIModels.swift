@@ -25,7 +25,7 @@ public struct PairResponse: Decodable {
 // MARK: - Bootstrap
 
 /// Initial identity, server time, and capability data loaded after pairing.
-public struct BootstrapResponse: Codable, Equatable {
+public struct BootstrapResponse: Codable, Equatable, Sendable {
     public let apiVersion: String
     /// The server's own identity, absent on a server built before it existed.
     public let serverId: String?
@@ -39,7 +39,7 @@ public struct BootstrapResponse: Codable, Equatable {
 /// Additive capability flags reported by the paired server.
 ///
 /// Optional entries must remain optional because older servers may omit them.
-public struct Capabilities: Codable, Equatable {
+public struct Capabilities: Codable, Equatable, Sendable {
     public let prescription: Bool
     public let workoutWrite: Bool
     public let healthkit: Bool

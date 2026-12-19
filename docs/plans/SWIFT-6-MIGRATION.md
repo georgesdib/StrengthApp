@@ -1,8 +1,28 @@
 # Swift 6 language-mode migration (A1d)
 
-**Status:** spike complete 2026-12-19; migration not started. Tracks StrengthApp issue #23.
+**Status:** package modules and StrengthWidgets migrated 2026-12-19; app/watch/tests deferred until after A1c. Tracks StrengthApp issue #23.
 **Base:** `development` at `e4db153`, Xcode 27.3 (27C47), Swift 6.4.4.
-**Scope:** spike only. No source or build-setting changes were retained.
+**Scope:** spike complete; the package modules and widget migration followed the order below. The
+app, watch and test targets remain on Swift 5 and are not part of this change.
+
+## Implementation progress (2026-12-19)
+
+- **StrengthCore, StrengthIntents and StrengthIntelligence are on Swift 6** via per-target
+  `swiftSettings: [.swiftLanguageMode(.v6)]`. **StrengthWidgets** is on Swift 6 via
+  `SWIFT_VERSION = 6.0`.
+- The AppIntent metadata declarations that caused most diagnostics are now `static let`.
+- Concurrency annotations added where the migration required them: `Sendable` on `IOSSession`,
+  the bootstrap/plan/workout models, request and offline-ledger types, execution-event models and
+  HealthKit activity models; `IntentDataProviding` and `WatchRelayTransport` now require
+  `Sendable`; `AsyncDeadline.run` requires a `Sendable` result and a `@Sendable` operation.
+- A few test fakes that conform to the newly Sendable protocols are now `@MainActor`. The test
+  targets themselves remain Swift 5.
+- Verification: a clean `scripts/ci.sh` run passed both schemes with warnings-as-errors and 997
+  tests (4 known simulator skips, 0 failures), with no compiler warnings.
+- **Not started:** StrengthApp, StrengthWatch, StrengthAppTests, StrengthAppUITests and
+  StrengthWatchUITests. The issue's after-A1c sequencing still applies. Re-run the diagnostic
+  matrix for those targets when they start; the isolated-flip counts below predate the new
+  StrengthCore/StrengthIntents concurrency annotations.
 
 ## Method
 

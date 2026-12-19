@@ -482,6 +482,7 @@ private final class AttemptCounter {
     var value = 0
 }
 
+@MainActor
 private final class RecordingRelay: WatchRelayTransport {
     var handler: (WatchRelayRequest) async throws -> WatchRelayResponse = { _ in
         throw APIError.transport("no relay handler")

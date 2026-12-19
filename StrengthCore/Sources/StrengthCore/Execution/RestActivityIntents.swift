@@ -36,8 +36,8 @@ public enum WatchRestPendingStore {
 /// extended or closed at the tap, and the widget re-renders from the persisted end date.
 @available(iOS 17.0, *)
 public struct ExtendRestIntent: LiveActivityIntent {
-    public static var title: LocalizedStringResource = "Add 15 seconds of rest"
-    public static var isDiscoverable: Bool = false
+    public static let title: LocalizedStringResource = "Add 15 seconds of rest"
+    public static let isDiscoverable: Bool = false
 
     public init() {}
 
@@ -52,8 +52,8 @@ public struct ExtendRestIntent: LiveActivityIntent {
 /// The Live Activity button that ends the current rest without finishing the workout.
 @available(iOS 17.0, *)
 public struct SkipRestIntent: LiveActivityIntent {
-    public static var title: LocalizedStringResource = "Skip rest"
-    public static var isDiscoverable: Bool = false
+    public static let title: LocalizedStringResource = "Skip rest"
+    public static let isDiscoverable: Bool = false
 
     public init() {}
 
@@ -96,8 +96,8 @@ public enum WorkoutCardDiagnostics {
 /// nothing.
 @available(iOS 17.0, *)
 public struct StartWorkoutCardIntent: LiveActivityIntent {
-    public static var title: LocalizedStringResource = "Show workout card"
-    public static var isDiscoverable: Bool = false
+    public static let title: LocalizedStringResource = "Show workout card"
+    public static let isDiscoverable: Bool = false
 
     public init() {}
 

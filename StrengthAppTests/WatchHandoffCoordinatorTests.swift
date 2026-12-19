@@ -26,6 +26,7 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
         private(set) var observedVisits: [[ExerciseVisit]] = []
         private(set) var observedRatings: [[ExerciseFormRating]] = []
         private(set) var pushedWorkouts: [(workout: WorkoutDetail, removedSetIds: [Int]?)] = []
+        var pendingMutations: [PendingMutation] = []
         var pushResult = true
 
         func handoffHostConsumeIssuedPreview() {
@@ -63,6 +64,10 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
         func handoffHostPushExecution(workout: WorkoutDetail, removedSetIds: [Int]?) -> Bool {
             pushedWorkouts.append((workout, removedSetIds))
             return pushResult
+        }
+
+        func handoffHostPendingMutations() -> [PendingMutation] {
+            pendingMutations
         }
     }
 
@@ -506,6 +511,78 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
 
         let withConflict = completedStatus(conflictCount: 1)
         await harness.coordinator.settleWatchReconciliation(withConflict)
+        XCTAssertEqual(harness.transport.requests.count, 1)
+    }
+
+    func testHeldOrUnacknowledgedStatusCannotSettleReconciliation() async throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+        harness.host.handoffHostActiveWorkout = workout(Fixtures.workoutCompleted)
+
+        // Dismissing the summary after a phone-held finish publishes nil/0/0.
+        await harness.coordinator.settleWatchReconciliation(
+            completedStatus(workoutId: nil, finishAcknowledged: false)
+        )
+        XCTAssertTrue(harness.transport.requests.isEmpty)
+
+        // An unacknowledged finish for this workout is still not a server commit.
+        await harness.coordinator.settleWatchReconciliation(
+            completedStatus(finishAcknowledged: false)
+        )
+        XCTAssertTrue(harness.transport.requests.isEmpty)
+
+        // Even an odd no-workout status with the flag set names no completed finish to settle.
+        await harness.coordinator.settleWatchReconciliation(
+            completedStatus(workoutId: nil, finishAcknowledged: true)
+        )
+        XCTAssertTrue(harness.transport.requests.isEmpty)
+    }
+
+    func testPhoneOutboxFinishBlocksWatchReconciliationSettlement() async throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+        harness.host.handoffHostActiveWorkout = workout(Fixtures.workoutCompleted)
+        _ = try harness.offline.record(OfflineOperation(
+            operationId: "phone-finish-1",
+            workoutId: "workout-1",
+            body: .completeWorkout(CompleteWorkoutRequest(
+                sessionRpe: 8, notRecorded: false, durationMin: 45, notes: nil
+            )),
+            createdAt: Date()
+        ))
+
+        await harness.coordinator.settleWatchReconciliation(completedStatus())
+
+        XCTAssertTrue(
+            harness.transport.requests.isEmpty,
+            "the phone still owns the finish in its outbox"
+        )
+    }
+
+    func testPhoneJournalEntryBlocksWatchReconciliationSettlement() async throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+        harness.host.handoffHostActiveWorkout = workout(Fixtures.workoutCompleted)
+        harness.host.pendingMutations = [PendingMutation(
+            operationId: "journal-1",
+            deviceId: "device-1",
+            serverURL: FaultTestData.baseURL,
+            kind: .executionChange,
+            targetId: "workout-1",
+            path: "api/ios/v1/workouts/workout-1/execution",
+            bodyData: Data("{}".utf8),
+            createdAt: Date(),
+            state: .conflict
+        )]
+
+        await harness.coordinator.settleWatchReconciliation(completedStatus())
+        XCTAssertTrue(
+            harness.transport.requests.isEmpty,
+            "an unresolved journal entry for the workout gates settlement"
+        )
+
+        harness.host.pendingMutations = []
+        await harness.coordinator.settleWatchReconciliation(completedStatus())
         XCTAssertEqual(harness.transport.requests.count, 1)
     }
 }

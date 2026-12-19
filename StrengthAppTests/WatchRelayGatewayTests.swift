@@ -631,15 +631,84 @@ final class WatchRelayGatewayTests: XCTestCase {
         XCTAssertNil(second.errorStatus)
     }
 
+    func testRelayedStartUpdateRemoveAndAbandonDoNotJournalOnThePhone() async throws {
+        let journalURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("issue34-relay-journal-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        let journal = MutationJournal(fileURL: journalURL)
+        var journalCounts: [Int] = []
+        let transport = StubTransport { _ in
+            journalCounts.append(
+                journal.all(
+                    for: "phone-1", serverURL: "http://home.local:8000"
+                ).count
+            )
+            return (200, Data(Fixtures.workoutWithSet.utf8))
+        }
+        let coordinator = makeCoordinator(transport: transport, journal: journal)
+        let encoder = snakeCaseEncoder()
+        let requests = [
+            WatchRelayRequest(
+                operation: .start,
+                baseURL: "http://home.local:8000",
+                token: "watch-token",
+                deviceID: "watch-1",
+                issuedPlanId: "plan-1",
+                idempotencyKey: "relay-start-\(UUID().uuidString)"
+            ),
+            WatchRelayRequest(
+                operation: .updateSet,
+                baseURL: "http://home.local:8000",
+                token: "watch-token",
+                deviceID: "watch-1",
+                workoutId: "workout-1",
+                idempotencyKey: "relay-update-\(UUID().uuidString)",
+                payload: try encoder.encode(UpdateSetRequest(setId: 1, loadKg: 155))
+            ),
+            WatchRelayRequest(
+                operation: .removeSet,
+                baseURL: "http://home.local:8000",
+                token: "watch-token",
+                deviceID: "watch-1",
+                workoutId: "workout-1",
+                idempotencyKey: "relay-remove-\(UUID().uuidString)",
+                payload: try encoder.encode(RemoveSetRequest(setId: 1))
+            ),
+            WatchRelayRequest(
+                operation: .abandon,
+                baseURL: "http://home.local:8000",
+                token: "watch-token",
+                deviceID: "watch-1",
+                workoutId: "workout-1",
+                idempotencyKey: "relay-abandon-\(UUID().uuidString)"
+            )
+        ]
+
+        for request in requests {
+            let response = try await sendRelay(request, coordinator: coordinator)
+            XCTAssertTrue(response.ok, "\(request.operation) should succeed")
+        }
+
+        XCTAssertEqual(journalCounts.count, requests.count)
+        XCTAssertTrue(
+            journalCounts.allSatisfy { $0 == 0 },
+            "a relayed watch write must not become a second phone journal authority"
+        )
+        XCTAssertTrue(
+            journal.all(for: "phone-1", serverURL: "http://home.local:8000").isEmpty
+        )
+    }
+
     private func makeCoordinator(
         transport: HTTPTransport,
-        link: PairedWatch = FaultTestData.watchLink()
+        link: PairedWatch = FaultTestData.watchLink(),
+        journal: MutationJournal? = nil
     ) -> WatchPairingCoordinator {
         let defaults = UserDefaults(suiteName: "WatchRelayGatewayTests-\(UUID())")!
         let store = PairedStore(defaults: defaults)
         store.watchLink = link
         let coordinator = WatchPairingCoordinator(
-            client: IOSAPIClient(transport: transport),
+            client: IOSAPIClient(transport: transport, journal: journal),
             store: store
         )
         coordinator.updateSession(

@@ -1254,6 +1254,30 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   body and attempted state before its replay, and `Issue34WatchSessionlessCaptureTests` covers a
   committed correction whose relay reply carries no body.
 
+## Issue 34 — journal quarantine and settlement (2026-12-19)
+
+- **A journal conflict gates only its workout.** The drain refreshes and replays the journal, then
+  maps every unresolved (pending or conflicted) entry to the outbox work it can affect. Workout-
+  scoped entries gate that workout; a start entry maps through its issued plan id to the active or
+  queued start for that plan; entries without a workout target (prescription, HealthKit, illness,
+  explanation) gate nothing. Outbox work for another workout still drains. The journal entry stays
+  visible for retry or discard, and resolving or discarding it schedules another drain.
+- **One replay authority per relayed watch write.** Relayed start, correction, removal and abandon
+  now pass `journaling: false` and drop any journal entry for the operation key, matching add-set,
+  form, finish and telemetry. A live relay can no longer leave a second journal copy that retries
+  alongside the watch ledger.
+- **Settlement needs a server-committed finish for this workout.** The watch status must name the
+  completed workout and have `finishAcknowledged == true`, with no pending work or unresolved
+  conflict. The phone also requires its outbox to hold no operation for the workout and its journal
+  to hold no entry for the workout (or its issued plan for a start). A nil-workout `0/0` status,
+  a phone-held finish, or an unreadable watch ledger can no longer close the reconciliation window.
+- **Monotonic status and truthful reporting.** The phone ignores a watch heartbeat older than the
+  latest `updatedAt`. The watch suppresses its status while `restore()` throws, retries the
+  restore on activation, and reports only after it succeeds. The phone-side status comparison and
+  settlement guards, and the drain/journal paths, are covered by `WatchPairingTests`,
+  `WatchHandoffCoordinatorTests`, `WatchRelayGatewayTests` and `Phase2AppModelTests`; the
+  controller is watch-target code compiled with the watch scheme.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

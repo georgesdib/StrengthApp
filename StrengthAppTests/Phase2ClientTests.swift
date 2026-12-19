@@ -2731,6 +2731,31 @@ final class Phase2AppModelTests: XCTestCase {
         )
     }
 
+    /// One queued add-set for a named workout, as the outbox stores it.
+    private func outboxAddSet(
+        workoutId: String,
+        id: String,
+        localSetId: Int,
+        setIndex: Int = 1
+    ) -> OfflineOperation {
+        OfflineOperation(
+            operationId: id,
+            workoutId: workoutId,
+            body: .addSet(AddSetRequest(
+                exerciseId: "competition_squat",
+                loadKg: 140,
+                reps: 3,
+                rir: 2,
+                velocityMps: nil,
+                setIndex: setIndex,
+                planItemIndex: 0
+            )),
+            createdAt: Date(),
+            localSetId: localSetId,
+            deviceId: "device-1"
+        )
+    }
+
     /// A transport that serves a workout already holding server set 1, plus the set-write
     /// endpoints, so a correction and a removal have a real server identity to address.
     private func setEditTransport(
@@ -3466,6 +3491,101 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertNil(
             journal.all(for: "device-1", serverURL: "http://127.0.0.1:8000")
                 .first(where: { $0.operationId == "terminal-op" })
+        )
+    }
+
+    func testConflictedJournalQuarantinesOnlyItsWorkoutOutboxWork() async throws {
+        let journalURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("issue34-journal-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        let journal = MutationJournal(fileURL: journalURL)
+        let conflict = PendingMutation(
+            operationId: "journal-conflict",
+            deviceId: "device-1",
+            serverURL: "http://127.0.0.1:8000",
+            kind: .executionChange,
+            targetId: "workout-1",
+            path: "api/ios/v1/workouts/workout-1/execution",
+            bodyData: Data("{}".utf8),
+            createdAt: Date(),
+            state: .conflict
+        )
+        try journal.record(conflict)
+        let workout2 = Fixtures.workoutWithSet.replacingOccurrences(
+            of: #""workout_id": "workout-1""#, with: #""workout_id": "workout-2""#
+        )
+        let noActiveToday = #"{"date":"2026-11-07","active_workout":null}"#
+        let base = setEditTransport(offline: { false }, today: { noActiveToday })
+        let transport = StubTransport { request in
+            if request.url?.path == "/api/ios/v1/workouts/workout-2/sets" {
+                return (200, Data(workout2.utf8))
+            }
+            return try base.handler(request)
+        }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, journal: journal
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        _ = try model.offline.record(
+            outboxAddSet(workoutId: "workout-1", id: "op-blocked", localSetId: -11)
+        )
+        _ = try model.offline.record(
+            outboxAddSet(workoutId: "workout-2", id: "op-free", localSetId: -12)
+        )
+
+        await model.syncOfflineCapture()
+
+        var sentKeys = transport.requests
+            .filter { $0.url?.path.hasSuffix("/sets") == true }
+            .compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        XCTAssertEqual(sentKeys, ["op-free"], "unrelated workout work still drains")
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.operationId), ["op-blocked"])
+
+        model.discardPendingMutation(conflict)
+        await model.syncOfflineCapture()
+        sentKeys = transport.requests
+            .filter { $0.url?.path.hasSuffix("/sets") == true }
+            .compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        XCTAssertEqual(sentKeys, ["op-free", "op-blocked"])
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+    }
+
+    func testNonWorkoutJournalConflictDoesNotBlockOutboxWork() async throws {
+        let journalURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("issue34-journal-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        let journal = MutationJournal(fileURL: journalURL)
+        try journal.record(PendingMutation(
+            operationId: "non-workout-conflict",
+            deviceId: "device-1",
+            serverURL: "http://127.0.0.1:8000",
+            kind: .prescription,
+            targetId: nil,
+            path: "api/ios/v1/prescriptions",
+            bodyData: Data("{}".utf8),
+            createdAt: Date(),
+            state: .conflict
+        ))
+        let transport = setEditTransport(offline: { false }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, journal: journal
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        _ = try model.offline.record(
+            outboxAddSet(workoutId: "workout-1", id: "op-set", localSetId: -13)
+        )
+
+        await model.syncOfflineCapture()
+
+        let sentKeys = transport.requests
+            .filter { $0.url?.path.hasSuffix("/sets") == true }
+            .compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        XCTAssertEqual(sentKeys, ["op-set"])
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertTrue(
+            model.pendingMutations.contains { $0.operationId == "non-workout-conflict" }
         )
     }
 

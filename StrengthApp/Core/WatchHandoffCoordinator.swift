@@ -36,6 +36,9 @@ protocol WatchHandoffCoordinatorHosting: AnyObject {
         visits: [ExerciseVisit]?,
         ratings: [ExerciseFormRating]?
     )
+    /// Journal entries that still gate settlement for the current session, including preserved
+    /// entries owned by the current server.
+    func handoffHostPendingMutations() -> [PendingMutation]
     /// Push the current execution view and watch ledgers through `watchPairing`.
     func handoffHostPushExecution(workout: WorkoutDetail, removedSetIds: [Int]?) -> Bool
 }
@@ -544,13 +547,26 @@ final class WatchHandoffCoordinator: ObservableObject {
               !status.hasUnresolvedConflicts else {
             return
         }
-        // The watch either finished this workout or has no session at all. A status naming a
-        // different workout must not settle this one.
-        let isThisWorkout = status.workoutId == workout.workoutId
-        let hasNoWorkout = status.workoutId == nil
-        guard (isThisWorkout && status.finishAcknowledged) || hasNoWorkout else {
+        // Settlement is proof of a server-committed finish for this exact workout. A missing
+        // workout id (for example after dismissing the summary while a held finish is still on
+        // the phone) is not proof and must not close the window.
+        guard status.workoutId == workout.workoutId,
+              status.finishAcknowledged else {
             return
         }
+        // The phone may still own the finish or related work in its outbox, and the mutation
+        // journal may still be replaying or holding a conflict. Neither may be bypassed by a
+        // watch that has already finished.
+        let phoneOutbox = offline.currentOutboxOperations()
+        guard !phoneOutbox.contains(where: { $0.workoutId == workout.workoutId }) else { return }
+        let phoneJournal = host.handoffHostPendingMutations()
+        let workoutPlanID = workout.prescriptionId
+        guard !phoneJournal.contains(where: { entry in
+            entry.targetId == workout.workoutId
+                || (entry.kind == .startWorkout
+                    && workoutPlanID != nil
+                    && entry.targetId == workoutPlanID)
+        }) else { return }
         _ = try? await client.reconcileDevice(
             workoutId: workout.workoutId,
             deviceId: deviceID,

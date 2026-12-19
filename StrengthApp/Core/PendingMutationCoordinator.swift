@@ -276,6 +276,9 @@ final class PendingMutationCoordinator: ObservableObject {
     /// Retry every pending journal entry now.
     func retryPendingMutations() async {
         await recoverPendingMutations()
+        if !pendingMutations.contains(where: { $0.state == .pending }) {
+            host?.pendingHostScheduleOfflineDrain()
+        }
     }
     /// Discard every pending journal entry and its optimistic execution-change rows.
     func discardPendingMutations() {
@@ -289,12 +292,14 @@ final class PendingMutationCoordinator: ObservableObject {
         recoveryMessage = nil
         mutationError = nil
         mutationFailureAmbiguous = false
+        host?.pendingHostScheduleOfflineDrain()
     }
     /// Drops one queued plan change without touching the other pending operations.
     func discardPendingMutation(_ entry: PendingMutation) {
         client.discard(entry)
         discardLocalExecutionChanges(for: [entry.operationId])
         refreshPendingMutations()
+        host?.pendingHostScheduleOfflineDrain()
     }
     /// Removes every optimistic change the server refused and restores its execution view.
     func discardRejectedExecutionChanges() async {
@@ -346,6 +351,10 @@ final class PendingMutationCoordinator: ObservableObject {
             try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
             guard !Task.isCancelled else { return }
             await self?.recoverPendingMutations()
+            guard let self else { return }
+            if !self.pendingMutations.contains(where: { $0.state == .pending }) {
+                self.host?.pendingHostScheduleOfflineDrain()
+            }
         }
     }
     /// Resets the journal retry backoff and cancels its pending task.

@@ -1941,13 +1941,21 @@ final class WatchPairingCoordinator: ObservableObject {
               let key = request.idempotencyKey else {
             throw APIError.http(status: 400, message: "start relay is incomplete", fields: [:])
         }
-        let value = try await client.startWorkout(
-            issuedPlanId: issuedPlanId,
-            executionId: startBody?.executionId,
-            startedAt: startBody?.startedAt,
-            session: session,
-            idempotencyKey: key
-        )
+        client.discardPendingOperation(key)
+        let value: WorkoutDetail
+        do {
+            value = try await client.startWorkout(
+                issuedPlanId: issuedPlanId,
+                executionId: startBody?.executionId,
+                startedAt: startBody?.startedAt,
+                session: session,
+                idempotencyKey: key,
+                journaling: false
+            )
+        } catch {
+            client.discardPendingOperation(key)
+            throw error
+        }
         if handoff == nil || shouldAdoptRelayedWorkout(value, operation: .start) {
             onRelayedWorkout?(value)
         }
@@ -2064,7 +2072,8 @@ final class WatchPairingCoordinator: ObservableObject {
                 workoutId: workoutId,
                 body: body,
                 session: session,
-                idempotencyKey: key
+                idempotencyKey: key,
+                journaling: false
             )
         } catch {
             client.discardPendingOperation(key)
@@ -2098,7 +2107,8 @@ final class WatchPairingCoordinator: ObservableObject {
                 workoutId: workoutId,
                 body: body,
                 session: session,
-                idempotencyKey: key
+                idempotencyKey: key,
+                journaling: false
             )
         } catch {
             client.discardPendingOperation(key)
@@ -2162,9 +2172,19 @@ final class WatchPairingCoordinator: ObservableObject {
         guard let workoutId = request.workoutId, let key = request.idempotencyKey else {
             throw APIError.http(status: 400, message: "abandon relay is incomplete", fields: [:])
         }
-        let value = try await client.abandonWorkout(
-            workoutId: workoutId, session: session, idempotencyKey: key
-        )
+        client.discardPendingOperation(key)
+        let value: WorkoutDetail
+        do {
+            value = try await client.abandonWorkout(
+                workoutId: workoutId,
+                session: session,
+                idempotencyKey: key,
+                journaling: false
+            )
+        } catch {
+            client.discardPendingOperation(key)
+            throw error
+        }
         onRelayedWorkout?(value)
         return relaySuccess(request, payload: coders.encode(value))
     }
@@ -2399,6 +2419,14 @@ extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
             return
         }
         if let status = WatchWorkoutStatus.decode(userInfo) {
+            // A delayed or replayed heartbeat must not overwrite a newer report: the phone settles
+            // reconciliation from this status, so an older snapshot could falsely look synced.
+            if let current = watchStatus,
+               let currentDate = ServerClock.parse(current.updatedAt),
+               let incomingDate = ServerClock.parse(status.updatedAt),
+               incomingDate < currentDate {
+                return
+            }
             watchStatus = status
             watchHandoffVersion = status.handoffVersion
             recordWatchBuild(status.build)

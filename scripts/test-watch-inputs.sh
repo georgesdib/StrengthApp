@@ -16,13 +16,45 @@ printf 'let summary = 1\n' > "$root/StrengthCore/Sources/StrengthCore/Intelligen
 printf '// package\n' > "$root/StrengthCore/Package.swift"
 printf '<plist/>\n' > "$root/Support/WatchInfo.plist"
 printf 'entitlements\n' > "$root/Support/StrengthWatch.entitlements"
-cat > "$root/StrengthApp.xcodeproj/project.xcproj" <<'JSON'
-{"targets":[{"name":"StrengthWatch","build-settings":{"WATCHOS_DEPLOYMENT_TARGET":"27.3"}}],"build-settings":{"WATCHOS_DEPLOYMENT_TARGET":"27.2"}}
+# The fixture keeps Xcode's JSON dialect (trailing commas) and carries release metadata.
+write_project() {  # write_project <marketing> <build> <watch stamp> <deployment target>
+  cat > "$root/StrengthApp.xcodeproj/project.xcproj" <<JSON
+{
+  "targets": [
+    {
+      "name": "StrengthWatch",
+      "id": "AAAA",
+      "build-settings": {
+        "MARKETING_VERSION": "$1",
+        "CURRENT_PROJECT_VERSION": "$2",
+        "STRENGTH_WATCH_STAMP": "$3",
+        "WATCHOS_DEPLOYMENT_TARGET": "$4",
+      },
+    },
+  ],
+  "build-settings": {
+    "WATCHOS_DEPLOYMENT_TARGET": "27.2",
+  },
+}
 JSON
+}
+
+write_project 2.2 1 dev 27.3
 
 a=$("$here/watch-build-identity.sh" "$root" Release)
 b=$("$here/watch-build-identity.sh" "$root" Release)
 [[ "$a" == "$b" ]] || fail "watch identity is not deterministic"
+
+# Release metadata must not look like watch content, or every version bump would replace the app.
+write_project 2.3 9 dev2 27.3
+meta=$("$here/watch-build-identity.sh" "$root" Release)
+[[ "$a" == "$meta" ]] || fail "release version metadata changed the watch identity"
+
+# A real watch-specific project setting still moves the identity.
+write_project 2.2 1 dev 27.2
+project=$("$here/watch-build-identity.sh" "$root" Release)
+[[ "$a" != "$project" ]] || fail "a watch project setting did not change the identity"
+write_project 2.2 1 dev 27.3
 
 printf 'let iphone = 1\n' > "$root/iPhoneOnly.swift"
 c=$("$here/watch-build-identity.sh" "$root" Release)
@@ -45,6 +77,9 @@ cat > "$tmp/apps.json" <<'JSON'
 JSON
 [[ "$("$here/watch-installed-state.sh" "$tmp/apps.json" com.example.watch 1.0 1.7)" == "match" ]] || fail "matching installed state not detected"
 [[ "$("$here/watch-installed-state.sh" "$tmp/apps.json" com.example.watch 1.0 1.8)" == "mismatch" ]] || fail "build mismatch not detected"
+[[ "$("$here/watch-installed-state.sh" "$tmp/apps.json" com.example.watch "" 1.7)" == "match" ]] || fail "build match with no expected marketing version not detected"
+[[ "$("$here/watch-installed-state.sh" "$tmp/apps.json" com.example.watch "" 1.8)" == "mismatch" ]] || fail "build mismatch with no expected marketing version not detected"
+[[ "$("$here/watch-installed-state.sh" "$tmp/apps.json" com.example.watch 2.2 1.7)" == "mismatch" ]] || fail "marketing version mismatch not detected when supplied"
 [[ "$("$here/watch-installed-state.sh" "$tmp/apps.json" com.example.other 1.0 1.7)" == "missing" ]] || fail "missing app not detected"
 cat > "$tmp/apps-unknown.json" <<'JSON'
 {"result":{"apps":[{"bundleIdentifier":"com.example.watch","shortVersionString":"1.0"}]}}

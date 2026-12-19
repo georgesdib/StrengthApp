@@ -258,20 +258,23 @@ fi
 # An install replaces the watch app, and a replacement clears its HealthKit authorisation. Skip
 # when the built bundle and the watch content identity are already installed, so the athlete pays
 # that re-grant only when the watch code actually changed. FORCE=1 reinstalls on purpose (a
-# re-paired watch needs it). The identity deliberately ignores phone-only StrengthCore files, so
-# a phone-only rebuild can reuse the installed watch app instead of replacing it.
+# re-paired watch needs it). The identity deliberately ignores phone-only StrengthCore files and
+# release version metadata, so a phone-only or version-only rebuild can reuse the installed watch
+# app instead of replacing it.
 WATCH_STATE_FILE="$PWD/.build/installed-watch-${WATCH_UDID}.stamp"
 bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist" 2>/dev/null || true)
-bundle_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist" 2>/dev/null || true)
 bundle_build=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist" 2>/dev/null || true)
 
 # The local state file is not proof of installation: the app can be uninstalled or the watch
 # erased. Ask CoreDevice what is actually installed. "unknown" is conservative and installs.
+# The skip check compares the monotonic build number, not the marketing version: a release version
+# bump alone does not change watch content and must not replace the app (a replacement clears the
+# watch's HealthKit authorisation).
 installed_state="unknown"
 if [[ -n "$bundle_id" && -n "$bundle_build" ]]; then
   installed_apps=$(mktemp)
   if xcrun devicectl device info --timeout 15 apps --device "$WATCH_UDID" --json-output "$installed_apps" >/dev/null 2>&1; then
-    installed_state=$(scripts/watch-installed-state.sh "$installed_apps" "$bundle_id" "$bundle_version" "$bundle_build")
+    installed_state=$(scripts/watch-installed-state.sh "$installed_apps" "$bundle_id" "" "$bundle_build")
   fi
   rm -f "$installed_apps"
 fi

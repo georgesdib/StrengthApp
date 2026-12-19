@@ -2,8 +2,8 @@
 # Deterministic identity for the watch bundle.
 #
 # Hashes only watch build inputs. An iPhone-only source or project change must leave this
-# value unchanged; a watch source, resource, dependency, entitlement or watch-specific project
-# setting change must move it. No git commit identity and no clock are part of the hash.
+# value unchanged; a watch source, resource, dependency, entitlement or non-version watch-specific
+# project setting change must move it. No git commit identity and no clock are part of the hash.
 #
 # Usage: scripts/watch-build-identity.sh [repo-root] [configuration]
 set -euo pipefail
@@ -15,6 +15,7 @@ python3 - "$root" "$configuration" <<'PY'
 import hashlib
 import json
 import os
+import re
 import sys
 
 root, configuration = sys.argv[1], sys.argv[2]
@@ -29,27 +30,52 @@ def add(label: str, value: str) -> None:
 
 # Watch-specific project settings only. The new project file is one JSON document for every
 # target, so hashing the file would let iPhone-only settings invalidate the watch.
+#
+# Xcode 27's project format is JSON with trailing commas, so it is normalised before parsing; a
+# malformed project is an error rather than a silently ignored input.
+#
+# Release metadata is not watch content. A MARKETING_VERSION bump (or build/stamp override) must
+# not replace the watch app and clear its HealthKit authorisation, so those keys are removed from
+# the hashed target settings.
+version_settings = {
+    "MARKETING_VERSION",
+    "CURRENT_PROJECT_VERSION",
+    "STRENGTH_WATCH_STAMP",
+    "STRENGTH_BUILD_STAMP",
+}
 project_path = os.path.join(root, "StrengthApp.xcodeproj", "project.xcproj")
 try:
     with open(project_path, encoding="utf-8") as handle:
-        project = json.load(handle)
-except (OSError, ValueError):
-    add("project", "missing-or-invalid")
-else:
-    target = next(
-        (item for item in project.get("targets") or []
-         if item.get("name") == "StrengthWatch"),
-        None,
-    )
-    project_settings = project.get("build-settings") or {}
-    watch_settings = {
-        key: value for key, value in project_settings.items()
-        if key.startswith("WATCHOS_") or key == "SUPPORTED_PLATFORMS"
-    }
-    add("project", json.dumps(
-        {"target": target, "project": watch_settings},
-        sort_keys=True, separators=(",", ":"),
-    ))
+        raw_project = handle.read()
+except OSError as error:
+    raise SystemExit(f"error: cannot read {project_path}: {error}")
+raw_project = re.sub(r",(\s*})", r"\1", raw_project)
+raw_project = re.sub(r",(\s*])", r"\1", raw_project)
+try:
+    project = json.loads(raw_project)
+except ValueError as error:
+    raise SystemExit(f"error: {project_path} is not readable as Xcode JSON: {error}")
+target = next(
+    (item for item in project.get("targets") or []
+     if item.get("name") == "StrengthWatch"),
+    None,
+)
+if target is None:
+    raise SystemExit(f"error: {project_path} has no StrengthWatch target")
+target = dict(target)
+target["build-settings"] = {
+    key: value for key, value in (target.get("build-settings") or {}).items()
+    if key not in version_settings
+}
+project_settings = project.get("build-settings") or {}
+watch_settings = {
+    key: value for key, value in project_settings.items()
+    if key.startswith("WATCHOS_") or key == "SUPPORTED_PLATFORMS"
+}
+add("project", json.dumps(
+    {"target": target, "project": watch_settings},
+    sort_keys=True, separators=(",", ":"),
+))
 
 watch_roots = [
     os.path.join(root, "StrengthWatch"),

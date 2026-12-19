@@ -65,6 +65,14 @@ and the drain scheduling, and supplies `PendingMutationCoordinatorHosting`. `Tod
 `ActiveWorkoutView`, `ExerciseWorkoutView` and `PrescriptionPreviewView` observe `model.mutations`
 directly; intents and tests use the read-only AppModel facades.
 
+**As landed in #30:** `WatchHandoffCoordinator` owns the durable watch handoff receiver and
+per-kind hold paths, outbox provenance/attempt marking, revoked-watch quarantine, watch status
+reconciliation, pending-device reporting and execution push. It holds no `OfflineCaptureStore`,
+owns no `@Published` property and is not observed by a view; `AppModel` keeps the active workout,
+plan, exercise, health and session state, supplies `WatchHandoffCoordinatorHosting`, and forwards
+its watch callbacks and push call sites to `AppModel.watchHandoff`. The decision lock's
+reload-before-decide helpers remain on `OfflineCaptureCoordinator`.
+
 ## Capture-store ownership
 
 **Decision.** The offline capture coordinator (#28) is the sole owner of the `OfflineCaptureStore`
@@ -117,7 +125,10 @@ on the `AppModel` side:
 `AppModel.offlineStore` is deleted and remaining capture mutations use the coordinator's
 store-private transaction API until #30–#31 move them. **As landed in #29:** the pending-mutation
 coordinator records phone operations through that same transaction API; it holds no
-`OfflineCaptureStore` and adds no second store writer.
+`OfflineCaptureStore` and adds no second store writer. **As landed in #30:**
+`WatchHandoffCoordinator` performs every handoff outbox read/write through the capture
+coordinator's transaction API and the reload-before-decide seam; it holds no store and adds no
+second phone writer. `AppModel`'s remaining drain slice (#31) still uses the same seam.
 
 ## Swift 6 isolation
 
@@ -160,7 +171,7 @@ reconciled with the slices under #22.
 
 ## Status
 
-Accepted 2026-12-19 for #22 (#26). #27 landed as the pilot and #28 as the capture/recovery slice
-and #29 as the pending-mutation slice on 2026-12-19; the pattern held and #30 onwards follow this
-record. This record itself changes no production code; the landed implementation and ownership
-split are recorded in `OFFLINE-EXECUTION.md`.
+Accepted 2026-12-19 for #22 (#26). #27 landed as the pilot and #28 as the capture/recovery slice,
+#29 as the pending-mutation slice and #30 as the watch handoff slice on 2026-12-19; the pattern
+held and #31 onwards follow this record. This record itself changes no production code; the
+landed implementation and ownership split are recorded in `OFFLINE-EXECUTION.md`.

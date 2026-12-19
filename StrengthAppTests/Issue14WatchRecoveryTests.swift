@@ -38,7 +38,7 @@ final class Issue14WatchRecoveryTests: XCTestCase {
                     return WatchRelayResponse(
                         requestId: request.requestId,
                         ok: false,
-                        errorMessage: "That set index is already taken.",
+                        errorMessage: "set_index_conflict: a different set already uses this exercise and index",
                         retryable: false,
                         errorCode: "set_index_conflict",
                         errorStatus: 400
@@ -78,6 +78,70 @@ final class Issue14WatchRecoveryTests: XCTestCase {
         XCTAssertEqual(engine.pendingCount, 0, "the renumbered set and its telemetry are acknowledged")
         let addSetRequests = relay.requests.filter { $0.operation == .addSet }
         XCTAssertEqual(addSetRequests.count, 2, "the collision is repaired through the live relay")
+        let retried = try JSONDecoder.snakeCase.decode(
+            AddSetRequest.self, from: try XCTUnwrap(addSetRequests.last?.payload)
+        )
+        XCTAssertEqual(retried.setIndex, 2)
+    }
+
+    func testLegacyValidationFailedSetIndexConflictAlsoRenumbersAndResends() async throws {
+        let attempts = AttemptCounter()
+        let relay = RecordingRelay()
+        relay.handler = { request in
+            switch request.operation {
+            case .start:
+                return try self.relaySuccess(request, workout: try self.workout())
+            case .addSet:
+                attempts.value += 1
+                if attempts.value == 1 {
+                    return WatchRelayResponse(
+                        requestId: request.requestId,
+                        ok: false,
+                        errorMessage: "set_index_conflict: a different set already uses this exercise and index",
+                        retryable: false,
+                        errorCode: "validation_failed",
+                        errorStatus: 400
+                    )
+                }
+                return try self.relaySuccess(
+                    request,
+                    workout: try self.workout(sets: [try self.set(id: 2, index: 2)])
+                )
+            case .executionEvents:
+                return WatchRelayResponse(
+                    requestId: request.requestId,
+                    ok: true,
+                    payload: Data(Self.eventsAccepted.utf8)
+                )
+            default:
+                throw APIError.transport("unexpected relay operation \(request.operation)")
+            }
+        }
+        let transport = StubTransport { request in
+            if request.url?.path == "/api/ios/v1/today" {
+                return (
+                    200,
+                    try self.todayData(
+                        workout: try self.workout(sets: [try self.set(id: 1, index: 1)])
+                    )
+                )
+            }
+            return (404, Data())
+        }
+        let engine = makeEngine(transport: transport, relay: relay)
+        engine.cachedPlan = try planCache()
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        try engine.selectItem(0)
+
+        let result = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertTrue(result.persisted)
+        XCTAssertEqual(result.stop, .allSent)
+        XCTAssertTrue(engine.conflicts.isEmpty)
+        XCTAssertEqual(engine.pendingCount, 0)
+        let addSetRequests = relay.requests.filter { $0.operation == .addSet }
+        XCTAssertEqual(addSetRequests.count, 2, "the legacy shape is still recovered")
         let retried = try JSONDecoder.snakeCase.decode(
             AddSetRequest.self, from: try XCTUnwrap(addSetRequests.last?.payload)
         )

@@ -3785,10 +3785,14 @@ public final class WatchExecutionEngine {
 
     private func isSetIndexConflict(_ error: Error) -> Bool {
         guard let api = error as? APIError,
-              case .server(let status, let code, _, _, _) = api else {
+              case .server(let status, let code, let message, _, _) = api else {
             return false
         }
-        return status == 400 && code == "set_index_conflict"
+        guard status == 400 else { return false }
+        if code == "set_index_conflict" { return true }
+        // Servers before the structured code reported the collision as a validation failure
+        // whose text starts with the conflict reason. Accept both while either side upgrades.
+        return code == "validation_failed" && message.hasPrefix("set_index_conflict")
     }
 
     /// True when a finish was refused because the server already holds a completed workout.

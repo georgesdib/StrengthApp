@@ -577,7 +577,7 @@ final class FaultServerTransport: HTTPTransport {
                 if samePayload {
                     return (200, try encoder.encode(current))
                 }
-                let conflict = #"{"error":"set_index_conflict: a different set already uses this exercise and index","code":"validation_failed"}"#
+                let conflict = #"{"error":"set_index_conflict: a different set already uses this exercise and index","code":"set_index_conflict"}"#
                 return (400, Data(conflict.utf8))
             }
             let set = WorkoutSet(

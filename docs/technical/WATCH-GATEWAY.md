@@ -86,7 +86,9 @@ The phone now forwards the server's HTTP status, code, message, field errors and
 details in its relay and durable-handoff replies, and the watch reconstructs the typed `APIError`.
 The live relay and handoff rejection paths therefore share the watch's recovery rules: a
 `set_index_conflict` is renumbered and resent, and a 409 finish is treated as committed only when
-the server reports the workout as completed. A relayed 403 remains a permission failure that keeps
+the server reports the workout as completed. The server sends the conflict as
+`400 set_index_conflict`; the watch also accepts the legacy `400 validation_failed` envelope
+whose message starts with `set_index_conflict`. A relayed 403 remains a permission failure that keeps
 the queued operation. A relayed 401 for an execution write is the phone's credential failure: the
 phone handles its own re-auth and returns a retryable reply, while the watch keeps its own
 credential. A relayed bootstrap 401 is now the same phone-credential failure, because the phone

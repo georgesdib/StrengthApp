@@ -1154,14 +1154,17 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertNotEqual(engine.workout?.plan?.items.first?.loadKg, 999)
     }
 
-    func testRetiredPlanItemMismatchIsATerminalConflict() async throws {
+    func testLegacyPlanItemMismatchRetriesOffPlanAndKeepsTheSet() async throws {
         final class SetCounter { var attempts = 0 }
         let counter = SetCounter()
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/sets") == true {
                 counter.attempts += 1
-                let body = "{\"error\":\"the plan item changed\",\"code\":\"plan_item_mismatch\"}"
-                return (409, Data(body.utf8))
+                if counter.attempts == 1 {
+                    let body = "{\"error\":\"the plan item changed\",\"code\":\"plan_item_mismatch\"}"
+                    return (409, Data(body.utf8))
+                }
+                return (200, Data(Fixtures.workoutWithSet.utf8))
             }
             if request.url?.path.hasSuffix("/execution-events") == true {
                 return (200, Data(Self.eventsAccepted.utf8))
@@ -1175,14 +1178,120 @@ final class WatchExecutionEngineTests: XCTestCase {
         let result = await engine.logSet(entry(setIndex: 1), session: session())
 
         XCTAssertTrue(result.persisted)
-        XCTAssertEqual(
-            result.stop,
-            .conflict(code: "plan_item_mismatch", message: "the plan item changed")
+        XCTAssertEqual(result.stop, .allSent)
+        XCTAssertEqual(counter.attempts, 2, "exactly one off-plan retry")
+        XCTAssertEqual(engine.workout?.sets?.count, 1, "the set is preserved")
+        XCTAssertEqual(engine.sessionRecord?.offPlanNoted, true)
+        XCTAssertEqual(engine.pendingCount, 0)
+
+        let eventsRequest = try XCTUnwrap(
+            transport.requests.last { $0.url?.path.hasSuffix("/execution-events") == true }
         )
-        XCTAssertEqual(counter.attempts, 1, "the retired code must not be retried")
-        XCTAssertEqual(engine.conflictCount, 1, "the refused set is preserved as a conflict")
-        XCTAssertEqual(engine.pendingCount, 1)
-        XCTAssertEqual(try store.load().operations.first?.lastErrorCode, "plan_item_mismatch")
+        let object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try XCTUnwrap(eventsRequest.httpBody))
+                as? [String: Any]
+        )
+        let events = try XCTUnwrap(object["events"] as? [[String: Any]])
+        let completed = try XCTUnwrap(
+            events.first { ($0["event_type"] as? String) == "set_completed" }
+        )
+        XCTAssertNil(completed["plan_item_index"])
+        let payload = try XCTUnwrap(completed["payload"] as? [String: Any])
+        XCTAssertEqual(payload["original_plan_item_index"] as? Int, 0)
+    }
+
+    func testPlanConsumedStartReplayKeepsTheSessionAndSendsQueuedSets() async throws {
+        final class Counter { var starts = 0; var sets = 0 }
+        let counter = Counter()
+        let transport = AsyncStubTransport { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/workouts") {
+                counter.starts += 1
+                let body = #"{"error":"issued plan has already been used","code":"plan_consumed","details":{"workout_id":"workout-1","status":"completed"}}"#
+                return (410, Data(body.utf8))
+            }
+            if path.hasSuffix("/sets") {
+                counter.sets += 1
+                return (200, Data(Fixtures.workoutWithSet.utf8))
+            }
+            if path.hasSuffix("/execution-events") {
+                return (200, Data(Self.eventsAccepted.utf8))
+            }
+            return (404, Data())
+        }
+        let engine = makeEngine(transport: transport)
+        engine.cachedPlan = cachedPlan()
+
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        try engine.selectItem(0)
+        let result = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertTrue(result.persisted)
+        XCTAssertEqual(result.stop, .allSent)
+        XCTAssertEqual(counter.starts, 1)
+        XCTAssertEqual(counter.sets, 1)
+        XCTAssertEqual(engine.phase, .active)
+        XCTAssertNotNil(engine.sessionRecord)
+        XCTAssertEqual(engine.workout?.sets?.count, 1)
+        XCTAssertTrue(engine.conflicts.isEmpty)
+    }
+
+    func testRetriedStartSuccessRecreatesTheSessionAndDrainsQueuedSets() async throws {
+        final class Counter { var starts = 0; var sets = 0 }
+        let counter = Counter()
+        let transport = AsyncStubTransport { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/workouts") {
+                counter.starts += 1
+                if counter.starts == 1 { return (500, Data()) }
+                if counter.starts == 2 {
+                    return (
+                        410,
+                        Data(#"{"error":"issued plan expired","code":"plan_expired"}"#.utf8)
+                    )
+                }
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            if path.hasSuffix("/sets") {
+                counter.sets += 1
+                return (200, Data(Fixtures.workoutWithSet.utf8))
+            }
+            if path.hasSuffix("/execution-events") {
+                return (200, Data(Self.eventsAccepted.utf8))
+            }
+            return (404, Data())
+        }
+        let engine = makeEngine(transport: transport)
+        engine.cachedPlan = cachedPlan()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        try engine.selectItem(0)
+
+        let queued = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertTrue(queued.persisted)
+        XCTAssertEqual(engine.phase, .ready)
+        XCTAssertNil(engine.sessionRecord)
+        XCTAssertNil(engine.workout)
+        let startConflict = try XCTUnwrap(engine.conflicts.first { $0.kind == .start })
+        XCTAssertTrue(engine.retryConflict(startConflict.operationId))
+        let retried = try XCTUnwrap(
+            try store.load().operations.first { $0.operationId == startConflict.operationId }
+        )
+        XCTAssertEqual(retried.retryAdoptsStartReceipt, true)
+
+        try engine.restore()
+        let stop = await engine.flush(session: session())
+
+        XCTAssertEqual(stop, .allSent)
+        XCTAssertEqual(counter.starts, 3)
+        XCTAssertGreaterThanOrEqual(counter.sets, 1)
+        XCTAssertEqual(engine.phase, .active)
+        XCTAssertNotNil(engine.sessionRecord)
+        XCTAssertEqual(engine.workout?.workoutId, "workout-1")
+        XCTAssertEqual(engine.workout?.sets?.count, 1)
+        XCTAssertEqual(engine.pendingCount, 0)
+        XCTAssertTrue(engine.conflicts.isEmpty)
     }
 
     // MARK: - Selection
@@ -1471,6 +1580,32 @@ final class WatchExecutionEngineTests: XCTestCase {
             client: IOSAPIClient(transport: transport),
             store: store,
             now: { [unowned self] in self.clock }
+        )
+    }
+
+    /// A valid local-first plan cache bound to the shared workout fixture's execution id.
+    private func cachedPlan() -> WatchPlanCache {
+        let plan = PrescriptionPlan(
+            forDate: "2026-11-07",
+            sessionType: "squat",
+            sessionLabel: "Squat",
+            items: [
+                PrescriptionItem(
+                    orderIndex: 0, exerciseId: "competition_squat", sets: 3,
+                    repsLow: 5, repsHigh: 5, loadKg: 140, loadBasis: "external",
+                    rirTarget: 2, effortModel: "rir", refs: nil, restS: 180,
+                    essential: true
+                )
+            ],
+            warnings: nil, issues: nil
+        )
+        return WatchPlanCache(
+            issuedPlanId: "plan-1",
+            executionId: "workout-1",
+            forDate: "2026-11-07",
+            sessionType: "squat",
+            expiresAt: "2026-11-07T17:00:00Z",
+            plan: plan
         )
     }
 

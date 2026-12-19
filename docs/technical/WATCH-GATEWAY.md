@@ -86,16 +86,22 @@ The phone now forwards the server's HTTP status, code, message, field errors and
 details in its relay and durable-handoff replies, and the watch reconstructs the typed `APIError`.
 The live relay and handoff rejection paths therefore share the watch's recovery rules: a
 `set_index_conflict` is renumbered and resent, and a 409 finish is treated as committed only when
-the server reports the workout as completed. The server sends the conflict as
+the server reports the workout as completed. The server's finish 409 carries `details.status`;
+the ack factory drops field messages before details so that status survives the ack size cap. The
+server sends the conflict as
 `400 set_index_conflict`; the watch also accepts the legacy `400 validation_failed` envelope
 whose message starts with `set_index_conflict`. A relayed 403 remains a permission failure that keeps
 the queued operation. A relayed 401 for an execution write is the phone's credential failure: the
 phone handles its own re-auth and returns a retryable reply, while the watch keeps its own
 credential. A relayed bootstrap 401 is now the same phone-credential failure, because the phone
 uses its own session for that read as well; the watch still sends its token on bootstrap only so
-an older phone can keep using it. Retired legacy codes
-(`plan_consumed`, `plan_item_mismatch`) now stop as visible, resolvable watch conflicts rather than
-being silently rewritten.
+an older phone can keep using it. The legacy `409 plan_item_mismatch` fallback remains for a
+replayed older plan: the set is rewritten off-plan once, preserving it and its original index; the
+server no longer emits that refusal for new plans. A `410 plan_consumed` whose details name this
+start's execution acknowledges the start and keeps its queued sets; other plan refusals stay
+visible, resolvable conflicts. A refused start retried after the refusal cleared its session is
+recreated from a later success receipt (or a bodyless held acknowledgement, from the cached plan
+and ledger), and Health liveness restarts for an active session.
 
 ## Relay body stability (2026-12-19)
 

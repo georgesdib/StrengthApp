@@ -725,6 +725,10 @@ final class WatchExecutionController: ObservableObject {
             }
             await reconcileNow()
         }
+        if engine.phase == .active {
+            // A retried start can become the live session after a background drain.
+            await beginLivenessIfNeeded()
+        }
     }
 
     private func beginSync() {
@@ -1301,6 +1305,9 @@ final class WatchExecutionController: ObservableObject {
                 await settleRefusedStartIfNeeded()
                 return
             }
+            if engine.phase == .active {
+                await beginLivenessIfNeeded()
+            }
             if engine.isRemotelyEnded {
                 await flushRemotelyEndedWorkIfNeeded()
             } else if engine.phase == .active || engine.phase == .finishing
@@ -1323,6 +1330,9 @@ final class WatchExecutionController: ObservableObject {
             await settleRefusedStartIfNeeded()
             return
         }
+        if engine.phase == .active {
+            await beginLivenessIfNeeded()
+        }
         if engine.isFinishAwaitingServerCommit {
             // The phone owns the finish; only the server's authoritative completion confirms it.
             await reconcileNow()
@@ -1341,6 +1351,11 @@ final class WatchExecutionController: ObservableObject {
         }
         sync()
         await flushNow()
+        if engine.phase == .active {
+            // A retried start whose success receipt recreated the session needs its Health
+            // liveness again; the earlier refusal ended it without saving.
+            await beginLivenessIfNeeded()
+        }
     }
 
     /// Removes one conflict after confirmation. An authoritative reconcile then restores the
@@ -1426,6 +1441,10 @@ final class WatchExecutionController: ObservableObject {
                     lastError = "\(message) (\(code))"
                 }
             }
+        }
+        if engine.phase == .active {
+            // A retried start whose handoff acknowledgement recreated the session needs liveness.
+            await beginLivenessIfNeeded()
         }
         guard ack.status == .accepted else { return }
         let serverConfirmed = ack.held == false
@@ -1553,6 +1572,9 @@ final class WatchExecutionController: ObservableObject {
         sync()
         if case .conflict(let code, let message) = stop {
             lastError = "\(message) (\(code))"
+        }
+        if engine.phase == .active {
+            await beginLivenessIfNeeded()
         }
         await settleRefusedStartIfNeeded()
     }

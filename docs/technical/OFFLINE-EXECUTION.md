@@ -1289,6 +1289,38 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   add-set and resend under a fresh operation id. The phone relay's fake server now emits the
   structured shape; `Issue14WatchRecoveryTests` covers both shapes.
 
+## Issue 34 — recovery restorations (2026-12-19)
+
+- **Legacy off-plan fallback restored.** A `409 plan_item_mismatch` on a replayed older plan is
+  rewritten once with `plan_item_index = null`; the set, its performed values and its original
+  index survive, and `offPlanNoted` shows the note. New plans never receive this refusal (the
+  server keeps a stale index as extra work), so this is compatibility only.
+- **A same-workout consumed start keeps the session.** A `410 plan_consumed` whose
+  `details.workout_id` names the start's execution, while the optimistic session is still present,
+  acknowledges and drops the start so queued sets continue. A `plan_consumed` that does not name
+  this execution, or arrives after the session was cleared, stays a visible conflict.
+- **A retried start can recreate its session.** The ledger marks a start retried from a conflict
+  (`retryAdoptsStartReceipt`). If that retry returns a workout, the watch rebuilds the session
+  record and active workout, re-materializes queued add-sets (all unacknowledged sets when a
+  phone-held acknowledgement carries no body), adopts the server's active or remotely-ended phase,
+  and the controller restarts Health liveness for an active session after a retry, drain or
+  handoff acknowledgement. The success receipt is no longer discarded for lack of a session.
+- **Both delivery paths restore.** Live relay and durable handoff both drop a same-workout consumed
+  start and rewrite a legacy `plan_item_mismatch` off-plan. Durable handoff additionally adopts a
+  bodyless held start acknowledgement by rebuilding from the cached plan and the ledger.
+- **Finish-409 evidence and cap order.** The server iOS workflow test and API reference now record
+  that a finish `409 workout_not_active` carries `details.status`; the ack factory drops field
+  messages before details so that status survives the size cap.
+- **Remaining terminal cases.** A genuine `plan_consumed` (different execution or no matching
+  details) stays a visible conflict; the conflict list shows the server message and code, with
+  explicit Retry and Discard. The conflict controller is watch-target code compiled with the watch
+  scheme, not exercised by the iPhone unit target.
+- **Tests.** `WatchExecutionEngineTests` covers the legacy off-plan rewrite, the consumed-start
+  drop and retried-start adoption; `Issue14WatchRecoveryTests` covers the relay and durable-handoff
+  versions of all three plus the bodyless held start ack; `WatchHandoffReceiverTests` covers the
+  oversize ack retaining details; the server `test_ios_workflow.py` asserts the finish conflict's
+  details.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

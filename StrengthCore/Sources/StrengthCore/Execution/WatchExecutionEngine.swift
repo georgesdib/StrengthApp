@@ -2196,11 +2196,14 @@ public final class WatchExecutionEngine {
     public func retryConflict(_ operationId: String) -> Bool {
         do {
             let capture = try store.load()
-            guard capture.operations.contains(where: {
+            guard let operation = capture.operations.first(where: {
                 $0.operationId == operationId && $0.state == .conflict
             }) else { return false }
             let updated = try store.updateState(
-                operationId: operationId, state: .pending, error: nil
+                operationId: operationId,
+                state: .pending,
+                error: nil,
+                retryAdoptsStartReceipt: operation.kind == .start ? true : nil
             )
             handedOffOperations.removeValue(forKey: operationId)
             apply(updated)
@@ -2465,6 +2468,14 @@ public final class WatchExecutionEngine {
                 refresh()
                 return .retry(at: now().addingTimeInterval(Self.handoffRetryDelay))
             }
+            if isSameWorkoutConsumedStart(rejectedError, operation: operation),
+               capture.session != nil,
+               capture.activeWorkout?.workoutId == operation.workoutId {
+                _ = try? store.remove(operation.operationId)
+                refresh()
+                lastError = conflicts.last.map(conflictDisplayError)
+                return .allSent
+            }
             // A finish refused because the workout is already completed is a committed finish; an
             // abandoned workout stays a conflict for the athlete to resolve.
             if isCompletedFinishConflict(rejectedError, operation: operation) {
@@ -2541,7 +2552,9 @@ public final class WatchExecutionEngine {
             details: ack.errorDetails,
             fallbackCode: "handoff_rejected"
         )
-        guard isSetIndexConflict(error) else { return applyHandoffAck(ack) }
+        guard isSetIndexConflict(error) || isPlanItemMismatch(error) else {
+            return applyHandoffAck(ack)
+        }
         let step = await handleFlushFailure(
             error, operation: operation, session: session, progress: FlushProgress()
         )
@@ -2577,6 +2590,18 @@ public final class WatchExecutionEngine {
             : handoffDetail(from: ack.result, matching: operation)
         var record = capture.session
         let currentWorkout = capture.activeWorkout
+        if operation.kind == .start,
+           operation.retryAdoptsStartReceipt == true,
+           currentWorkout == nil, record == nil, phase == .ready {
+            do {
+                _ = try adoptRetriedStart(operation, detail: detail)
+                return .allSent
+            } catch {
+                let text = message(for: error)
+                lastError = text
+                return .storage(text)
+            }
+        }
         let knownServerSetIDs = Set(
             (currentWorkout?.sets ?? []).compactMap(\.setId).filter { $0 > 0 }
         )
@@ -2997,6 +3022,7 @@ public final class WatchExecutionEngine {
     /// Retry bookkeeping that survives between operations inside one flush pass.
     private struct FlushProgress {
         var sentAny = false
+        var offPlanRetried: Set<String> = []
         var collisionRetried: Set<String> = []
     }
 
@@ -3227,6 +3253,14 @@ public final class WatchExecutionEngine {
             (workout?.sets ?? []).compactMap(\.setId).filter { $0 > 0 }
         )
         let detail = try await sendWithAckDeadline(claimedOperation, session: session)
+        if let detail,
+           claimedOperation.kind == .start,
+           claimedOperation.retryAdoptsStartReceipt == true,
+           workout == nil, sessionRecord == nil, phase == .ready,
+           detail.workoutId == claimedOperation.workoutId {
+            try adoptRetriedStart(claimedOperation, detail: detail)
+            return
+        }
         do {
             _ = try store.remove(claimedOperation.operationId)
         } catch let error as OfflineCaptureStoreError {
@@ -3269,6 +3303,108 @@ public final class WatchExecutionEngine {
         }
     }
 
+    /// Recreates the local session after a refused start succeeds on Retry.
+    ///
+    /// A refusal clears the optimistic session, so a normal success receipt would be discarded by
+    /// the no-session guard and the queued sets would have no session to return to. This rebuilds
+    /// the record and an optimistic view from the receipt (or, for a phone-held acknowledgement
+    /// with no body, from the start's cached plan) and the ledger, keeping queued unattempted
+    /// add-sets visible. The caller then continues draining that work.
+    ///
+    /// - Parameters:
+    ///   - operation: The retried start operation whose success acknowledgement arrived.
+    ///   - detail: The server's current workout detail, or nil when the acknowledgement carried no
+    ///     body (for example the phone holds the start or the result exceeded the ack cap).
+    /// - Returns: The capture after the start is removed and the session and workout are written.
+    /// - Throws: A storage error when the rebuilt session and active workout cannot be written.
+    @discardableResult
+    private func adoptRetriedStart(
+        _ operation: OfflineOperation,
+        detail: WorkoutDetail?
+    ) throws -> OfflineCapture {
+        let startBody: StartWorkoutRequest?
+        if case .start(let body) = operation.body {
+            startBody = body
+        } else {
+            startBody = nil
+        }
+        let recordedStart = startBody?.startedAt.flatMap { ServerClock.parse($0) }
+        let startedAt = recordedStart ?? operation.createdAtLocal ?? operation.createdAt
+        let status = detail?.status.lowercased() ?? "in_progress"
+        let activeDetail: WorkoutDetail
+        if let detail {
+            activeDetail = detail
+        } else {
+            let cache = cachedPlan?.executionId == operation.workoutId ? cachedPlan : nil
+            activeDetail = WorkoutDetail(
+                workoutId: operation.workoutId,
+                prescriptionId: startBody?.issuedPlanId,
+                forDate: cache?.forDate,
+                sessionType: cache?.sessionType,
+                status: "in_progress",
+                plan: cache?.plan,
+                sets: [],
+                forms: [],
+                elapsedSeconds: 0,
+                sessionRpe: nil,
+                startedAt: startBody?.startedAt ?? ServerClock.encodedISO(startedAt),
+                ownerDeviceId: operation.deviceId,
+                planRevision: 0
+            )
+        }
+        var record = WatchSessionRecord(
+            sessionUUID: UUID().uuidString.lowercased(),
+            deviceId: operation.deviceId ?? activeDetail.ownerDeviceId,
+            startedAt: startedAt,
+            planRevision: activeDetail.planRevision ?? 0,
+            clockOffsetSeconds: operation.clockOffsetSeconds ?? 0
+        )
+        if status != "in_progress" {
+            record.remotelyEndedStatus = activeDetail.status
+        }
+        // Without a server snapshot, keep every unacknowledged set visible, including one already
+        // handed off. With a snapshot, unattempted sets are the only ones known not to be in it.
+        let materializeAttemptedSets = detail == nil
+        let updated = try store.perform { stored in
+            stored.operations.removeAll { $0.operationId == operation.operationId }
+            var optimistic = activeDetail
+            for queued in stored.operations
+                where queued.state == .pending
+                    && queued.workoutId == activeDetail.workoutId
+                    && (materializeAttemptedSets || queued.attemptedAt == nil)
+                    && queued.kind == .addSet {
+                guard case .addSet(let body) = queued.body,
+                      let materialized = self.materializeOptimisticSet(
+                          for: queued,
+                          body: body,
+                          current: optimistic,
+                          capture: stored,
+                          record: record
+                      ) else { continue }
+                optimistic = materialized.workout
+                record = materialized.record ?? record
+            }
+            optimistic = self.reapplyingPendingSetMutations(
+                optimistic, operations: stored.operations
+            )
+            stored.session = record
+            stored.activeWorkout = optimistic
+            self.enrichUnattemptedEvents(in: &stored)
+        }
+        handedOffOperations.removeValue(forKey: operation.operationId)
+        apply(updated)
+        switch status {
+        case "in_progress":
+            phase = .active
+        default:
+            phase = .ended(WatchEndedReason(status: activeDetail.status))
+        }
+        nextRetryAt = nil
+        ladder.succeeded()
+        lastError = updated.operations.last(where: { $0.state == .conflict })?.lastError
+        return updated
+    }
+
     /// Folds a live-relay correction or removal receipt into the current view.
     ///
     /// With no live local workout the receipt is ignored: a session the athlete discarded or
@@ -3297,16 +3433,18 @@ public final class WatchExecutionEngine {
         apply(updated)
     }
 
-    /// Classifies a failed send. An already-completed finish and a set-index rewrite return
+    /// Classifies a failed send. An already-completed finish and the set rewrite retries return
     /// updated progress so the pass continues with the same ledger; everything else maps to the
     /// stop the caller reports. The recoveries run before `handle` so a conflict that can be
     /// repaired is never surfaced as a failure.
     ///
     /// A 409 `workout_not_active` on a finish is recovered only when the server's details say the
     /// workout is `completed`; an abandoned workout is not a committed finish. A set-index
-    /// collision is attempted at most once per operation, guarded by ``FlushProgress``. A failed
-    /// renumber read leaves the original conflict to be reported. Retired server codes
-    /// (`plan_consumed` and the retired `plan_item_mismatch`) stay terminal conflicts.
+    /// collision and the legacy off-plan rewrite are attempted at most once per operation, guarded
+    /// by ``FlushProgress``. A failed renumber read leaves the original conflict to be reported.
+    /// A 409 `plan_item_mismatch` remains recoverable for a replayed older plan (contract §10.4);
+    /// a start already bound to this workout by a 410 `plan_consumed` is acknowledged and dropped.
+    /// Other retired-code refusals stay terminal conflicts.
     private func handleFlushFailure(
         _ error: Error,
         operation: OfflineOperation,
@@ -3314,6 +3452,21 @@ public final class WatchExecutionEngine {
         progress: FlushProgress
     ) async -> FlushStep {
         var progress = progress
+        // A start replayed after another pairing device completed the session must not block the
+        // queued sets: the start already owns that execution id, and the late-reconciliation window
+        // is what accepts the sets next. Only drop it while the optimistic session is still present;
+        // a retried start whose refusal already cleared the session keeps its conflict until a
+        // success receipt can recreate the session.
+        if isSameWorkoutConsumedStart(error, operation: operation),
+           workout?.workoutId == operation.workoutId,
+           sessionRecord != nil {
+            _ = try? store.remove(operation.operationId)
+            handedOffOperations.removeValue(forKey: operation.operationId)
+            progress.sentAny = true
+            ladder.succeeded()
+            nextRetryAt = nil
+            return .retry(progress)
+        }
         // A finish whose first response was lost comes back as 409 workout_not_active. The server
         // may also use that status for an abandoned session, so settle as committed only when its
         // details confirm the workout is completed.
@@ -3354,6 +3507,21 @@ public final class WatchExecutionEngine {
                 // A read or ledger-write failure leaves the original conflict to be reported;
                 // the set stays in the ledger.
             }
+        }
+        // The server no longer emits `plan_item_mismatch` for new plans, but a replayed older plan
+        // can still be refused after the phone swapped its item. Preserve the performed set off-plan
+        // once, as contract §10.4 promises.
+        if !progress.offPlanRetried.contains(retryKey),
+           isPlanItemMismatch(error),
+           case .addSet(let body) = operation.body,
+           let original = body.planItemIndex {
+            do {
+                _ = try applyOffPlanRewrite(operation: operation, originalIndex: original)
+            } catch let storageError {
+                return .stop(.storage(message(for: storageError)))
+            }
+            progress.offPlanRetried.insert(retryKey)
+            return .retry(progress)
         }
         // No recovery applied: this is a terminal stop for the pass.
         let stop = handle(error, operation: operation)
@@ -3795,6 +3963,58 @@ public final class WatchExecutionEngine {
         return code == "validation_failed" && message.hasPrefix("set_index_conflict")
     }
 
+    /// True when the server refused a replayed set because its plan item changed.
+    private func isPlanItemMismatch(_ error: Error) -> Bool {
+        guard let api = error as? APIError,
+              case .server(let status, let code, _, _, _) = api else {
+            return false
+        }
+        return status == 409 && code == "plan_item_mismatch"
+    }
+
+    /// True when a start was refused because its issued plan was already consumed by the workout
+    /// this start itself owns.
+    private func isSameWorkoutConsumedStart(
+        _ error: Error,
+        operation: OfflineOperation
+    ) -> Bool {
+        guard operation.kind == .start,
+              let api = error as? APIError,
+              case let .server(status, code, _, _, details) = api,
+              status == 410, code == "plan_consumed" else { return false }
+        return details["workout_id"]?.stringValue == operation.workoutId
+    }
+
+    /// Preserves the set off-plan: the accounting link is cleared, the performed data and the
+    /// original index survive as provenance, and the user is told (contract §10.4). The rewritten
+    /// request is a new operation because the attempted one must keep the body it sent.
+    @discardableResult
+    private func applyOffPlanRewrite(
+        operation: OfflineOperation,
+        originalIndex: Int
+    ) throws -> OfflineOperation {
+        guard case .addSet(let body) = operation.body else { return operation }
+        let rewritten = AddSetRequest(
+            exerciseId: body.exerciseId,
+            loadKg: body.loadKg,
+            reps: body.reps,
+            rir: body.rir,
+            velocityMps: body.velocityMps,
+            setIndex: body.setIndex,
+            planItemIndex: nil,
+            substitutesPlanItemIndex: body.substitutesPlanItemIndex,
+            repVelocities: body.repVelocities,
+            performedAt: body.performedAt,
+            originDeviceId: body.originDeviceId
+        )
+        return try replaceAttemptedAddSet(
+            operation,
+            body: rewritten,
+            originalPlanItemIndex: originalIndex,
+            offPlanNoted: true
+        )
+    }
+
     /// True when a finish was refused because the server already holds a completed workout.
     ///
     /// The same 409 also covers an abandoned or otherwise ended session, which is not a committed
@@ -3844,14 +4064,16 @@ public final class WatchExecutionEngine {
 
     /// Replaces an add-set with a rewritten body under a new operation id and idempotency key.
     ///
-    /// A set-index collision happens after the original request was attempted. Reusing its key for
-    /// the corrected body would turn a retry into an idempotency conflict, so the new operation
-    /// keeps the local set identity and telemetry references but gets a fresh id. The replacement
-    /// stays at the original queue position so it cannot overtake work queued after it.
+    /// A set rewrite happens after the original request was attempted. Reusing its key for the
+    /// corrected body would turn a retry into an idempotency conflict, so the new operation keeps
+    /// the local set identity and telemetry references but gets a fresh id. The replacement stays
+    /// at the original queue position so it cannot overtake work queued after it.
     @discardableResult
     private func replaceAttemptedAddSet(
         _ operation: OfflineOperation,
-        body: AddSetRequest
+        body: AddSetRequest,
+        originalPlanItemIndex: Int? = nil,
+        offPlanNoted: Bool = false
     ) throws -> OfflineOperation {
         let oldId = operation.operationId
         let newId = UUID().uuidString.lowercased()
@@ -3882,7 +4104,16 @@ public final class WatchExecutionEngine {
             )
             capture.operations.remove(at: index)
             capture.operations.insert(next, at: index)
-            self.rekeyLocalSet(from: oldId, to: newId, in: &capture)
+            self.rekeyLocalSet(
+                from: oldId,
+                to: newId,
+                originalPlanItemIndex: originalPlanItemIndex,
+                in: &capture
+            )
+            if offPlanNoted, var record = capture.session {
+                record.offPlanNoted = true
+                capture.session = record
+            }
             replacement = next
         }
         guard let replacement else {
@@ -3900,6 +4131,7 @@ public final class WatchExecutionEngine {
     private func rekeyLocalSet(
         from oldId: String,
         to newId: String,
+        originalPlanItemIndex: Int?,
         in capture: inout OfflineCapture
     ) {
         for index in capture.operations.indices {
@@ -3911,14 +4143,24 @@ public final class WatchExecutionEngine {
             let updated = events.map { event -> ExecutionEvent in
                 guard event.localSetId == oldId else { return event }
                 changed = true
+                var payload = event.payload
+                var planItemIndex = event.planItemIndex
+                if event.eventType == .setCompleted, let originalPlanItemIndex {
+                    var nextPayload = payload ?? [:]
+                    nextPayload["original_plan_item_index"] = .number(
+                        Double(originalPlanItemIndex)
+                    )
+                    payload = nextPayload
+                    planItemIndex = nil
+                }
                 return ExecutionEvent(
                     eventId: event.eventId,
                     eventType: event.eventType,
                     occurredAt: event.occurredAt,
-                    planItemIndex: event.planItemIndex,
+                    planItemIndex: planItemIndex,
                     setId: event.setId,
                     localSetId: newId,
-                    payload: event.payload
+                    payload: payload
                 )
             }
             if changed {

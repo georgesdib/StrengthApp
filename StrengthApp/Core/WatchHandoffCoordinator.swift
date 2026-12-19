@@ -38,7 +38,7 @@ protocol WatchHandoffCoordinatorHosting: AnyObject {
     )
     /// Journal entries that still gate settlement for the current session, including preserved
     /// entries owned by the current server.
-    func handoffHostPendingMutations() -> [PendingMutation]
+    var pendingMutations: [PendingMutation] { get }
     /// Push the current execution view and watch ledgers through `watchPairing`.
     func handoffHostPushExecution(workout: WorkoutDetail, removedSetIds: [Int]?) -> Bool
 }
@@ -559,7 +559,7 @@ final class WatchHandoffCoordinator: ObservableObject {
         // watch that has already finished.
         let phoneOutbox = offline.currentOutboxOperations()
         guard !phoneOutbox.contains(where: { $0.workoutId == workout.workoutId }) else { return }
-        let phoneJournal = host.handoffHostPendingMutations()
+        let phoneJournal = host.pendingMutations
         let workoutPlanID = workout.prescriptionId
         guard !phoneJournal.contains(where: { entry in
             entry.targetId == workout.workoutId

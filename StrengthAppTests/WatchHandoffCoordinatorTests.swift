@@ -66,9 +66,6 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
             return pushResult
         }
 
-        func handoffHostPendingMutations() -> [PendingMutation] {
-            pendingMutations
-        }
     }
 
     @MainActor

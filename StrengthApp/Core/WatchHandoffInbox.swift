@@ -111,16 +111,17 @@ enum WatchHandoffAckFactory {
                 candidate = candidate.withErrorMessage(String(errorMessage.prefix(512)))
             }
             // Details and fields are useful fidelity but must never make the ack too large to
-            // deliver. Status, code and message travel first; drop details then fields if needed.
-            if candidate.errorDetails != nil,
-               let data = try? JSONEncoder().encode(candidate),
-               data.count > WatchHandoffProtocol.maximumUserInfoBytes / 2 {
-                candidate = candidate.withoutErrorDetails()
-            }
+            // deliver. Status, code and message travel first. Drop field messages before details:
+            // a finish conflict's small details carry the server status that decides commitment.
             if candidate.errorFields != nil,
                let data = try? JSONEncoder().encode(candidate),
                data.count > WatchHandoffProtocol.maximumUserInfoBytes / 2 {
                 candidate = candidate.withoutErrorFields()
+            }
+            if candidate.errorDetails != nil,
+               let data = try? JSONEncoder().encode(candidate),
+               data.count > WatchHandoffProtocol.maximumUserInfoBytes / 2 {
+                candidate = candidate.withoutErrorDetails()
             }
         }
         return candidate.message

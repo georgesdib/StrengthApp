@@ -100,6 +100,10 @@ public struct OfflineOperation: Codable, Equatable, Identifiable, Sendable {
     public var clockOffsetSeconds: Double?
     public var planWatermark: Int?
     public var ackState: LedgerAckState?
+    /// Set when the athlete retried a refused start. A later success receipt for that start may
+    /// recreate the session the refusal cleared, so queued sets and Health are not stranded.
+    /// Optional so older captures keep decoding.
+    public var retryAdoptsStartReceipt: Bool?
 
     public var id: String { operationId }
     public var entryId: String { operationId }
@@ -130,7 +134,8 @@ public struct OfflineOperation: Codable, Equatable, Identifiable, Sendable {
         createdAtLocal: Date? = nil,
         clockOffsetSeconds: Double? = nil,
         planWatermark: Int? = nil,
-        ackState: LedgerAckState? = nil
+        ackState: LedgerAckState? = nil,
+        retryAdoptsStartReceipt: Bool? = nil
     ) {
         self.operationId = operationId
         self.workoutId = workoutId
@@ -149,6 +154,7 @@ public struct OfflineOperation: Codable, Equatable, Identifiable, Sendable {
         self.clockOffsetSeconds = clockOffsetSeconds
         self.planWatermark = planWatermark
         self.ackState = ackState ?? Self.ackState(for: state)
+        self.retryAdoptsStartReceipt = retryAdoptsStartReceipt
     }
 
     public static func ackState(for state: OfflineOperationState) -> LedgerAckState {
@@ -1083,7 +1089,8 @@ public final class OfflineCaptureStore {
         error: String? = nil,
         status: Int? = nil,
         code: String? = nil,
-        attemptedAt: Date? = nil
+        attemptedAt: Date? = nil,
+        retryAdoptsStartReceipt: Bool? = nil
     ) throws -> OfflineCapture {
         lock.lock()
         defer { lock.unlock() }
@@ -1100,6 +1107,9 @@ public final class OfflineCaptureStore {
         capture.operations[index].lastErrorCode = code
         if let attemptedAt {
             capture.operations[index].attemptedAt = attemptedAt
+        }
+        if let retryAdoptsStartReceipt {
+            capture.operations[index].retryAdoptsStartReceipt = retryAdoptsStartReceipt
         }
         try saveUnlocked(capture)
         return try loadUnlocked()

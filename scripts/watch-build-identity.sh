@@ -79,7 +79,8 @@ add("project", json.dumps(
 
 watch_roots = [
     os.path.join(root, "StrengthWatch"),
-    os.path.join(root, "StrengthCore", "Sources"),
+    os.path.join(root, "StrengthCore", "Sources", "StrengthCore"),
+    os.path.join(root, "StrengthCore", "Sources", "StrengthIntents"),
 ]
 watch_files = [
     os.path.join(root, "StrengthCore", "Package.swift"),
@@ -89,16 +90,15 @@ watch_files = [
 ]
 prune = {".build", ".swiftpm", "xcuserdata", "DerivedData", ".git"}
 
-# Files that are compiled only for iOS, or whose phone-only models no watch target
-# references. Editing them must not change the watch bundle identity: the installers would
-# otherwise replace the watch app for a phone-only fix, and a replacement clears the watch's
-# HealthKit authorization. Keep this list narrow and explicit; anything watch code can reach
-# belongs in the hash.
+# Files compiled only for iOS inside the watch-linked StrengthCore target. Editing them must not
+# change the watch bundle identity: the installers would otherwise replace the watch app for a
+# phone-only fix, and a replacement clears the watch's HealthKit authorization. Keep this list
+# narrow and explicit; anything watch code can reach belongs in the hash. StrengthIntelligence is
+# iPhone-only (the watch links only StrengthCore and StrengthIntents), so its directory is not a
+# watch root at all.
 excluded = {
     "StrengthCore/Sources/StrengthCore/Execution/RestActivityIntents.swift",
     "StrengthCore/Sources/StrengthCore/Execution/WorkoutActivityAttributes.swift",
-    "StrengthCore/Sources/StrengthCore/Intelligence/TodaySummary.swift",
-    "StrengthCore/Sources/StrengthCore/Intelligence/TodaySummaryGenerators.swift",
 }
 excluded = {os.path.normpath(path) for path in excluded}
 

@@ -14,12 +14,12 @@
 # success, and the watch kept running stale code while the change was debugged in the wrong
 # place. The build and the staleness guard below are the fix for that trap.
 #
-# It also avoids reinstalling unchanged watch content: every install replaces the watch app, and
-# a replacement clears its HealthKit authorisation, so re-pushing unchanged code costs a re-grant
-# for nothing. It skips only after CoreDevice confirms the expected bundle and version are
-# actually installed, and the watch-content stamp (which ignores phone-only StrengthCore files)
-# matches. FORCE=1 reinstalls. The stamp has no clock, so the watch and the phone can both name
-# the build actually installed on the wrist.
+# It also avoids reinstalling unchanged watch content: every actual install replaces the watch app,
+# and a replacement clears its HealthKit authorisation, so re-pushing unchanged content costs a
+# re-grant for nothing. It skips only after CoreDevice confirms the expected bundle build number is
+# actually installed, and the watch-content stamp (which ignores phone-only files, the iPhone-only
+# StrengthIntelligence target and release version metadata) matches. FORCE=1 reinstalls. The stamp
+# has no clock, so the watch and the phone can both name the build actually installed on the wrist.
 #
 # Usage:
 #   ./scripts/install-watch.sh              # Release build + install
@@ -232,13 +232,15 @@ stale_source=""
 if [[ -f "$WATCH_BINARY" ]]; then
   # Generated directories are pruned: Xcode rewrites .swiftpm and xcuserdata on every open, so
   # their timestamps say nothing about whether the watch sources changed.
-  # Phone-only StrengthCore files are excluded for the same reason as the build identity: they
-  # must not block an install of an otherwise current watch bundle.
-  stale_source=$(find StrengthWatch StrengthCore Support/WatchInfo.plist StrengthApp.xcodeproj \
+  # Phone-only files are excluded for the same reason as the build identity: they must not block
+  # an install of an otherwise current watch bundle. StrengthIntelligence is iPhone-only and is
+  # not scanned at all; inside StrengthCore the two iOS-only files are filtered out.
+  stale_source=$(find StrengthWatch StrengthCore/Sources/StrengthCore StrengthCore/Sources/StrengthIntents \
+    StrengthCore/Package.swift Support/WatchInfo.plist StrengthApp.xcodeproj \
     \( -name .swiftpm -o -name .build -o -name xcuserdata -o -name DerivedData -o -name .git \) -prune -o \
     -type f \( -name '*.swift' -o -name '*.plist' -o -name '*.xcproj' \) \
     -newer "$WATCH_BINARY" -print 2>/dev/null |
-    grep -v -E '/(RestActivityIntents|WorkoutActivityAttributes|TodaySummary|TodaySummaryGenerators)\.swift$' |
+    grep -v -E '/(RestActivityIntents|WorkoutActivityAttributes)\.swift$' |
     head -1 || true)
 fi
 
@@ -258,8 +260,9 @@ fi
 # An install replaces the watch app, and a replacement clears its HealthKit authorisation. Skip
 # when the built bundle and the watch content identity are already installed, so the athlete pays
 # that re-grant only when the watch code actually changed. FORCE=1 reinstalls on purpose (a
-# re-paired watch needs it). The identity deliberately ignores phone-only StrengthCore files and
-# release version metadata, so a phone-only or version-only rebuild can reuse the installed watch
+# re-paired watch needs it). The identity deliberately ignores phone-only files (including the
+# iPhone-only StrengthIntelligence target) and release version metadata, so a phone-only or
+# version-only rebuild can reuse the installed watch
 # app instead of replacing it.
 WATCH_STATE_FILE="$PWD/.build/installed-watch-${WATCH_UDID}.stamp"
 bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist" 2>/dev/null || true)

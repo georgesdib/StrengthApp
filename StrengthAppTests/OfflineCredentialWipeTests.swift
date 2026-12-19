@@ -173,6 +173,196 @@ final class OfflineCredentialWipeTests: XCTestCase {
         )
         XCTAssertTrue(model.errorMessage?.contains("permission denied") == true)
     }
+    /// A mutation returning 401 wipes the pairing through the coordinator while keeping the
+    /// capture and journal, and leaves no stuck saving state or stale mutation error.
+    func testMutation401ForgetsThePairingAndPreservesWork() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PairedStore(defaults: defaults)
+        store.serverURL = "http://127.0.0.1:8000"
+        store.serverId = "server-1"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        let (capture, captureURL) = captureStore()
+        defer { try? FileManager.default.removeItem(at: captureURL) }
+        try seedCapture(capture)
+        let (journal, journalURL) = journalStore()
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        try seedJournal(journal)
+        let tokens = InMemoryTokenStore(token: "token-abc")
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap", "/api/ios/v1/today":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            case "/api/ios/v1/illness":
+                return (401, Data())
+            default:
+                return (404, Data())
+            }
+        }
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport, journal: journal),
+            tokens: tokens,
+            store: store,
+            offlineStore: capture
+        )
+        await model.onLaunch()
+        XCTAssertEqual(model.phase, .paired)
+
+        await model.recordIllness("start", idempotencyKey: "illness-401")
+
+        XCTAssertEqual(model.phase, .pairing)
+        XCTAssertNil(tokens.token)
+        XCTAssertNil(store.device)
+        XCTAssertEqual(model.pairingError, APIError.unauthorized.errorDescription)
+        XCTAssertNil(model.mutationError)
+        XCTAssertFalse(model.isSaving)
+        XCTAssertEqual(try capture.load().operations.map(\.operationId), ["op-add"])
+        XCTAssertNotNil(model.activeWorkout)
+        XCTAssertEqual(journal.preservedCount(serverId: "server-1"), 1)
+    }
+
+    /// A mutation returning 403 is a permission failure: the pairing and captured work stay,
+    /// the server message is shown, and no journal entry is preserved.
+    func testMutation403KeepsThePairingAndReportsPermission() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PairedStore(defaults: defaults)
+        store.serverURL = "http://127.0.0.1:8000"
+        store.serverId = "server-1"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        let (capture, captureURL) = captureStore()
+        defer { try? FileManager.default.removeItem(at: captureURL) }
+        try seedCapture(capture)
+        let (journal, journalURL) = journalStore()
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        try seedJournal(journal)
+        let tokens = InMemoryTokenStore(token: "token-abc")
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap", "/api/ios/v1/today":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            case "/api/ios/v1/illness":
+                return (403, Data(#"{"error":"permission denied","code":"forbidden"}"#.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport, journal: journal),
+            tokens: tokens,
+            store: store,
+            offlineStore: capture
+        )
+        await model.onLaunch()
+        XCTAssertEqual(model.phase, .paired)
+
+        await model.recordIllness("start", idempotencyKey: "illness-403")
+
+        XCTAssertEqual(model.phase, .paired)
+        XCTAssertEqual(tokens.token, "token-abc")
+        XCTAssertEqual(store.device?.deviceID, "device-1")
+        XCTAssertNil(model.pairingError)
+        XCTAssertTrue(model.mutationError?.contains("permission denied") == true)
+        XCTAssertFalse(model.isSaving)
+        XCTAssertEqual(try capture.load().operations.map(\.operationId), ["op-add"])
+        XCTAssertEqual(journal.preservedCount(serverId: "server-1"), 0)
+    }
+    /// The watch relay's 401 callback reaches the coordinator moved in #27 and preserves work.
+    func testWatchAuthenticationFailureCallbackForgetsAndPreservesWork() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PairedStore(defaults: defaults)
+        store.serverURL = "http://127.0.0.1:8000"
+        store.serverId = "server-1"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        let (capture, captureURL) = captureStore()
+        defer { try? FileManager.default.removeItem(at: captureURL) }
+        try seedCapture(capture)
+        let (journal, journalURL) = journalStore()
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        try seedJournal(journal)
+        let tokens = InMemoryTokenStore(token: "token-abc")
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap", "/api/ios/v1/today":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport, journal: journal),
+            tokens: tokens,
+            store: store,
+            offlineStore: capture
+        )
+        await model.onLaunch()
+        XCTAssertEqual(model.phase, .paired)
+
+        // Seed the journal after launch so the paired launch does not replay it away before
+        // the watch callback triggers the forget under test.
+        try seedJournal(journal)
+        model.watchPairing.onAuthenticationFailure?("The Apple Watch relay was refused.")
+
+        XCTAssertEqual(model.phase, .pairing)
+        XCTAssertNil(tokens.token)
+        XCTAssertNil(store.device)
+        XCTAssertEqual(model.pairingError, "The Apple Watch relay was refused.")
+        XCTAssertEqual(try capture.load().operations.map(\.operationId), ["op-add"])
+        XCTAssertNotNil(model.activeWorkout)
+        XCTAssertEqual(journal.preservedCount(serverId: "server-1"), 1)
+    }
+
+    /// A direct exercise-catalogue 401 uses the coordinator's 401-only policy and preserves work.
+    func testExerciseCatalogue401ForgetsAndPreservesWork() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = PairedStore(defaults: defaults)
+        store.serverURL = "http://127.0.0.1:8000"
+        store.serverId = "server-1"
+        store.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        let (capture, captureURL) = captureStore()
+        defer { try? FileManager.default.removeItem(at: captureURL) }
+        try seedCapture(capture)
+        let (journal, journalURL) = journalStore()
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        try seedJournal(journal)
+        let tokens = InMemoryTokenStore(token: "token-abc")
+        var exercisesUnauthorized = false
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap", "/api/ios/v1/today":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            case "/api/ios/v1/exercises":
+                return exercisesUnauthorized ? (401, Data()) : (404, Data())
+            default:
+                return (404, Data())
+            }
+        }
+        let model = AppModel(
+            client: IOSAPIClient(transport: transport, journal: journal),
+            tokens: tokens,
+            store: store,
+            offlineStore: capture
+        )
+        await model.onLaunch()
+        XCTAssertEqual(model.phase, .paired)
+        // Seed the journal after launch so the paired launch does not replay it away before
+        // the catalogue read triggers the forget under test.
+        try seedJournal(journal)
+        exercisesUnauthorized = true
+
+        await model.loadExerciseCatalogue(force: true)
+
+        XCTAssertEqual(model.phase, .pairing)
+        XCTAssertNil(tokens.token)
+        XCTAssertNil(store.device)
+        XCTAssertEqual(model.pairingError, APIError.unauthorized.errorDescription)
+        XCTAssertNil(model.exerciseCatalogueError)
+        XCTAssertEqual(try capture.load().operations.map(\.operationId), ["op-add"])
+        XCTAssertNotNil(model.activeWorkout)
+        XCTAssertEqual(journal.preservedCount(serverId: "server-1"), 1)
+    }
 
     func testSessionlessCaptureStartsFromCachedPlanAndContinues() async throws {
         let (defaults, suite) = makeDefaults()

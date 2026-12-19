@@ -34,7 +34,11 @@ types. It changes no server contract, capture file format or replay rule.
    keep explicit injection. Coordinators are created by `AppModel`, not `.shared` singletons.
 6. The credential pilot (#27) moves behavior. If it moves no published property, no view changes
    for observation; any slice that moves a published property updates its readers in the same
-   change.
+   change. **As landed in #27:** `CredentialCoordinator` owns credential revocation, explicit and
+   401 forget/restore ordering and journal preservation, holds no `@Published` state, and no view
+   changed. `AppModel` remains the `ObservableObject` and state owner, exposing
+   `CredentialCoordinatorHosting` and `CredentialCaptureBridging` to the coordinator; tests keep
+   observing the `AppModel` facade.
 
 **Slice application.** #28 moves the offline capture/recovery state and its direct readers:
 `TodayView`, `ActiveWorkoutView`, `ExerciseWorkoutView`, `SettingsView` and
@@ -59,7 +63,11 @@ on the `AppModel` side:
 3. The #27 credential pilot lands before #28 and must not take the store. Its capture-dependent
    steps (owner stamping, restoring capture-backed surfaces, clearing) use an AppModel-provided
    interface at that slice; #28 rewires them to the capture coordinator. Every slice boundary thus
-   has one AppModel-side writer.
+   has one AppModel-side writer. **As landed in #27:** the coordinator calls `stampCaptureOwner`
+   and `restoreOfflineStateFromCapture` through `CredentialCaptureBridging`, implemented by
+   `AppModel`; `CredentialCoordinator` holds no `OfflineCaptureStore`. `AppModel`'s own
+   pairing/refresh stamping and `adoptCurrentCaptureOwnerIfSettled` stay direct AppModel calls
+   until #28 moves them to the capture coordinator.
 4. `WatchHandoffInbox` is the one deliberate exception: it keeps its own store instance and
    appends/acknowledges at the WatchConnectivity boundary because a background wake can arrive
    before an `AppModel` exists (`WatchBackgroundBridge.start`). It never publishes UI state and
@@ -82,7 +90,9 @@ on the `AppModel` side:
    Both helpers move to the coordinator in #28. `AppModel` keeps forwarding wrappers only while
    remaining in-file call sites and tests still use them; each slice removes the wrappers as its
    call sites move. `WatchHandoffInbox` never calls them. Final state: only the capture coordinator
-   and the inbox hold a phone-side `OfflineCaptureStore`.
+   and the inbox hold a phone-side `OfflineCaptureStore`. **As landed in #27:**
+   `CredentialCoordinator` owns credential/forget orchestration; `AppModel` still owns the capture
+   store, `reloadOfflineCaptureFromStore` and `currentOutboxOperations`, as the table shows.
 
 ## Swift 6 isolation
 
@@ -125,5 +135,6 @@ reconciled with the slices under #22.
 
 ## Status
 
-Accepted 2026-12-19 for #22 (#26). Blocking #27 onwards. No production code is changed by this
-record.
+Accepted 2026-12-19 for #22 (#26). #27 landed as the pilot on 2026-12-19 and the pattern held;
+#28 onwards follow this record. This record itself changes no production code; the pilot's
+implementation and ownership split are recorded in `OFFLINE-EXECUTION.md`.

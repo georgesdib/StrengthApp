@@ -51,7 +51,7 @@ enum AppTab: Hashable {
 /// Server responses remain authoritative. This model may cache and optimistically
 /// display captured work, but it does not compute prescriptions or training decisions.
 @MainActor
-final class AppModel: ObservableObject {
+final class AppModel: ObservableObject, CredentialCoordinatorHosting, CredentialCaptureBridging {
     /// Top-level app state: bootstrapping, unpaired, or paired with a server.
     enum Phase: Equatable {
         case loading
@@ -428,6 +428,9 @@ final class AppModel: ObservableObject {
     private let tokens: TokenStoring
     private let store: PairedStore
     let watchPairing: WatchPairingCoordinator
+    /// Credential revocation and forget/restore orchestration (A1c #27). The capture-dependent
+    /// steps stay behind a bridge to this model until #28 owns the capture store.
+    let credentials: CredentialCoordinator
     private let healthKit: any HealthKitBodyweightProviding
     private let healthKitActivity: any HealthKitActivityProviding
     private let healthKitDefaults: UserDefaults
@@ -536,13 +539,21 @@ final class AppModel: ObservableObject {
             initialStorageLocked = false
         }
         let apiClient = client ?? IOSAPIClient(journal: MutationJournal())
-        self.client = apiClient
-        self.tokens = tokens ?? KeychainTokenStore()
-        self.store = store
-        self.watchPairing = WatchPairingCoordinator(
+        let tokenStore = tokens ?? KeychainTokenStore()
+        let watchPairing = WatchPairingCoordinator(
             client: apiClient,
             store: store,
             connectivity: watchConnectivity
+        )
+        self.client = apiClient
+        self.tokens = tokenStore
+        self.store = store
+        self.watchPairing = watchPairing
+        self.credentials = CredentialCoordinator(
+            client: apiClient,
+            tokens: tokenStore,
+            store: store,
+            watchPairing: watchPairing
         )
         self.healthKit = bodyweight
         self.healthKitActivity = activity
@@ -620,6 +631,8 @@ final class AppModel: ObservableObject {
             )
             activitySyncNeedsAttention = true
         }
+        credentials.host = self
+        credentials.capture = self
         restoreExerciseSession()
     }
 
@@ -1369,7 +1382,7 @@ final class AppModel: ObservableObject {
             self?.adoptRelayedWorkout(workout)
         }
         watchPairing.onAuthenticationFailure = { [weak self] message in
-            self?.forgetLocally(message: message)
+            self?.credentials.forgetLocally(message: message)
         }
         watchPairing.onWatchStatus = { [weak self] status in
             Task { @MainActor in
@@ -1719,7 +1732,7 @@ final class AppModel: ObservableObject {
                 self?.adoptRelayedWorkout(workout)
             }
             watchPairing.onAuthenticationFailure = { [weak self] message in
-                self?.forgetLocally(message: message)
+                self?.credentials.forgetLocally(message: message)
             }
             watchPairing.onWatchStatus = { [weak self] status in
                 Task { @MainActor in
@@ -3851,9 +3864,7 @@ final class AppModel: ObservableObject {
                 }
                 exerciseCatalogueError = message(for: error)
             }
-            if let api = error as? APIError, api.isAuthenticationFailure {
-                forgetLocally(message: api.errorDescription)
-            }
+            credentials.forgetIfAuthenticationFailure(error)
         }
     }
     /// The server identity the reference caches belong to.
@@ -4028,9 +4039,7 @@ final class AppModel: ObservableObject {
         } catch {
             noteOfflineHint(for: error)
             exerciseDetailError = message(for: error)
-            if let api = error as? APIError, api.isAuthenticationFailure {
-                forgetLocally(message: api.errorDescription)
-            }
+            credentials.forgetIfAuthenticationFailure(error)
         }
     }
 
@@ -4103,9 +4112,7 @@ final class AppModel: ObservableObject {
             guard exerciseHistoryExerciseId == exerciseId else { return }
             noteOfflineHint(for: error)
             exerciseHistoryError = message(for: error)
-            if let api = error as? APIError, api.isAuthenticationFailure {
-                forgetLocally(message: api.errorDescription)
-            }
+            credentials.forgetIfAuthenticationFailure(error)
         }
     }
 
@@ -6934,7 +6941,7 @@ final class AppModel: ObservableObject {
         return false
     }
 
-    // MARK: Local credential management
+    // MARK: Review nudge decisions
 
     /// Dismiss or snooze one review nudge. The server owns the append-only decision and
     /// returns the remaining list, which replaces the cards instead of a local removal.
@@ -6967,51 +6974,41 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Forget the pairing from Settings. The coordinator owns the revocation and restore; the
+    /// model stays the observable facade and state host (A1c #27).
     func forgetDevice() {
-        forgetLocally(message: nil)
+        credentials.forgetDevice()
     }
 
-    /// Forget the credentials after a revoked or invalid credential, or an explicit forget.
-    ///
-    /// Only credentials and session identity are dropped. The offline capture and mutation
-    /// journal are kept so captured work survives and can sync after a re-pair; in-memory
-    /// surfaces are reset and the app returns to pairing with the preserved capture available.
-    private func forgetLocally(message: String?) {
-        revokeCredentials()
-        clearSecuredState()
-        resetExerciseState()
-        resetProgressState()
-        resetHealthKitState()
-        restoreOfflineStateFromCapture()
+    /// The live session the credential coordinator preserves the journal for before revocation.
+    var credentialSession: IOSSession? {
+        get { session }
+        set { session = newValue }
+    }
+
+    /// The paired device identity the credential coordinator clears on revocation.
+    var credentialDevice: PairingDevice? {
+        get { device }
+        set { device = newValue }
+    }
+
+    /// The preserved capture's pairing identity, used when no live session or device remains.
+    var credentialOfflinePairingDeviceId: String? {
+        offlineCapture?.pairingDeviceId
+    }
+
+    /// Return the app to pairing after the credential coordinator has reset state and restored
+    /// the preserved capture.
+    func finishCredentialForget(message: String?) {
         pairedServerURL = store.serverURL
         phase = .pairing
         errorMessage = nil
         pairingError = message
     }
 
-    /// Drop the watch link, token and device identity; keep the journal and offline capture
-    /// and mark both with the server/pairing identity they belong to.
-    private func revokeCredentials() {
-        if let session {
-            let pairing = session.deviceID ?? device?.deviceID ?? offlineCapture?.pairingDeviceId
-            stampCaptureOwner(serverId: store.serverId, pairingDeviceId: pairing)
-            client.preserveJournal(
-                for: session,
-                serverId: store.serverId,
-                pairingDeviceId: pairing
-            )
-        }
-        watchPairing.reset()
-        tokens.delete()
-        store.device = nil
-        store.clearWatchLink()
-        device = nil
-        session = nil
-    }
-
     /// Stamp the capture with its server/pairing while it is empty or unowned. Never overwrites
     /// work that belongs to another server or pairing.
-    private func stampCaptureOwner(serverId: String?, pairingDeviceId: String?) {
+    func stampCaptureOwner(serverId: String?, pairingDeviceId: String?) {
         guard let serverId, !serverId.isEmpty,
               let pairingDeviceId, !pairingDeviceId.isEmpty else { return }
         do {
@@ -7042,7 +7039,7 @@ final class AppModel: ObservableObject {
 
     /// Rebuild the in-memory workout/plan surfaces from the preserved capture without touching
     /// disk. Quarantined work is kept on disk but not shown as the active server's workout.
-    private func restoreOfflineStateFromCapture() {
+    func restoreOfflineStateFromCapture() {
         do {
             let capture = try offlineStore.load()
             offlineCapture = capture
@@ -7098,7 +7095,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Clear every authenticated read that belonged to the old pairing.
-    private func clearSecuredState() {
+    func clearSecuredState() {
         bootstrap = nil
         today = nil
         reviewNudges = []
@@ -7110,38 +7107,8 @@ final class AppModel: ObservableObject {
         activeWorkout = nil
     }
 
-    /// Clear the offline store and reload it so the UI reflects the real disk state.
-    private func clearOfflineState() {
-        pendingSetCorrections = []
-        var cleared = false
-        do {
-            try offlineStore.clear()
-            cleared = true
-        } catch let error as OfflineCaptureStoreError {
-            offlinePersistenceError = error.errorDescription
-        } catch {
-            offlinePersistenceError = OfflineCaptureStoreError.io(
-                error.localizedDescription
-            ).errorDescription
-        }
-        do {
-            offlineCapture = try offlineStore.load()
-            offlineRecoveryError = nil
-            offlineRecoveryConflict = nil
-            offlineTelemetryError = nil
-            if cleared {
-                offlinePersistenceError = nil
-            }
-        } catch let error as OfflineCaptureStoreError {
-            offlineRecoveryError = error
-        } catch {
-            offlineRecoveryError = .io(error.localizedDescription)
-        }
-        isOffline = false
-    }
-
     /// Clear exercise catalogue, detail and history state.
-    private func resetExerciseState() {
+    func resetExerciseState() {
         exerciseCatalogue = []
         isLoadingExerciseCatalogue = false
         exerciseCatalogueError = nil
@@ -7162,7 +7129,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Clear progress, prescription and mutation state.
-    private func resetProgressState() {
+    func resetProgressState() {
         progress = nil
         progressError = nil
         hasLoadedProgress = false
@@ -7179,7 +7146,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Turn Health integration off for a device that is no longer paired.
-    private func resetHealthKitState() {
+    func resetHealthKitState() {
         healthKitDefaults.set(false, forKey: Self.healthKitDefaultsKey)
         healthKitEnabled = false
         healthKitState = .featureDisabled
@@ -7189,22 +7156,25 @@ final class AppModel: ObservableObject {
         healthKitFollowUp = false
     }
 
+    // MARK: Error handling
+
     private func handleMutation(_ error: Error) {
         noteOfflineHint(for: error)
-        if let api = error as? APIError, api.isAuthenticationFailure {
-            _ = apply(.mutationErrorCleared)
-            forgetLocally(message: api.errorDescription)
-        } else {
-            _ = apply(.operationFailed(
-                message: message(for: error),
-                ambiguous: Self.isAmbiguous(error)
-            ))
-            // A mutation the client could not confirm may still be in the journal. Retry it in
-            // the background instead of leaving every later write blocked until a relaunch.
-            if Self.isAmbiguous(error) {
-                refreshPendingMutations()
-                scheduleMutationRetry()
-            }
+        if credentials.forgetIfAuthenticationFailure(
+            error,
+            beforeForgetting: { _ = apply(.mutationErrorCleared) }
+        ) {
+            return
+        }
+        _ = apply(.operationFailed(
+            message: message(for: error),
+            ambiguous: Self.isAmbiguous(error)
+        ))
+        // A mutation the client could not confirm may still be in the journal. Retry it in
+        // the background instead of leaving every later write blocked until a relaunch.
+        if Self.isAmbiguous(error) {
+            refreshPendingMutations()
+            scheduleMutationRetry()
         }
     }
 
@@ -7225,11 +7195,8 @@ final class AppModel: ObservableObject {
 
     private func handle(_ error: Error) {
         noteOfflineHint(for: error)
-        if let api = error as? APIError, api.isAuthenticationFailure {
-            forgetLocally(message: api.errorDescription)
-        } else {
-            errorMessage = message(for: error)
-        }
+        if credentials.forgetIfAuthenticationFailure(error) { return }
+        errorMessage = message(for: error)
     }
 
     private func message(for error: Error) -> String {

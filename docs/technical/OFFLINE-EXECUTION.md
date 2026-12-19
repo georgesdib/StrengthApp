@@ -461,8 +461,29 @@ if one ever arrives. Instead:
 | `StrengthApp/Core/WatchHandoffInbox.swift` | Cold background receive: pairing validation, durable append, held acknowledgement. |
 | `StrengthApp/Core/WatchPairing.swift` | Warm receiver/serial drain, capability advertisement, plan push and execution push. |
 | `StrengthWatch/WatchSessionController.swift` | Watch plan cache file, WatchConnectivity file/plan delivery and handoff staging. |
-| `StrengthApp/Core/AppModel.swift` | Local-first call sites, the serialized drain, outcome handling, execution change UI flow. |
+| `StrengthApp/Core/AppModel.swift` | Local-first call sites, the serialized drain, outcome handling, execution change UI flow, and the AppModel-owned state/capture interface implementations for the credential coordinator. |
+| `StrengthApp/Core/CredentialCoordinator.swift` | Credential revocation, explicit/401 forget/restore ordering and journal preservation; delegates AppModel state resets and capture-dependent steps through its host and capture interfaces. |
 | `StrengthApp/Core/ExerciseCatalogueCache.swift`, `ExerciseReferenceCache.swift` | Offline picker/source caches keyed by server identity. |
+
+### Coordinator ownership after A1c #27
+
+The pilot extraction moved credential behavior, not published state (decision record:
+[`APPMODEL-COORDINATORS.md`](APPMODEL-COORDINATORS.md)). The ownership split is:
+
+| Behavior | Owner | Notes |
+|---|---|---|
+| Credential revocation, explicit forget, 401-only forget policy, forget/restore ordering, and journal preservation | `CredentialCoordinator` | `AppModel.forgetDevice()` is a forwarding facade; `AppModel` owns the coordinator instance. |
+| `@Published` credential/session state, reset surfaces (`clearSecuredState`, `resetExerciseState`, `resetProgressState`, `resetHealthKitState`) and the final pairing transition | `AppModel` | Supplied to the coordinator through `CredentialCoordinatorHosting`; no state is mirrored or duplicated. |
+| Capture owner stamping and capture-backed surface restore used by the credential flow | `AppModel` until #28 | Supplied to the coordinator through `CredentialCaptureBridging`; #28 moves these steps to `OfflineCaptureCoordinator` and rewires the interface. |
+| Pairing/refresh owner stamping and settled-owner adoption (`adoptCurrentCaptureOwnerIfSettled`) | `AppModel` until #28 | Called directly by pairing, refresh and the drain; #28 moves them to `OfflineCaptureCoordinator`. |
+| `OfflineCaptureStore`, `reloadOfflineCaptureFromStore`, `currentOutboxOperations` | `AppModel` until #28 | Unchanged by #27; see the ownership table in `APPMODEL-COORDINATORS.md`. |
+| Cold WatchConnectivity capture writes | `WatchHandoffInbox` | Deliberate boundary writer with its own store instance; never obtains the coordinator. |
+
+No `@Published` property moved in #27, so no view changed and no coordinator is observed yet.
+`CredentialCoordinatorTests` covers the coordinator's own ordering, identity fallbacks and
+401-only policy; `OfflineCredentialWipeTests` remains the AppModel-level credential-wipe parity
+gate. The unreferenced pre-#13 `clearOfflineState()` helper was deleted; explicit
+`discardAllOfflineCapture()` remains the only capture-clearing path.
 
 The dated sections below record each of these behaviours as it was introduced and
 the reviews/tests behind it. The automated coverage lives mainly in
@@ -1006,6 +1027,10 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   are stamped with `serverId` and the pairing device id and stay on disk indefinitely until an
   explicit **Discard offline work** action (also available from Settings while unpaired). Forget
   warns when unsynced work exists.
+- **Coordinator extraction (A1c #27).** The forget/restore orchestration now lives in
+  `CredentialCoordinator`; `AppModel` remains the `ObservableObject` facade, state owner and
+  capture-store owner. `CredentialCoordinatorTests` covers the coordinator's ordering, identity
+  fallbacks and 401-only policy; `OfflineCredentialWipeTests` stays the model-level parity gate.
 - **403 is permission, not death.** The client decodes a 403 envelope into the server-error form
   with its message/code and `APIError.isPermissionFailure`; `isAuthenticationFailure` is only
   401. No read or mutation 403 clears credentials, changes phase to pairing or drops work. The

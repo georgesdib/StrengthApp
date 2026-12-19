@@ -52,6 +52,10 @@ done
 # Documentation must stay on its shelves; the client check is pure shell.
 "$SCRIPT_DIR/check-docs-taxonomy.sh"
 
+# Swift 6 language-mode and sendability escape-hatch invariants must hold after #23.
+"$SCRIPT_DIR/test-swift6-invariants.sh"
+"$SCRIPT_DIR/check-swift6-invariants.sh"
+
 # AppModel structural budgets must hold while #22 decomposes the facade.
 "$SCRIPT_DIR/test-appmodel-budget.sh"
 "$SCRIPT_DIR/check-appmodel-budget.sh"

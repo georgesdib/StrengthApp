@@ -73,6 +73,13 @@ repository, and reports
 comment/string-aware counting. Lower the budget constants in the same change that shrinks the
 file; never raise them.
 
+CI also enforces the Swift 6 language-mode ratchet from #23: `scripts/check-swift6-invariants.sh`
+fails unless every Xcode target sets `SWIFT_VERSION = 6.0` and every StrengthCore SwiftPM target
+resolves to Swift 6. It also rejects `@preconcurrency`, `nonisolated(unsafe)`, and new
+`@unchecked Sendable` declarations outside the script's reviewed allowlist, and
+`scripts/test-swift6-invariants.sh` self-tests the guard. Retiring an unchecked conformance is
+welcome (remove its allowlist entry too); adding one requires review and an allowlist edit.
+
 Tests must never reach live HealthKit. A model built with the live
 `PhoneHealthKitWorkoutWriter` asks for workout-write authorisation when a workout finishes; the
 simulator shows a sheet nothing dismisses, the HealthKit client queue blocks, and every later

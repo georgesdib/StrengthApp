@@ -28,9 +28,15 @@ the owner's direction; A1c's new coordinator types will be built under Swift 6.
     not use default MainActor isolation.
 - Verification: clean `scripts/ci.sh` passed both schemes with warnings-as-errors, 997 tests (4
   known simulator skips, 0 failures), and no compiler warnings.
+- Verification covers both scheme builds and the unit-test target; the UI test targets compile
+  under Swift 6, but the live UI test suites are not executed by CI because they need a disposable
+  server and pairing data.
 - No `@preconcurrency` imports, no `nonisolated(unsafe)`, and no suppressed warnings. The migration
   adds two narrow production `@unchecked Sendable` boundary boxes where Apple SDK types lack the
   annotation; existing ones remain to review.
+- `scripts/check-swift6-invariants.sh` (wired into `scripts/ci.sh` and self-tested by
+  `scripts/test-swift6-invariants.sh`) guards the Swift 6 target settings and the reviewed
+  `@unchecked Sendable` allowlist, and rejects any new `@preconcurrency` or `nonisolated(unsafe)`.
 
 ## Method
 
@@ -138,7 +144,7 @@ establish a benefit there.
 - The production `@unchecked Sendable` boundaries now include `ChatToolbox`, `DeepSeekClient`,
   `ToolFailureLog`, `WatchReplyHandler` and `LiveActivityHandle`; the last two exist because the
   current WatchConnectivity and ActivityKit SDK types do not declare `Sendable`. Revisit them if
-  Apple adds those annotations.
+  Apple adds those annotations, and remove their entries from the guard allowlist when they go.
 - Test annotations must respect XCTestCase's nonisolated lifecycle overrides; default MainActor
   isolation is not a shortcut.
 - No SwiftPM test target exists, so each package module move must be verified through both app

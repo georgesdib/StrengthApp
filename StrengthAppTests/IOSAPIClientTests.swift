@@ -564,6 +564,20 @@ final class IOSAPIClientTests: XCTestCase {
         } catch {
             XCTFail("unexpected error: \(error)")
         }
+
+        let revokedBody = #"{"error":"device revoked","code":"device_revoked"}"#
+        let (revokedClient, _) = makeClient { _ in (403, Data(revokedBody.utf8)) }
+        do {
+            _ = try await revokedClient.bootstrap(session: session)
+            XCTFail("expected credential death for device_revoked")
+        } catch let error as APIError {
+            XCTAssertTrue(error.isAuthenticationFailure)
+            XCTAssertFalse(error.isPermissionFailure)
+            XCTAssertEqual(error.code, "device_revoked")
+            XCTAssertEqual(error.statusCode, 403)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
     }
     func testValidationEnvelopeIsKeptFor400() async {
         let body = #"{"error":"pairing code must be 8 digits","fields":{"code":"must be 8 digits"}}"#

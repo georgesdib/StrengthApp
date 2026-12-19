@@ -83,10 +83,17 @@ public enum APIError: LocalizedError, Equatable {
         }
     }
 
+    /// True when the server has ended this device's credential: the ordinary 401, or the
+    /// explicit `device_revoked` code on a 403. The server uses the code so the client can
+    /// distinguish credential death from a permission refusal without guessing from the status.
     public var isAuthenticationFailure: Bool {
         switch self {
-        case .unauthorized: return true
-        default: return false
+        case .unauthorized:
+            return true
+        case .server(403, "device_revoked", _, _, _):
+            return true
+        default:
+            return false
         }
     }
 
@@ -97,8 +104,10 @@ public enum APIError: LocalizedError, Equatable {
         switch self {
         case .forbidden:
             return true
-        case .http(let status, _, _), .server(let status, _, _, _, _):
+        case .http(let status, _, _):
             return status == 403
+        case .server(let status, let code, _, _, _):
+            return status == 403 && code != "device_revoked"
         default:
             return false
         }
@@ -534,7 +543,8 @@ public final class IOSAPIClient {
 
     public func mintWatch(
         session: IOSSession,
-        label: String = "Apple Watch"
+        label: String = "Apple Watch",
+        idempotencyKey: String = UUID().uuidString.lowercased()
     ) async throws -> WatchMintResponse {
         let cleanLabel = try Self.normalizeLabel(label, defaultLabel: "Apple Watch")
         var request = URLRequest(url: try url(path: "api/ios/v1/devices/watch", query: [], baseURL: session.baseURL))
@@ -544,6 +554,7 @@ public final class IOSAPIClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(session.token)", forHTTPHeaderField: "Authorization")
+        request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
         request.httpBody = try encoder.encode(WatchMintRequest(label: cleanLabel))
         let (data, response) = try await performNoRetry(request)
         try validate(response, data: data)

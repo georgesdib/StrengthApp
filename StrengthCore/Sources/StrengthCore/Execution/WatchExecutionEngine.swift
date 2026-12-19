@@ -763,6 +763,9 @@ public final class WatchExecutionEngine {
         } catch let api as APIError {
             // A 403 is a permission refusal, not credential death: keep the credential, the
             // session and any queued work, and surface the server's own code and message.
+            // A 403 carrying `device_revoked` is the exception: the server ended this
+            // credential, so report it as missing rather than as permission.
+            if api.isAuthenticationFailure { return .credentialsMissing }
             if api.isPermissionFailure { return permissionFailure(api) }
             switch api {
             case .unauthorized:
@@ -2464,7 +2467,7 @@ public final class WatchExecutionEngine {
             // server's message is surfaced. An older phone's 401 is likewise the phone's
             // credential failure, never a reason to invalidate the watch's own credential.
             if rejectedError.isPermissionFailure { return permissionFailure(rejectedError) }
-            if ack.errorStatus == 401 {
+            if ack.errorStatus == 401 || rejectedError.isAuthenticationFailure {
                 refresh()
                 return .retry(at: now().addingTimeInterval(Self.handoffRetryDelay))
             }
@@ -3773,6 +3776,8 @@ public final class WatchExecutionEngine {
         }
         // A 403 is a permission refusal, not credential death: keep the credential, the session
         // and the queued operation, and surface the server's own code and message.
+        // `device_revoked` is the coded exception and does invalidate the credential.
+        if api.isAuthenticationFailure { return .credentialsMissing }
         if api.isPermissionFailure { return permissionFailure(api) }
         switch api {
         case .unauthorized, .forbidden:

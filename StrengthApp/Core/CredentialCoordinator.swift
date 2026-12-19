@@ -110,7 +110,7 @@ final class CredentialCoordinator: ObservableObject {
         host.finishCredentialForget(message: message)
     }
 
-    /// Forget only when the error is an authentication failure (HTTP 401).
+    /// Forget only when the error is an authentication failure (HTTP 401 or 403 `device_revoked`).
     ///
     /// A 403 is a permission failure and keeps the pairing and captured work; transport,
     /// decoding and 5xx errors are not credential failures either. The optional callback runs

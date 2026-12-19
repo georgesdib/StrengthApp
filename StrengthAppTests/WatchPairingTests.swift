@@ -834,6 +834,50 @@ final class WatchPairingTests: XCTestCase {
         XCTAssertNotNil(coordinator.errorMessage)
     }
 
+    func testMintRetryReusesTheIdempotencyKeyUntilTheCredentialIsAdopted() async {
+        let (store, defaults, suite) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let connectivity = FakeWatchConnectivity()
+        var keys: [String] = []
+        var attempts = 0
+        let transport = StubTransport { request in
+            guard request.httpMethod == "POST",
+                  request.url?.path == "/api/ios/v1/devices/watch" else {
+                return (404, Data())
+            }
+            keys.append(request.value(forHTTPHeaderField: "Idempotency-Key") ?? "")
+            attempts += 1
+            if attempts == 1 { throw URLError(.timedOut) }
+            return (201, self.mintBody(epoch: 1))
+        }
+        let client = IOSAPIClient(transport: transport)
+        let coordinator = WatchPairingCoordinator(
+            client: client,
+            store: store,
+            connectivity: connectivity
+        )
+        coordinator.start(session: phoneSession, homeBaseURL: store.homeServerURL)
+
+        // The first 201 is lost: the phone does not know whether the server minted a watch.
+        await coordinator.pair()
+        XCTAssertEqual(keys.count, 1)
+        XCTAssertNotNil(coordinator.errorMessage)
+        XCTAssertEqual(store.watchMintIdempotencyKey, keys[0])
+
+        // The retry names the same operation so the server can replay the original token
+        // instead of revoking the watch it just minted.
+        await coordinator.pair()
+        XCTAssertEqual(keys.count, 2)
+        XCTAssertEqual(keys[0], keys[1])
+        XCTAssertNil(store.watchMintIdempotencyKey)
+        XCTAssertEqual(coordinator.link?.epoch, 1)
+
+        // Once adopted, a deliberate new mint is a new operation with a new key.
+        await coordinator.pair()
+        XCTAssertEqual(keys.count, 3)
+        XCTAssertNotEqual(keys[2], keys[1])
+    }
+
     func testTheReportedWatchBuildSurvivesAPhoneRelaunch() {
         let suite = "WatchBuildTests-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {

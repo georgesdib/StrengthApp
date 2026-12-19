@@ -816,8 +816,23 @@ final class WatchPairingCoordinator: ObservableObject {
         retryAttempts = 0
         autoMintAttempts = 0
         configRebaselineAttempts = 0
+        store.watchMintIdempotencyKey = nil
         errorMessage = nil
         updatePhase()
+    }
+
+    /// The Idempotency-Key for the current watch-mint attempt.
+    ///
+    /// Reusing the key across a lost 201 lets the server replay the original watch credential
+    /// instead of revoking it and minting a replacement. The key persists until the credential
+    /// is adopted or the pairing is forgotten.
+    private func mintIdempotencyKey() -> String {
+        if let existing = store.watchMintIdempotencyKey, !existing.isEmpty {
+            return existing
+        }
+        let key = UUID().uuidString.lowercased()
+        store.watchMintIdempotencyKey = key
+        return key
     }
 
     func pair() async {
@@ -846,10 +861,14 @@ final class WatchPairingCoordinator: ObservableObject {
             updatePhase()
         }
         do {
-            let minted = try await client.mintWatch(session: session)
+            let minted = try await client.mintWatch(
+                session: session, idempotencyKey: mintIdempotencyKey()
+            )
             await adopt(minted: minted, manual: true)
         } catch {
-            errorMessage = message(for: error)
+            if !notifyAuthenticationFailure(error) {
+                errorMessage = message(for: error)
+            }
         }
     }
 
@@ -876,9 +895,12 @@ final class WatchPairingCoordinator: ObservableObject {
         } catch let error as APIError where Self.isNotFound(error) {
             errorMessage = nil
         } catch {
-            // The server may have revoked the watch before its response was lost, or may still
-            // have it active. Either way this iPhone stays closed and retries on foreground.
-            errorMessage = Self.revocationUnconfirmedMessage
+            if !notifyAuthenticationFailure(error) {
+                // The server may have revoked the watch before its response was lost, or may
+                // still have it active. Either way this iPhone stays closed and retries on
+                // foreground.
+                errorMessage = Self.revocationUnconfirmedMessage
+            }
         }
     }
 
@@ -935,6 +957,7 @@ final class WatchPairingCoordinator: ObservableObject {
         )
         link = next
         store.watchLink = next
+        store.watchMintIdempotencyKey = nil
         pendingToken = minted.token
         if manual {
             retryAttempts = 0
@@ -972,7 +995,7 @@ final class WatchPairingCoordinator: ObservableObject {
                 errorMessage = nil
             }
         } catch {
-            // Keep the local failure visible; the next foreground retries.
+            _ = notifyAuthenticationFailure(error)
         }
     }
 
@@ -1011,7 +1034,9 @@ final class WatchPairingCoordinator: ObservableObject {
             updatePhase()
         } catch {
             // A foreground check must not create a watch token when the server is unreachable.
-            errorMessage = message(for: error)
+            if !notifyAuthenticationFailure(error) {
+                errorMessage = message(for: error)
+            }
         }
     }
 
@@ -1030,11 +1055,15 @@ final class WatchPairingCoordinator: ObservableObject {
             updatePhase()
         }
         do {
-            let minted = try await client.mintWatch(session: session)
+            let minted = try await client.mintWatch(
+                session: session, idempotencyKey: mintIdempotencyKey()
+            )
             guard isActive else { return }
             await adopt(minted: minted, manual: false)
         } catch {
-            errorMessage = message(for: error)
+            if !notifyAuthenticationFailure(error) {
+                errorMessage = message(for: error)
+            }
         }
     }
 
@@ -2295,6 +2324,8 @@ final class WatchPairingCoordinator: ObservableObject {
                 return "Could not reach the Home Server. Apple Watch operations use Home only; Away is never used."
             case .unauthorized, .forbidden:
                 return "The Home Server rejected this iPhone's credential. Pair the iPhone again."
+            case .server(403, "device_revoked", _, _, _):
+                return "The Home Server revoked this iPhone's credential. Pair the iPhone again."
             default:
                 break
             }
@@ -2304,6 +2335,18 @@ final class WatchPairingCoordinator: ObservableObject {
             return api.errorDescription ?? "The watch request failed."
         }
         return error.localizedDescription
+    }
+
+    /// Report a credential-death error to the app's forget-and-re-pair path; other failures stay
+    /// visible in this coordinator's own error message.
+    @discardableResult
+    private func notifyAuthenticationFailure(_ error: Error) -> Bool {
+        guard let api = error as? APIError, api.isAuthenticationFailure else { return false }
+        let failure = api.errorDescription
+        Task { @MainActor [weak self] in
+            self?.onAuthenticationFailure?(failure)
+        }
+        return true
     }
 
     private static func isNotFound(_ error: APIError) -> Bool {

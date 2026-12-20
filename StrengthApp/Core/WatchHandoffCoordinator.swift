@@ -119,7 +119,7 @@ final class WatchHandoffCoordinator: ObservableObject {
             case .addSet(let addSet):
                 return try holdHandoffAddSet(
                     operation,
-                    body: addSet.withOriginDeviceId(deviceID),
+                    body: addSet.withOriginDeviceId(addSet.originDeviceId ?? deviceID),
                     deviceID: deviceID
                 )
             case .executionEvents(let events):
@@ -313,8 +313,9 @@ final class WatchHandoffCoordinator: ObservableObject {
         guard var entry = handoffEntry(
             operation, deviceID: deviceID, localSetId: localSetId
         ), case .addSet = entry.body else { return .declined }
-        // Match the live relay: the phone stamps the capturing watch device as the set's origin.
-        entry.body = .addSet(body.withOriginDeviceId(deviceID))
+        // Match the live relay: fill in the capturing watch device as origin only when
+        // absent (#42 item 5).
+        entry.body = .addSet(body.withOriginDeviceId(body.originDeviceId ?? deviceID))
         guard let workout = host.handoffHostActiveWorkout,
               workout.workoutId == operation.workoutId else {
             _ = try offline.record(entry)

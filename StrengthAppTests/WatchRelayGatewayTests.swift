@@ -86,6 +86,78 @@ final class WatchRelayGatewayTests: XCTestCase {
         XCTAssertEqual(returned.workoutId, "workout-1")
     }
 
+    /// #42 item 5: a set captured before a re-pair keeps its stored origin on relay retry, so
+    /// the same idempotency key never resends with a different body. The request carries the
+    /// new session's device id; the body carries the origin the set was captured under.
+    func testRelayedAddSetPreservesStoredOriginAfterRepair() async throws {
+        var capturedBodies: [Data] = []
+        let transport = StubTransport { request in
+            if let body = request.httpBody { capturedBodies.append(body) }
+            return (200, Data(Fixtures.workoutWithSet.utf8))
+        }
+        let coordinator = makeCoordinator(transport: transport)
+        let body = AddSetRequest(
+            exerciseId: "competition_squat",
+            loadKg: 150,
+            reps: 3,
+            rir: 1,
+            velocityMps: nil,
+            setIndex: 2,
+            planItemIndex: 0,
+            originDeviceId: "watch-old"
+        )
+        let request = WatchRelayRequest(
+            operation: .addSet,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-new",
+            workoutId: "workout-1",
+            idempotencyKey: "watch-op-repair",
+            payload: try snakeCaseEncoder().encode(body)
+        )
+        let value = try await sendRelay(request, coordinator: coordinator)
+        XCTAssertTrue(value.ok)
+        let sent = try JSONDecoder.withSnakeCase.decode(
+            AddSetRequest.self, from: try XCTUnwrap(capturedBodies.last)
+        )
+        XCTAssertEqual(
+            sent.originDeviceId, "watch-old",
+            "the stored origin is preserved, not re-stamped with the new session device"
+        )
+    }
+
+    func testRelayedAddSetFillsOriginWhenBodyOmitsIt() async throws {
+        var capturedBodies: [Data] = []
+        let transport = StubTransport { request in
+            if let body = request.httpBody { capturedBodies.append(body) }
+            return (200, Data(Fixtures.workoutWithSet.utf8))
+        }
+        let coordinator = makeCoordinator(transport: transport)
+        let body = AddSetRequest(
+            exerciseId: "competition_squat",
+            loadKg: 150,
+            reps: 3,
+            rir: 1,
+            velocityMps: nil,
+            setIndex: 2,
+            planItemIndex: 0
+        )
+        let request = WatchRelayRequest(
+            operation: .addSet,
+            baseURL: "http://home.local:8000",
+            token: "watch-token",
+            deviceID: "watch-1",
+            workoutId: "workout-1",
+            idempotencyKey: "watch-op-no-origin",
+            payload: try snakeCaseEncoder().encode(body)
+        )
+        let value = try await sendRelay(request, coordinator: coordinator)
+        XCTAssertTrue(value.ok)
+        let sent = try JSONDecoder.withSnakeCase.decode(
+            AddSetRequest.self, from: try XCTUnwrap(capturedBodies.last)
+        )
+        XCTAssertEqual(sent.originDeviceId, "watch-1")
+    }
 
     func testAPhoneThatCannotReachTheServerHoldsTheFinish() async throws {
         let transport = StubTransport { _ in (500, Data()) }

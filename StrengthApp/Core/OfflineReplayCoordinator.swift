@@ -230,7 +230,12 @@ final class OfflineReplayCoordinator: ObservableObject {
             host.replayHostFinishCompletedWorkout(workoutId: operation.workoutId)
             WorkoutLiveActivityController.shared.endWorkout(operation.workoutId)
             let remaining = offline.pendingOperations
-            if remaining.isEmpty {
+            // A stale held finish draining beside a newer active workout must not clear the
+            // newer capture snapshot either (#42 item 6); acknowledgeCompletion already
+            // id-guards its own clear, and the whole-capture clear needs the same guard.
+            let captureActiveWorkoutId = offline.capture?.activeWorkout?.workoutId
+            if remaining.isEmpty,
+               captureActiveWorkoutId == nil || captureActiveWorkoutId == operation.workoutId {
                 offline.clearOfflineCaptureAfterServerCompletion()
                 // The clear removes the capture's last-completed identity; keep it so the watch
                 // can still hand over late work for the session it just finished.

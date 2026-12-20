@@ -446,7 +446,7 @@ final class WatchHandoffInbox {
                 in: defaults
             )
             let adjusted = remembered.map { addSet.withSetIndex($0) } ?? addSet
-            entry.body = .addSet(adjusted.withOriginDeviceId(deviceID))
+            entry.body = .addSet(adjusted.withOriginDeviceId(adjusted.originDeviceId ?? deviceID))
         }
         return entry
     }

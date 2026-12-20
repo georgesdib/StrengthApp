@@ -941,15 +941,26 @@ public final class OfflineCaptureStore {
         return try loadUnlocked()
     }
 
-    /// Drop an acknowledged finish and clear the active workout in one write.
+    /// Drop an acknowledged finish and, when it is the active workout's finish, clear the
+    /// active workout in one write.
+    ///
+    /// A held finish can drain after a newer workout has become active. That stale receipt
+    /// must only remove its own operation: clearing the snapshot (and the removal/mapping
+    /// state that belongs to the newer workout) would make the newer workout disappear from
+    /// the durable capture. Mirrors the id guard on the start-replay path (#42 item 6).
     public func acknowledgeCompletion(_ operationId: String) throws -> OfflineCapture {
         lock.lock()
         defer { lock.unlock() }
         var capture = try loadUnlocked()
+        let finishingWorkoutId = capture.operations
+            .first { $0.operationId == operationId }?.workoutId
         capture.operations.removeAll { $0.operationId == operationId }
-        capture.activeWorkout = nil
-        capture.removedServerSetIds = nil
-        capture.localSetMappings = nil
+        if capture.activeWorkout == nil
+            || capture.activeWorkout?.workoutId == finishingWorkoutId {
+            capture.activeWorkout = nil
+            capture.removedServerSetIds = nil
+            capture.localSetMappings = nil
+        }
         try saveUnlocked(capture)
         return try loadUnlocked()
     }

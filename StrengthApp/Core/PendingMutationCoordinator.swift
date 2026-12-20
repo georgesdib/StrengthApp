@@ -281,6 +281,13 @@ final class PendingMutationCoordinator: ObservableObject {
         var message: String?
         var pendingWatchPush = false
         for entry in entries {
+            // Recorded-activity sync is cursor-driven and each upload is idempotent on the
+            // HealthKit UUID. A legacy journal entry cannot add safety, and keeping it would
+            // consume a bounded journal slot; the next sync re-sends from the saved cursor.
+            if entry.kind == .healthkitActivity {
+                client.discard(entry)
+                continue
+            }
             // A queued HealthKit import is superseded: its body may be stale and block writes.
             if entry.kind == .healthkitBodyweight {
                 client.discard(entry)

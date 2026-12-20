@@ -154,6 +154,11 @@ while a pass is running, the loop takes one more pass after the current one.
    they are replayed through `POST /api/ios/v1/exercises/<id>/note` and are not
    tied to an active workout, so finishing or discarding the workout does not
    discard them.
+   Recorded-activity HealthKit uploads are not journaled at all: that sync is
+   cursor-driven and the server deduplicates each item by its HealthKit UUID.
+   Legacy `healthkitActivity` journal entries are discarded during journal
+   recovery, and a HealthKit sync clears superseded activity and bodyweight
+   entries before starting, so a full journal cannot block health sync.
 2. Re-read `offline-capture.json`. A background watch-handoff receiver can append
    to the same file while no `AppModel` exists; the drain must not decide from a
    stale in-memory copy.

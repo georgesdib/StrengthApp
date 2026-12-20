@@ -415,4 +415,36 @@ final class PendingMutationCoordinatorTests: XCTestCase {
         harness.coordinator.dismissExecutionChangeRejection()
         XCTAssertNil(harness.coordinator.executionChangeRejection)
     }
+
+    /// Recorded-activity imports are cursor-driven and idempotent. A legacy activity journal
+    /// entry is discarded on recovery rather than replayed or left consuming bounded space.
+    func testRecoveryDiscardsLegacyHealthActivityJournalEntries() async throws {
+        var requests = 0
+        let transport = StubTransport { _ in
+            requests += 1
+            return (200, Data("{}".utf8))
+        }
+        let harness = try Harness(transport: transport)
+        defer { harness.cleanup() }
+        let legacy = PendingMutation(
+            operationId: "legacy-activity",
+            deviceId: "device-1",
+            serverURL: "http://127.0.0.1:8000",
+            kind: .healthkitActivity,
+            targetId: nil,
+            path: "api/ios/v1/healthkit/workouts",
+            bodyData: Data("{\"workouts\":[]}".utf8),
+            createdAt: Date()
+        )
+        try harness.journal.record(legacy)
+        harness.coordinator.refreshPendingMutations()
+
+        await harness.coordinator.recoverPendingMutations()
+
+        XCTAssertEqual(requests, 0)
+        XCTAssertTrue(harness.coordinator.pendingMutations.isEmpty)
+        XCTAssertTrue(
+            harness.client.pendingMutations(for: harness.host.pendingHostSession!).isEmpty
+        )
+    }
 }

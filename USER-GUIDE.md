@@ -294,6 +294,8 @@ The app keeps the active workout and pending operations on the phone before ackn
 - Sets, form ratings, finish operations and execution events can be queued.
 - Exercise setup-note edits are journaled separately from the workout: they stay visible
   offline, survive finishing or discarding the workout, and replay when the server is reachable.
+- Recorded-activity HealthKit uploads retry from their saved cursor rather than filling the
+  bounded pending-mutation journal; a pending entry from an older build is cleared on sync.
 - The exercise catalogue is cached on the phone: the library and exercise pickers remain usable
   offline. Substitutions and additions are applied locally and queued; other plan edits still
   require the server.

@@ -785,7 +785,10 @@ public final class IOSAPIClient {
 // MARK: - HealthKit activity (C2)
 
     /// Uploads in two calls by design: a sample cannot be attached before its workout exists on the
-    /// server. Each call is idempotent on the HealthKit UUID, so a retry costs nothing.
+    /// server. Each call is idempotent on the HealthKit UUID, so a retry costs nothing. These
+    /// uploads are cursor-driven and therefore bypass the bounded mutation journal: a failed
+    /// attempt is retried from the saved cursor, and journaling every attempt would fill the
+    /// journal and block unrelated writes.
     public func uploadActivity(
         _ body: HealthKitActivityWorkoutsBody,
         session: IOSSession,
@@ -797,7 +800,8 @@ public final class IOSAPIClient {
             kind: .healthkitActivity,
             targetId: nil,
             session: session,
-            idempotencyKey: idempotencyKey
+            idempotencyKey: idempotencyKey,
+            journaling: false
         )
     }
 
@@ -812,7 +816,8 @@ public final class IOSAPIClient {
             kind: .healthkitActivity,
             targetId: nil,
             session: session,
-            idempotencyKey: idempotencyKey
+            idempotencyKey: idempotencyKey,
+            journaling: false
         )
     }
 

@@ -2,10 +2,12 @@ import Foundation
 
 /// The start window of an issued plan, and the countdown the phone shows for it.
 ///
-/// The server stamps every ready plan with an `expires_at` (`issued_plan_ttl_seconds`, four
-/// hours by default) and refuses a start recorded outside that window with
-/// `410 plan_expired`. The phone therefore shows the time left and retires the plan when it
-/// runs out, instead of leaving a Start affordance that the server will reject at sync.
+/// The server stamps every ready plan with `plan_expires_at`: the later of one hour after
+/// it became ready and 22:00 Europe/London on its `for_date` (strength-app#5), so a plan
+/// pre-generated at 02:00 lasts the day and a late-evening plan may run past midnight. The
+/// server refuses a start recorded outside that window with `410 plan_expired`. The phone
+/// keeps no TTL of its own: it shows the time left against the server's stamp and retires
+/// the plan when it runs out, instead of leaving a Start affordance the server will reject.
 public enum PlanExpiry {
     /// How much time left starts warning the athlete, in seconds.
     public static let warningThreshold: TimeInterval = 15 * 60

@@ -492,20 +492,24 @@ final class WatchPairingCoordinator: ObservableObject {
         }
         let requestID = UUID().uuidString.lowercased()
         let started = Date()
+        // WCSession calls reply/error handlers on a background queue; @Sendable keeps these
+        // closures nonisolated under the default MainActor isolation and only Sendable values
+        // cross into the main-actor Task.
         connectivity.sendMessage(
             ["kind": "spike", "request_id": requestID],
-            replyHandler: { [weak self] reply in
+            replyHandler: { @Sendable [weak self] reply in
+                let echoed = reply["request_id"] as? String
                 Task { @MainActor in
                     let elapsed = Int(Date().timeIntervalSince(started) * 1000)
-                    let echoed = reply["request_id"] as? String
                     self?.connectivitySpikeStatus = echoed == requestID
                         ? "Watch replied in \(elapsed) ms."
                         : "Watch replied with the wrong request id."
                 }
             },
-            errorHandler: { [weak self] error in
+            errorHandler: { @Sendable [weak self] error in
+                let message = error.localizedDescription
                 Task { @MainActor in
-                    self?.connectivitySpikeStatus = error.localizedDescription
+                    self?.connectivitySpikeStatus = message
                 }
             }
         )

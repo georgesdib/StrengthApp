@@ -158,6 +158,18 @@ phone's own outbox and journal hold nothing for that workout or its issued plan.
 `0/0` status no longer settles. The watch suppresses its status while its saved ledger fails to
 restore and retries the restore when it becomes active again.
 
+## Swift 6 callback isolation (2026-12-20)
+
+`WCSession.sendMessage` invokes its reply and error handlers on a background queue. Under the
+app targets' default `MainActor` isolation, an unannotated closure literal created in a
+`@MainActor` context inherits that isolation and traps at runtime when WatchConnectivity calls it
+off-main. That crashed the watch on **Test connection** (`WatchSessionController.testConnectivity`)
+and could do the same for the live relay's relay-reply handlers. Both targets now mark those
+handler closures `@Sendable`, extract only `Sendable` values, and hop to `@MainActor` inside a
+`Task` before touching UI state. The same rule applies to any future `WCSession` completion
+handler: keep the boundary closure nonisolated, or wrap it in a `Sendable` carrier as
+`LiveWatchConnectivitySession` does on the phone for incoming messages.
+
 ## Code map
 
 - `StrengthCore/Execution/WatchRelayModels.swift` — envelope and coding.

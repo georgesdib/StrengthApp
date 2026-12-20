@@ -95,7 +95,12 @@ final class WatchRelayGatewayTests: XCTestCase {
             if let body = request.httpBody { capturedBodies.append(body) }
             return (200, Data(Fixtures.workoutWithSet.utf8))
         }
-        let coordinator = makeCoordinator(transport: transport)
+        // The re-paired watch is the live link the relay authenticates; only the body keeps
+        // the pre-repair origin it was captured under.
+        let coordinator = makeCoordinator(
+            transport: transport,
+            link: FaultTestData.watchLink(deviceID: "watch-new")
+        )
         let body = AddSetRequest(
             exerciseId: "competition_squat",
             loadKg: 150,

@@ -11,8 +11,8 @@ final class WorkoutAutomationTests: XCTestCase {
     private var sceneRunner: StubSceneRunner!
     private var suite = ""
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         // A per-test suite: XCTest can run test methods concurrently, and a shared domain would let
         // one test clear another's shortcuts mid-flight.
         suite = "com.georgesdibpersonalteam.StrengthApp.tests.automation.\(UUID().uuidString)"
@@ -26,9 +26,9 @@ final class WorkoutAutomationTests: XCTestCase {
         automation.confirmScenes = false
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         defaults.removePersistentDomain(forName: suite)
-        super.tearDown()
+        try await super.tearDown()
     }
 
     func testFiresOncePerSessionAndEvent() async {

@@ -5,12 +5,14 @@ import StrengthCore
 /// shell for the current phase.
 struct RootView: View {
     @StateObject private var model: AppModel
+    @ObservedObject private var offline: OfflineCaptureCoordinator
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let model = AppModel(watchConnectivity: LiveWatchConnectivitySession.shared)
         PhoneIntentBridge.model = model
         _model = StateObject(wrappedValue: model)
+        _offline = ObservedObject(wrappedValue: model.offline)
     }
 
     var body: some View {
@@ -23,10 +25,17 @@ struct RootView: View {
                         .foregroundStyle(.secondary)
                 }
             case .pairing:
-                PairingView(model: model)
+                if model.hasPreservedJournal || offline.hasCaptureWork {
+                    MainTabView(model: model)
+                } else {
+                    PairingView(model: model)
+                }
             case .paired:
                 MainTabView(model: model)
             }
+        }
+        .sheet(isPresented: $model.showingPairingSheet) {
+            PairingView(model: model)
         }
         // Selection is opt-in in SwiftUI. Applying it at the root makes the prose on the
         // ordinary screens selectable without touching every Text; controls keep their taps.

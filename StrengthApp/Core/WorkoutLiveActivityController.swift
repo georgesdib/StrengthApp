@@ -5,6 +5,108 @@ import StrengthCore
 import UIKit
 import os
 
+/// Carries one ActivityKit handle into its async update/end call. The SDK's `Activity` class does
+/// not declare `Sendable`; the controller still owns the activity on the main actor, and this box
+/// only marks the narrow handoff to ActivityKit's nonisolated async operations. Keep it private to
+/// this controller so the unchecked assertion cannot spread to other code.
+private nonisolated struct LiveActivityHandle: @unchecked Sendable {
+    let activity: Activity<WorkoutActivityAttributes>
+
+    func update(_ content: ActivityContent<WorkoutActivityAttributes.ContentState>) async {
+        await activity.update(content)
+    }
+
+    func end() async {
+        await activity.end(nil, dismissalPolicy: .immediate)
+    }
+}
+
+/// A card as the controller sees it. The production implementation wraps ActivityKit's `Activity`;
+/// the protocol lets a test pause a request and race an end against it.
+@MainActor
+protocol WorkoutCardHandle: AnyObject {
+    /// The identifier ActivityKit assigned to the card.
+    var id: String { get }
+    /// The state the card is currently showing.
+    var state: WorkoutActivityAttributes.ContentState { get }
+    /// Replaces the card's content.
+    func update(_ content: ActivityContent<WorkoutActivityAttributes.ContentState>) async
+    /// Ends the card immediately so the system stops listing it.
+    func end() async
+}
+
+/// The ActivityKit surface the controller depends on. Injecting it keeps the start/end race
+/// testable without a real Live Activity.
+@MainActor
+protocol WorkoutCardSystem: AnyObject {
+    /// Whether the person allowed Live Activities for Strength.
+    var areActivitiesEnabled: Bool { get }
+    /// Whether the app is in the foreground, where ActivityKit permits starting a card.
+    var isApplicationActive: Bool { get }
+    /// The cards the system still lists.
+    func listedCards() -> [any WorkoutCardHandle]
+    /// Requests a new card with `content` as its first state.
+    func requestCard(
+        content: ActivityContent<WorkoutActivityAttributes.ContentState>
+    ) async throws -> any WorkoutCardHandle
+    /// Ends every card the system lists.
+    func closeAll() async
+}
+
+/// The production card wrapper around one ActivityKit activity.
+@MainActor
+private final class SystemWorkoutCardHandle: WorkoutCardHandle {
+    private let activity: Activity<WorkoutActivityAttributes>
+    private let handle: LiveActivityHandle
+
+    var id: String { activity.id }
+    var state: WorkoutActivityAttributes.ContentState { activity.content.state }
+
+    init(activity: Activity<WorkoutActivityAttributes>) {
+        self.activity = activity
+        self.handle = LiveActivityHandle(activity: activity)
+    }
+
+    func update(_ content: ActivityContent<WorkoutActivityAttributes.ContentState>) async {
+        await handle.update(content)
+    }
+
+    func end() async {
+        await handle.end()
+    }
+}
+
+/// The production ActivityKit operations. The controller runs on the main actor, so the
+/// foreground-only start check reads the live scene state.
+@MainActor
+private final class SystemWorkoutCardSystem: WorkoutCardSystem {
+    var areActivitiesEnabled: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
+    var isApplicationActive: Bool { UIApplication.shared.applicationState == .active }
+
+    func listedCards() -> [any WorkoutCardHandle] {
+        Activity<WorkoutActivityAttributes>.activities.map { activity in
+            SystemWorkoutCardHandle(activity: activity) as any WorkoutCardHandle
+        }
+    }
+
+    func requestCard(
+        content: ActivityContent<WorkoutActivityAttributes.ContentState>
+    ) async throws -> any WorkoutCardHandle {
+        let activity = try Activity.request(
+            attributes: WorkoutActivityAttributes(),
+            content: content
+        )
+        return SystemWorkoutCardHandle(activity: activity)
+    }
+
+    func closeAll() async {
+        for activity in Activity<WorkoutActivityAttributes>.activities {
+            let handle = LiveActivityHandle(activity: activity)
+            await handle.end()
+        }
+    }
+}
+
 /// Owns the single workout Live Activity.
 ///
 /// The card is scoped to the training session rather than to one rest: while a rest is open it
@@ -40,7 +142,8 @@ final class WorkoutLiveActivityController: ObservableObject {
     private(set) var lastEnd: (text: String, at: Date)?
 
     private let defaults: UserDefaults
-    private var stored: Activity<WorkoutActivityAttributes>?
+    private let system: any WorkoutCardSystem
+    private var stored: (any WorkoutCardHandle)?
     private var currentState: WorkoutActivityAttributes.ContentState?
     /// A state that arrived while the first request was still being created, such as a rest
     /// logged immediately after the workout started. It is applied once the request returns.
@@ -50,22 +153,30 @@ final class WorkoutLiveActivityController: ObservableObject {
     /// The next foreground activation retries it, so a rest logged during a transition does not
     /// lose its card for the rest of the session.
     private var retryPendingStart = false
+    /// Bumped whenever a start begins or an end invalidates the card. A start task captures the
+    /// value it began with and checks it after every await, so an end that races the
+    /// `Activity.request` ends the late card instead of storing it.
+    private var startGeneration = 0
     private let log = Logger(subsystem: "com.georgesdibpersonalteam.StrengthApp", category: "WorkoutActivity")
 
     /// The Control Center intent runs before this object exists, so its recorded reason is adopted
     /// here. A stored reason from an earlier session is only a hint; a started card clears it.
-    init(defaults: UserDefaults = .standard) {
+    /// The card system is injectable so a pending start can be raced against an end in tests.
+    init(
+        defaults: UserDefaults = .standard,
+        system: (any WorkoutCardSystem)? = nil
+    ) {
         self.defaults = defaults
+        self.system = system ?? SystemWorkoutCardSystem()
         self.lastProblem = WorkoutCardDiagnostics.load(defaults: defaults)
     }
 
     /// The activity the system still lists. An activity ended outside this object — for example by
     /// the Live Activity's Skip button or by the person dismissing it — must not keep the next
     /// rest from showing.
-    private var activity: Activity<WorkoutActivityAttributes>? {
+    private var activity: (any WorkoutCardHandle)? {
         guard let stored else { return nil }
-        guard Activity<WorkoutActivityAttributes>.activities.contains(where: { $0.id == stored.id })
-        else { return nil }
+        guard system.listedCards().contains(where: { $0.id == stored.id }) else { return nil }
         return stored
     }
 
@@ -93,7 +204,7 @@ final class WorkoutLiveActivityController: ObservableObject {
             currentState = nil
             return
         }
-        currentState = current.content.state
+        currentState = current.state
     }
 
     /// Picks up a card this object did not create, which happens after a relaunch or when a
@@ -101,15 +212,15 @@ final class WorkoutLiveActivityController: ObservableObject {
     /// app was gone is moved to the active state instead of lingering as a countdown at zero.
     func adoptExisting() {
         guard stored == nil else { return }
-        let activities = Activity<WorkoutActivityAttributes>.activities
-        guard let first = activities.first else { return }
+        let cards = system.listedCards()
+        guard let first = cards.first else { return }
         stored = first
-        currentState = first.content.state
+        currentState = first.state
         retryPendingStart = false
         // A card the system still lists means the last recorded reason is stale.
         lastProblem = nil
-        for extra in activities.dropFirst() {
-            Task { await extra.end(nil, dismissalPolicy: .immediate) }
+        for extra in cards.dropFirst() {
+            Task { @MainActor in await extra.end() }
         }
         if let state = currentState, state.phase == .resting,
            let end = state.endDate, end <= Date() {
@@ -159,7 +270,7 @@ final class WorkoutLiveActivityController: ObservableObject {
     /// caller fall back to a notification the person can tap. A state that arrives while a start
     /// is in flight is retained and applied when ActivityKit returns the activity.
     private func show(_ state: WorkoutActivityAttributes.ContentState) -> Bool {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+        guard system.areActivitiesEnabled else {
             return refuseDisabledCard()
         }
         if stored == nil { adoptExisting() }
@@ -168,7 +279,7 @@ final class WorkoutLiveActivityController: ObservableObject {
         }
         // Starting is foreground-only; a background start is refused by ActivityKit and must be
         // replaced by the notification fallback instead of failing silently.
-        guard UIApplication.shared.applicationState == .active else {
+        guard system.isApplicationActive else {
             return deferStart(state)
         }
         WatchRestNotifier.shared.cancel()
@@ -194,7 +305,7 @@ final class WorkoutLiveActivityController: ObservableObject {
     /// Refreshes the card the system already holds. A card that exists supersedes any watch-rest
     /// notification still waiting for a tap, so that prompt is cancelled here.
     private func updateExistingCard(
-        _ current: Activity<WorkoutActivityAttributes>,
+        _ current: any WorkoutCardHandle,
         with state: WorkoutActivityAttributes.ContentState
     ) -> Bool {
         WatchRestNotifier.shared.cancel()
@@ -202,7 +313,7 @@ final class WorkoutLiveActivityController: ObservableObject {
         retryPendingStart = false
         lastProblem = nil
         let content = content(for: state)
-        Task { await current.update(content) }
+        Task { @MainActor in await current.update(content) }
         return true
     }
 
@@ -230,7 +341,8 @@ final class WorkoutLiveActivityController: ObservableObject {
 
     /// Requests the card from ActivityKit with `state` as its first content. The request is
     /// asynchronous, so the state is recorded first; a state that arrived in between is applied to
-    /// the new activity before this returns.
+    /// the new activity before this returns. An end that lands while the request is in flight bumps
+    /// the start generation, and the task ends the requested card instead of storing it.
     private func beginStart(_ state: WorkoutActivityAttributes.ContentState) -> Bool {
         isStarting = true
         pendingState = nil
@@ -238,15 +350,15 @@ final class WorkoutLiveActivityController: ObservableObject {
         startRequests += 1
         lastStartOutcome = "requested"
         let content = content(for: state)
-        Task { [weak self] in
-            await Self.closeAll()
+        let generation = nextStartGeneration()
+        let system = self.system
+        Task { @MainActor [weak self] in
+            await system.closeAll()
+            guard let self, self.startGeneration == generation else { return }
             do {
-                let requested = try Activity.request(
-                    attributes: WorkoutActivityAttributes(),
-                    content: content
-                )
-                guard let self else {
-                    await requested.end(nil, dismissalPolicy: .immediate)
+                let requested = try await system.requestCard(content: content)
+                guard self.startGeneration == generation else {
+                    await requested.end()
                     return
                 }
                 self.stored = requested
@@ -265,15 +377,30 @@ final class WorkoutLiveActivityController: ObservableObject {
                     self.currentState = state
                 }
             } catch {
-                self?.stored = nil
-                self?.isStarting = false
-                self?.retryPendingStart = true
-                self?.lastProblem = "The workout card could not start: " + error.localizedDescription
-                self?.lastStartOutcome = "failed: " + error.localizedDescription
-                self?.log.error("Could not start the workout Live Activity: \(error.localizedDescription, privacy: .public)")
+                guard self.startGeneration == generation else { return }
+                self.stored = nil
+                self.isStarting = false
+                self.retryPendingStart = true
+                self.lastProblem = "The workout card could not start: " + error.localizedDescription
+                self.lastStartOutcome = "failed: " + error.localizedDescription
+                self.log.error("Could not start the workout Live Activity: \(error.localizedDescription, privacy: .public)")
             }
         }
         return true
+    }
+
+    /// Reserves a new generation for a start request and returns it.
+    private func nextStartGeneration() -> Int {
+        startGeneration &+= 1
+        return startGeneration
+    }
+
+    /// Invalidates a start request that has not returned yet and discards its deferred state. The
+    /// start task ends the card it obtains instead of storing one the end already superseded.
+    private func invalidatePendingStart() {
+        startGeneration &+= 1
+        isStarting = false
+        pendingState = nil
     }
 
     /// Retries a start that was deferred while the scene was inactive or that ActivityKit
@@ -301,35 +428,46 @@ final class WorkoutLiveActivityController: ObservableObject {
         )
         currentState = state
         let content = content(for: state)
-        Task { await current.update(content) }
+        Task { @MainActor in await current.update(content) }
     }
 
     // MARK: - Ending
 
     /// Ends the card when the workout it represents is over. A workout id mismatch leaves the
-    /// card alone so a late finish from the previous session cannot close the next one.
+    /// card alone so a late finish from the previous session cannot close the next one. A start
+    /// still in flight for the same workout is invalidated so its late activity is ended too.
     func endWorkout(_ workoutId: String) {
         if stored == nil { adoptExisting() }
+        let showing = currentState?.workoutId ?? ""
+        guard workoutId.isEmpty || showing.isEmpty || showing == workoutId else { return }
+        let hadPendingStart = isStarting
+        invalidatePendingStart()
         guard let current = activity else {
             stored = nil
             currentState = nil
+            retryPendingStart = false
+            if hadPendingStart {
+                lastEnd = ("workout \(workoutId)", Date())
+            }
             return
         }
-        let showing = currentState?.workoutId ?? ""
-        guard workoutId.isEmpty || showing.isEmpty || showing == workoutId else { return }
         stored = nil
         currentState = nil
         retryPendingStart = false
         lastEnd = ("workout \(workoutId)", Date())
-        Task { await current.end(nil, dismissalPolicy: .immediate) }
+        Task { @MainActor in await current.end() }
     }
 
+    /// Ends every card and invalidates a start that has not returned yet, so a request that lands
+    /// after this call ends its own activity instead of resurrecting the card.
     func endAll() {
+        invalidatePendingStart()
         stored = nil
         currentState = nil
         retryPendingStart = false
         lastEnd = ("all activities", Date())
-        Task { await Self.closeAll() }
+        let system = self.system
+        Task { @MainActor in await system.closeAll() }
     }
 
     // MARK: - Shared
@@ -345,12 +483,6 @@ final class WorkoutLiveActivityController: ObservableObject {
             staleDate = Date().addingTimeInterval(8 * 60 * 60)
         }
         return ActivityContent(state: state, staleDate: staleDate)
-    }
-
-    private static func closeAll() async {
-        for activity in Activity<WorkoutActivityAttributes>.activities {
-            await activity.end(nil, dismissalPolicy: .immediate)
-        }
     }
 
     static func label(forExerciseId exerciseId: String?) -> String {

@@ -25,7 +25,7 @@ public struct PairResponse: Decodable {
 // MARK: - Bootstrap
 
 /// Initial identity, server time, and capability data loaded after pairing.
-public struct BootstrapResponse: Codable, Equatable {
+public struct BootstrapResponse: Codable, Equatable, Sendable {
     public let apiVersion: String
     /// The server's own identity, absent on a server built before it existed.
     public let serverId: String?
@@ -39,7 +39,7 @@ public struct BootstrapResponse: Codable, Equatable {
 /// Additive capability flags reported by the paired server.
 ///
 /// Optional entries must remain optional because older servers may omit them.
-public struct Capabilities: Codable, Equatable {
+public struct Capabilities: Codable, Equatable, Sendable {
     public let prescription: Bool
     public let workoutWrite: Bool
     public let healthkit: Bool
@@ -47,9 +47,17 @@ public struct Capabilities: Codable, Equatable {
     /// (`healthkit_readiness`) because the server keeps that route for bodyweight.
     public let healthkitBodyweight: Bool?
     public let healthkitActivity: Bool?
+    /// Whether the server accepts the unified offline execution contract (durable
+    /// capture replay, merge and reconciliation). This is a feature gate, not server
+    /// reachability; the client must not gate local capture on it because the value is
+    /// only readable while the server is reachable.
     public let offline: Bool
     /// Additive INT-3 capability; nil on an older server that predates the route.
     public let intelligenceRead: Bool?
+    /// How long the server keeps idempotency receipts (days). Nil on an older server.
+    public let receiptRetentionDays: Int?
+    /// How long a completed session accepts late events from another device (days).
+    public let reconciliationWindowDays: Int?
 
     public init(
         prescription: Bool,
@@ -58,7 +66,9 @@ public struct Capabilities: Codable, Equatable {
         offline: Bool,
         healthkitBodyweight: Bool? = nil,
         healthkitActivity: Bool? = nil,
-        intelligenceRead: Bool? = nil
+        intelligenceRead: Bool? = nil,
+        receiptRetentionDays: Int? = nil,
+        reconciliationWindowDays: Int? = nil
     ) {
         self.prescription = prescription
         self.workoutWrite = workoutWrite
@@ -67,6 +77,8 @@ public struct Capabilities: Codable, Equatable {
         self.healthkitActivity = healthkitActivity
         self.offline = offline
         self.intelligenceRead = intelligenceRead
+        self.receiptRetentionDays = receiptRetentionDays
+        self.reconciliationWindowDays = reconciliationWindowDays
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -77,6 +89,8 @@ public struct Capabilities: Codable, Equatable {
         case healthkitActivity
         case offline
         case intelligenceRead
+        case receiptRetentionDays
+        case reconciliationWindowDays = "reconciliationWindowDays"
     }
 }
 
@@ -222,7 +236,7 @@ public struct CoachingCue: Codable, Equatable, Sendable {
 /// The Today read for one date: any active workout, the programme header, and the server's
 /// coaching cue and illness episode state. Every block except `date` is optional so that an older
 /// server or an unanchored profile still decodes.
-public struct TodayResponse: Decodable {
+public struct TodayResponse: Decodable, Sendable {
     public let date: String
     /// The server's illness episode state for the day, when it sends one.
     public let illness: IllnessState?
@@ -280,7 +294,7 @@ public struct IllnessState: Decodable, Equatable, Sendable {
 
 /// A page of completed-session summaries. `total`, `limit` and `offset` echo the request, so the
 /// client pages from server counts instead of deriving them.
-public struct HistoryResponse: Decodable {
+public struct HistoryResponse: Decodable, Sendable {
     public let total: Int
     public let limit: Int
     public let offset: Int
@@ -415,7 +429,7 @@ public struct HistoryDetailSet: Decodable, Identifiable {
 }
 
 /// One completed session's summary row in the history list.
-public struct HistorySession: Decodable, Identifiable {
+public struct HistorySession: Decodable, Identifiable, Sendable {
     public let sessionId: String
     public let occurredOn: String
     public let sessionType: String?

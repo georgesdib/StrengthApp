@@ -35,6 +35,20 @@ final class WatchWorkoutStatusTests: XCTestCase {
         XCTAssertTrue(status(phase: "finishing", pending: 0, acknowledged: true).sessionEnded)
     }
 
+    func testAFinishedHeldStatusEndsTheCardButIsNotAnAcknowledgedCommit() {
+        let held = status(phase: "finished", pending: 0, acknowledged: false)
+        XCTAssertTrue(held.sessionEnded)
+        XCTAssertFalse(held.finishAcknowledged)
+        XCTAssertFalse(held.hasPendingWork(for: "w1"))
+        XCTAssertFalse(held.hasPendingWork(for: "other"))
+    }
+
+    func testAFinishingStatusStillHasPendingWork() {
+        let pending = status(phase: "finishing", pending: 1, acknowledged: false)
+        XCTAssertFalse(pending.sessionEnded)
+        XCTAssertTrue(pending.hasPendingWork(for: "w1"))
+    }
+
     func testAStatusWithoutAWorkoutNeverEndsACard() {
         XCTAssertFalse(status(phase: "finished", workoutId: nil).sessionEnded)
     }
@@ -92,5 +106,36 @@ final class WatchWorkoutStatusTests: XCTestCase {
         }
         XCTAssertNil(decoded.build)
         XCTAssertFalse(decoded.sessionEnded)
+    }
+
+    func testAConflictCountTravelsWithTheStatusAndBlocksSettlement() {
+        let conflict = WatchWorkoutStatus(
+            workoutId: "w1",
+            sessionId: "s1",
+            pendingCount: 1,
+            conflictCount: 1,
+            phase: "finished",
+            finishAcknowledged: true
+        )
+        guard let message = conflict.message,
+              let decoded = WatchWorkoutStatus.decode(message) else {
+            return XCTFail("the conflict count did not round-trip through the relay payload")
+        }
+        XCTAssertEqual(decoded.conflictCount, 1)
+        XCTAssertTrue(decoded.hasUnresolvedConflicts)
+        XCTAssertTrue(decoded.hasPendingWork(for: "w1"))
+    }
+
+    func testAFiniteConflictCountAlsoKeepsPendingWorkWhenPendingIsZero() {
+        let conflict = WatchWorkoutStatus(
+            workoutId: "w1",
+            sessionId: "s1",
+            pendingCount: 0,
+            conflictCount: 1,
+            phase: "finished",
+            finishAcknowledged: true
+        )
+        XCTAssertTrue(conflict.hasUnresolvedConflicts)
+        XCTAssertTrue(conflict.hasPendingWork(for: "w1"))
     }
 }

@@ -65,6 +65,7 @@ struct WatchExerciseView: View {
                         .font(.caption2)
                         .foregroundStyle(.red)
                 }
+                WatchConflictReviewButton(execution: execution)
             }
         }
         .onAppear { prepare() }

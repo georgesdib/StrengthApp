@@ -82,6 +82,9 @@ Every queued action is an `OfflineOperation`. The important fields are:
   `abandon`.
 - `localSetId` / `localFormId` — negative local ids for a set or form the server
   has not assigned an id to yet. Positive ids are server ids.
+- `localSetMappings` — phone-local negative set id to the server set id learned
+  when the add-set was acknowledged. Corrections target this mapping instead of
+  guessing by exercise, index or the highest set id.
 - `state` — `pending` is replayable; `failed`, `conflict` and `expired`
   are kept and surfaced rather than silently dropped (expired work is not
   replayable).
@@ -124,8 +127,10 @@ server assigns the real one.
 
 Not all operations are rewritten when another one arrives:
 
-- A correction of an unsynced set (negative id) rewrites the queued add instead of
-  producing an update for an id the server has never seen.
+- A correction of an unsynced, never-attempted set (negative id) rewrites the
+  queued add instead of producing an update for an id the server has never seen.
+  Once that add has been attempted, editing it is refused until it resolves; the
+  correction then targets the server set id under a fresh operation id.
 - A newer unattempted correction for the same server set replaces the earlier one;
   a removal drops a pending correction for that set.
 - A newer unattempted substitution for the same plan slot replaces the earlier one.
@@ -154,11 +159,16 @@ while a pass is running, the loop takes one more pass after the current one.
    still accepts late work inside its reconciliation window; the server's answer —
    not the app — decides that.
 5. Walk the ledger snapshot in creation order. For each pending entry:
-   - A never-attempted add-set is renumbered against the server's sets and the
-     earlier queued add-sets that will commit ahead of it. A tried entry keeps its
-     body unchanged.
-   - Mark the entry attempted, then send it with its original operation id as the
-     idempotency key.
+   - Re-read the entry and claim its current body atomically immediately before
+     sending (`claimForSend`). Events merged into a still-unattempted batch before
+     the claim are included in the request; events appended after the claim become
+     a new operation. A never-attempted add-set is renumbered against the server's
+     sets and the earlier queued add-sets that will commit ahead of it. A tried
+     entry keeps its body unchanged.
+   - The claim marks the entry attempted; send the claimed body with its original
+     operation id as the idempotency key. The store refuses any later rewrite of
+     that body. Work appended after the pass's snapshot is drained by a follow-up
+     pass, including writes from the background handoff inbox.
    - On success, remove the entry and apply the server's authoritative workout or
      execution view. Still-pending operations are re-applied over the snapshot so
      unacknowledged rows stay visible. The phone pushes the updated state to the
@@ -225,8 +235,9 @@ optimistic projection differ.
   also closes its rest and records its visit telemetry in the same write.
 - **Correction.** A full snapshot (load, reps, RIR, velocity) replays under the
   same set identity; the newest correction wins, and both edits remain in the
-  server's append-only event stream. A correction of a pending set rewrites the
-  queued add (see coalescing above).
+  server's append-only event stream. A correction of a never-attempted pending
+  set rewrites the queued add (see coalescing above); an attempted add is edited
+  only after it resolves, against the server set id.
 - **Removal.** The row disappears locally at once; the removal replays with the
   set id. The phone records confirmed removals in `removedServerSetIds` and
   repeats them in pushes until the workout ends, because the watch merges sets by
@@ -301,7 +312,8 @@ remains the only committer.
    that advertises only the baseline handoff set (start, add-set, telemetry,
    finish, form) leaves the watch's corrections, removals and abandon queued
    until the phone is updated. A revoked or missing pairing clears the cached
-   capability.
+   capability. A revoked credential stops sending on both channels; a live
+   credential with a missing token may still use the relay fallback.
 
 The watch never signs execution writes with its own credential: its token is
 read-only for execution. It records, hands over and reads; the phone commits.
@@ -449,8 +461,80 @@ if one ever arrives. Instead:
 | `StrengthApp/Core/WatchHandoffInbox.swift` | Cold background receive: pairing validation, durable append, held acknowledgement. |
 | `StrengthApp/Core/WatchPairing.swift` | Warm receiver/serial drain, capability advertisement, plan push and execution push. |
 | `StrengthWatch/WatchSessionController.swift` | Watch plan cache file, WatchConnectivity file/plan delivery and handoff staging. |
-| `StrengthApp/Core/AppModel.swift` | Local-first call sites, the serialized drain, outcome handling, execution change UI flow. |
+| `StrengthApp/Core/AppModel.swift` | Local-first call sites, outcome handling, execution change UI flow, `recoveryIssue` and the session-reducer adapter; read-only facades to the extracted coordinators. |
+| `StrengthApp/Core/OfflineCaptureCoordinator.swift` | Sole AppModel-side owner of `OfflineCaptureStore`; synchronous initial load, published capture mirror and capture-backed error/status state, recovery/conflict/locked handling, owner stamping/restore and the store-transaction API used by the extracted coordinators. |
+| `StrengthApp/Core/OfflineReplayCoordinator.swift` | Per-operation replay and failure/conflict semantics: acknowledgement, local set mapping, add-set renumbering, abandon settlement and execution-change rejection; it holds no store and publishes no state. |
+| `StrengthApp/Core/OfflineDrainCoordinator.swift` | Serialized drain scheduling, pass ordering, start binding, retry/backoff, queue-room flush and operation retry/discard actions; it holds no store and publishes no state. |
+| `StrengthApp/Core/PendingMutationCoordinator.swift` | Pending-mutation journal mirror and replay, mutation error/ambiguity and recovery messages, execution-change rejection state, journal retry and the local-first queue entry points. |
+| `StrengthApp/Core/CredentialCoordinator.swift` | Credential revocation, explicit/401 forget/restore ordering and journal preservation; its capture bridge is wired to `OfflineCaptureCoordinator`. |
+| `StrengthApp/Core/WatchHandoffCoordinator.swift` | Durable watch handoff receiver and outbox ownership, revoked-watch quarantine, attempt marking, watch status reconciliation, pending-device reporting and execution push; it holds no store and publishes no state. |
 | `StrengthApp/Core/ExerciseCatalogueCache.swift`, `ExerciseReferenceCache.swift` | Offline picker/source caches keyed by server identity. |
+
+### Coordinator ownership after A1c #31
+
+The A1c pilot (#27), offline extraction (#28), pending-mutation extraction (#29), watch handoff
+extraction (#30) and both drain/replay slices (#31) follow the decision record
+[`APPMODEL-COORDINATORS.md`](APPMODEL-COORDINATORS.md). Ownership is:
+
+| Behavior | Owner | Notes |
+|---|---|---|
+| `OfflineCaptureStore`, capture mirror (`offlineCapture`), and capture-backed published state (`offlineRecoveryError`, `offlineStorageLocked`, `offlinePersistenceError`, `offlineTelemetryError`, `offlineRecoveryConflict`, `isOffline`, `isSyncingOffline`, `offlineSyncError`, `pendingSetCorrections`) | `OfflineCaptureCoordinator` | Created by `AppModel`; loads synchronously in its initializer; `AppModel.offline` is the immutable dependency. |
+| Recovery (retry, conflict choice, locked/deferred write, completion clear), capture-owner stamping/restore/adoption, `reloadOfflineCaptureFromStore` and `currentOutboxOperations` | `OfflineCaptureCoordinator` | `AppModel.retryOfflineRecovery()` and the two conflict actions remain forwarding facades for tests and views; stamp/restore/adoption calls now target the coordinator. |
+| Capture mutations used by replay and drain | `OfflineCaptureCoordinator` API (`perform`, `record`, `recordMutation`, `claimForSend`, `acknowledge`, `updateState`, `remove`, `clear`, etc.) | Store-private transaction seam used by the extracted coordinators; no other type holds an `OfflineCaptureStore`. |
+| Pending-mutation journal (`pendingMutations`), mutation error/ambiguity (`mutationError`, `mutationFailureAmbiguous`), execution-change rejection (`executionChangeRejection`), journal replay message (`recoveryMessage`), `isRecovering`, journal retry and local-first queue entry points (`queueAddSet`, `queueForm`, `queueFinish`, late set/form holds, `correctPendingSet`) | `PendingMutationCoordinator` | Created by `AppModel`; owns the six moved published properties and calls `OfflineCaptureCoordinator`'s store-transaction API; `AppModel.mutations` is the immutable dependency. |
+| Durable watch handoff receiver (`holdHandoffOperation`, per-kind holds), watch outbox entry/provenance helpers (`markHandedOffOperationAttempted`, `quarantineWatchOperations`), watch status reconciliation (`settleWatchReconciliation`), pending watch device reporting (`pendingWatchDevices`) and execution push (`pushExecutionToWatch`) | `WatchHandoffCoordinator` | Created by `AppModel`; owns no published state and no store; calls `OfflineCaptureCoordinator`'s transaction API and the reload-before-decide `currentOutboxOperations` seam; `AppModel.watchHandoff` is the immutable dependency. |
+| Per-operation replay and failure/conflict semantics: acknowledgement, local set mapping, add-set renumbering, abandon settlement, execution-change rejection and retry classification | `OfflineReplayCoordinator` | Created by `AppModel`; holds no store and no published state; calls `OfflineCaptureCoordinator`'s transaction API and `AppModel.replay` is the immutable dependency. |
+| Serialized drain scheduling, pass ordering, start binding, retry/backoff, queue-room flush and operation retry/discard actions | `OfflineDrainCoordinator` | Created by `AppModel`; owns the single drain task and retry task/attempt state; holds no store and no published state; calls `OfflineReplayCoordinator` and `AppModel.drain` is the immutable dependency. |
+| `@Published` active workout, execution view, plan preview, exercise/progress state, `recoveryIssue`, `isSaving`, the session-reducer adapter and the coordinator host hooks | `AppModel` | AppModel supplies all coordinator hosts; `isSaving` keeps its `didSet` drain trigger and `apply`/`execute` stay the state adapter. The `syncOfflineCapture`, `retryOfflineOperation` and `discardOfflineOperation` action facades forward to `AppModel.drain`. No coordinator state is mirrored. |
+| Credential revocation, explicit forget, 401/`device_revoked` forget policy, forget/restore ordering and journal preservation | `CredentialCoordinator` | Its capture bridge points at `OfflineCaptureCoordinator` since #28. |
+| Cold WatchConnectivity capture writes | `WatchHandoffInbox` | Deliberate second file writer; `WatchBackgroundBridge` may append before an `AppModel` exists. Phone paths re-read the store before deciding from the outbox. |
+
+The five views named by the decision record (`TodayView`, `ActiveWorkoutView`,
+`ExerciseWorkoutView`, `SettingsView`, `PrescriptionPreviewView`) plus `RootView` observe
+`OfflineCaptureCoordinator` directly through nested `@ObservedObject` obtained from
+`AppModel.offline`; they keep observing `AppModel` for AppModel-owned state. Since #29,
+`TodayView`, `ActiveWorkoutView`, `ExerciseWorkoutView` and `PrescriptionPreviewView` also observe
+`PendingMutationCoordinator` through `model.mutations`; they still read `AppModel` for
+`recoveryIssue`, `isSaving` and the derived pending views.
+`SiriWriteIntents` and `WorkoutWriteIntents` read the AppModel facades at call time and do not
+observe. `AppModel` keeps read-only computed facades for the ten offline and six pending-mutation
+moved properties and their derived helpers so existing tests and non-observing callers compile
+unchanged; it does not re-publish coordinator changes. `WatchHandoffCoordinator` moved no
+`@Published` property in #30, so no view observation changed; `AppModel` forwards its watch
+callbacks and push call sites to `AppModel.watchHandoff`.
+
+`OfflineCaptureCoordinatorTests` covers synchronous init/relaunch, store transactions, external
+append reload, recovery/conflict/locked/deferred writes, owner stamping/restore/adoption, quarantine
+and state mutators. `OfflineRecoveryTests`, `OfflineCredentialWipeTests`, the fault-matrix suites
+and `WatchHandoffReceiverTests` remain the AppModel-level parity gates, and the new
+`testIsSavingDrainTriggerReplaysQueuedWork` covers the `isSaving` true-to-false drain trigger. The
+unreferenced pre-#13 `clearOfflineState()` helper and the dead `noteRemovedSetId` wrapper were
+deleted; explicit `discardAllOfflineCapture()` remains the only capture-clearing path.
+
+`PendingMutationCoordinatorTests` covers direct journal replay success, idempotency conflict and
+ambiguous transport retry, definitive execution-change rejection, local-first queueing,
+unattempted-add correction, quarantined-capture refusal and explicit discard. `Phase2ClientTests`,
+`AppModelTests`, `OfflineRecoveryTests`, the fault-matrix suites and `WatchHandoffReceiverTests`
+remain the model-level parity gates; no existing test was removed or weakened.
+
+`WatchHandoffCoordinatorTests` covers held start/add-set/form/finish/abandon/correction/removal
+paths, watch-link and busy-phone gating, quarantine and attempt marking across a background
+append to the shared capture file, watch status reconciliation, pending-device reporting and
+execution push. `WatchHandoffReceiverTests`, `WatchRelayGatewayTests`, the fault-matrix suites,
+`OfflineRecoveryTests` and `OfflineCredentialWipeTests` remain the boundary and model-level
+parity gates for the background writer and relay gating; no existing test was removed or weakened.
+
+`OfflineReplayCoordinatorTests` covers direct add-set acknowledgement and local-set mapping,
+execution-change refusal preservation, transient retry classification, operation-specific
+removal messages, abandon settlement, add-set renumbering in both the outbox and optimistic row,
+and watch-captured pairing identity. The fault-matrix, recovery, Issue 16 and Phase 2 suites
+remain the model-level parity gates; no existing test was removed or weakened.
+
+`OfflineDrainCoordinatorTests` covers serialized flush ordering, the follow-up pass for work
+appended while a send awaits, Today/history refresh after a completed workout, refused-start plan
+retirement, expired/conflict retry handling, the live-workout discard gate, and the saving/session
+guards. The fault-matrix, recovery, Issue 16 and Phase 2 suites remain the drain's parity gates;
+no existing test was removed or weakened.
 
 The dated sections below record each of these behaviours as it was introduced and
 the reviews/tests behind it. The automated coverage lives mainly in
@@ -508,9 +592,10 @@ physical-device acceptance is tracked in
 - **Merge.** The phone merges a relayed set against its committed sets: a colliding
   `(exercise, set_index)` is renumbered after the current maximum in capture order, warm-up
   indexes `>= 1000` stay in their band, and device/plan provenance is retained. No set is rejected.
-  The acknowledged server id is recorded in a per-device `LocalSetMap`. If the watch has to write
-  directly to the server and receives `set_index_conflict`, it reads the active workout, renumbers
-  the queued set the same way, and retries once instead of dropping it.
+  The acknowledged server id is recorded in a per-device `LocalSetMap`. When a watch write is
+  refused with `set_index_conflict`, on the direct path, live relay or durable handoff, the watch
+  reads the active workout, renumbers the queued set the same way, and retries once instead of
+  dropping it.
 - **Late reconciliation.** The phone settles the window through
   `POST /workouts/{id}/reconciliation` when the watch reports nothing left to send. A refused late
   set (`409 reconciliation_window_closed`) remains visible on the device as unsent; the server has
@@ -730,9 +815,11 @@ Both now queue, replay under the same set identity, and never lose the change.
 - **Repeated corrections coalesce.** Fixing the same set twice offline sends one request with the
   last values. Only an operation that has never been attempted is replaced: an attempted one keeps
   its id and body, because the server may already hold its receipt.
-- **A pending set is corrected in place.** A set that has not synced has no server identity, so the
-  correction rewrites the queued add instead of enqueuing an update for an id the server has never
-  seen. The Edit button now appears for those rows too.
+- **A never-attempted pending set is corrected in place.** A set that has not been sent has no
+  server identity, so the correction rewrites the queued add instead of enqueuing an update for an
+  id the server has never seen. Once the add has been attempted, editing is refused with a visible
+  message until it resolves; the correction then uses the server set id under a fresh operation
+  id. The Edit button appears for those rows too.
 - **A removal leaves the screen at once.** The row disappears and derived totals follow it; the
   server's answer replaces the local view on replay. A correction queued for the same set is
   dropped, since correcting a set the athlete removed has no meaning.
@@ -873,13 +960,15 @@ and set identity are unchanged; the phone remains the only server committer.
   message). The watch removes a ledger operation only on `accepted`. An accepted add-set the phone
   only holds keeps a negative-id optimistic row and a pending count until an authoritative snapshot
   replaces it; a committed receipt is folded into the current view rather than replacing it, so a
-  stale idempotent receipt cannot drop newer work. A held-accepted finish marks the local session
-  finished; sync status shows "Waiting for iPhone · N queued" or "Offline · N queued" and claims
-  "Synced" only after an authoritative confirmation.
+  stale idempotent receipt cannot drop newer work. A held-accepted finish records `phoneHeld`
+  (not server-committed): the local session is finished, the ledger row is removed because the
+  phone owns it, and the UI says "On iPhone — waiting to sync"; "Saved to the home server" and
+  "Synced" appear only after a server-committed acknowledgement or authoritative completion.
 - **Capability and rollback.** The phone advertises durable-handoff support over WatchConnectivity.
   While a watch has not heard it (a mixed pair or a rollback), the existing live relay remains the
   path. A revoked or missing pairing clears the cached capability, so the watch never hands work
-  to a phone that revoked it.
+  to a phone that revoked it. A revoked watch also refuses the relay and opens no new network
+  session; the phone rejects a live relay from any sender that is not its live non-revoked link.
 - **Phone receiver (WP2).** `WatchPairingCoordinator` receives user-info and file handoffs in one
   serial FIFO drain, verifies the envelope comes from the current non-revoked paired watch, drops
   stale, revoked or unknown senders without appending or committing, deduplicates by operation
@@ -936,6 +1025,9 @@ uncovered.
   watch logging the same exercise (phone finishing first), queue-full and storage-write refusals for
   both devices. Expectations are event-driven, not sleeps or polling; the only timeout is a failure
   guard.
+  The credential-wipe row was added on 2026-12-19: held watch finish ack → 401 read wipe →
+  same-server re-pair → the preserved outbox syncs once with `X-Preserved-Pairing`, nothing lost
+  or duplicated (`OfflineFaultMatrixLifecycleTests.testHeldAckCredentialWipeAndRePairSyncsOnce`).
 - **Replay fix uncovered by the matrix.** A watch add-set held after a commit attempt whose response
   was lost was stored as never-attempted. Replay then renumbered it against the server's already
   committed set, changing the body under the same idempotency key and turning an idempotent replay
@@ -974,6 +1066,338 @@ Every phone execution mutation now takes one durable path (OFFLINE-EXECUTION-REL
   Existing tests that asserted the old `knownOffline` network skip now assert local durability
   and drain behaviour.
 
+
+## Credential wipe, revoked 403 and preserved replay (2026-12-19, amended by issue #40)
+
+Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the original issue
+`StrengthApp#13`).
+
+- **Credential invalidation preserves work.** HTTP 401 or a coded `403 device_revoked` (or explicit
+  Forget) clears the token, device identity, watch link/session and authenticated read surfaces.
+  `AppModel` no longer
+  discards the mutation journal or calls `offlineStore.clear()`; the capture, outbox and journal
+  are stamped with `serverId` and the pairing device id and stay on disk indefinitely until an
+  explicit **Discard offline work** action (also available from Settings while unpaired). Forget
+  warns when unsynced work exists.
+- **Coordinator extraction (A1c #27/#28/#29/#30 and #31).** The forget/restore orchestration lives in
+  `CredentialCoordinator` and the capture store/recovery state lives in
+  `OfflineCaptureCoordinator`; the pending-mutation journal, mutation state and local-first queue
+  live in `PendingMutationCoordinator`; the durable watch handoff receiver, outbox helpers and
+  watch status/push glue live in `WatchHandoffCoordinator`; per-operation replay and
+  failure/conflict semantics live in `OfflineReplayCoordinator`, and drain scheduling, ordering,
+  start binding, retry and queue actions live in `OfflineDrainCoordinator`; `AppModel` remains
+  the `ObservableObject` facade and workout/plan state owner. `CredentialCoordinatorTests`,
+  `OfflineCaptureCoordinatorTests`, `PendingMutationCoordinatorTests` and
+  `WatchHandoffCoordinatorTests` cover the coordinators, with
+  `OfflineReplayCoordinatorTests` and `OfflineDrainCoordinatorTests` for the #31 slices;
+  `OfflineCredentialWipeTests`,
+  `OfflineRecoveryTests`, `WatchHandoffReceiverTests` and `WatchRelayGatewayTests` stay the
+  model-level parity gates.
+- **Revoked 403 is death; other 403s are permission.** The client decodes coded 403s into the
+  server-error form with message/code. `isAuthenticationFailure` is true for 401 and
+  `403 device_revoked` (codeless `device revoked` is accepted for legacy servers);
+  `isPermissionFailure` excludes `device_revoked`. No permission 403 clears credentials,
+  changes phase to pairing or drops work. A revoked credential keeps queued journal/outbox
+  entries pending so the preserved pass retries after re-pairing; the watch reports
+  `device_revoked` as `credentialsMissing` and keeps its ledger, while other coded 403s are
+  permission stops.
+- **Capture without a live session.** A preserved active workout and a still-valid cached
+  server-issued plan remain available while unpaired, and set/correction/removal/form/finish/
+  abandon/plan-change capture works with the stored pairing identity instead of a live session.
+  A cached plan that has expired is surfaced as unsyncable and can only be discarded; the client
+  never invents prescription content or retroactively creates a workout on the server.
+- **Ownership and quarantine.** Pairing stamps the capture with the server identity; replay is
+  gated on same-server re-pairing. Work whose `serverId` differs from the new pairing is
+  quarantined (kept, never replayed or uploaded) until the owner discards it. Same-server replay
+  sends the optional `X-Preserved-Pairing` header on the preserved-work mutation requests
+  (start, workout mutations, prescriptions, HealthKit, illness and deload when journaled;
+  watch minting stays exempt); the server accepts the old pairing's plans/origins and resolves
+  receipts across the preserved lineage, while requests without the header keep the strict
+  checks. The header is outside the body and carries no credential.
+- **Held finish semantics.** The drain sends a held finish even when the server reports no active
+  workout (same-pairing double completions are idempotent server-side), and a queued watch
+  finish keeps its exact request body across retries. `FinishIntent` stores `pending | phoneHeld | serverCommitted`
+  (legacy `serverAcked` still decodes/encodes for older builds, true only for commit). Both the
+  durable handoff and live-relay held paths record `phoneHeld`, never a server commit; a held
+  finish is never resent while uncommitted and reconciles to committed from an authoritative
+  completion. The old test asserting held ⇒ `serverAcked == true` was replaced.
+- **Tests.** `OfflineCredentialWipeTests` covers 401, permission 403 and `device_revoked` read
+  preservation, session-less start and set capture, forget/discard and quarantine;
+  `Issue40ContractTests` drives the shared edge-contract fixture (revoked, preserved-unknown on
+  workout and non-workout preserved-work routes, idempotency-key-invalid, plan-consumed and
+  double-finish cases); `IOSAPIClientTests` covers the 401/403 split;
+  the new fault-matrix row covers held ack + credential wipe + re-pair; watch tests cover the
+  held/committed state, relaunch, authoritative completion and 403 handling. Server tests live
+  in `strength-training-app/tests/test_ios_preserved_replay.py`.
+
+## Frozen bodies, fresh correction keys and explicit set targets (2026-12-19, issue #16)
+
+- **A drain sends what it claimed.** `OfflineCaptureStore.claimForSend(_:)` reads an operation's
+  current body and marks it attempted in one write. The phone and watch drains send that body, so
+  telemetry merged into a still-unattempted batch before the claim is included and telemetry
+  appended after the claim becomes a new operation. A background handoff write during a pass is
+  drained by a follow-up pass. The store rejects every body change to an attempted entry; a
+  changed body is a new operation with a new idempotency key.
+- **Corrections use fresh keys.** Phone edits no longer derive their key from set id and values.
+  A -> B -> A is three operations and the final A applies instead of replaying the first A's
+  receipt; a lost-response retry reuses the id stored with the queued operation. Attempted
+  phone-local add-sets are no longer rewritten: the edit is refused until the add resolves.
+- **Watch rewrites re-key.** A set-index-collision recovery replaces the attempted operation in
+  place with a new operation id, migrating the local-set identity on unattempted telemetry and the
+  session mapping. Telemetry enrichment is frozen into the queued body before the first attempt;
+  sending and handoff no longer add `set_id`. Network-first and offline watch starts use distinct
+  keys because their request bodies differ.
+- **Targets are not guessed.** An acknowledged add-set records the server set id resolved from
+  the new set in the response, filtered by the performed values and origin, with plan item and
+  index as tie-breakers. Ambiguous results stay unresolved. The local mapping is stored in the
+  capture (`localSetMappings`) and used for later corrections/removals; the old highest-set-id
+  and exercise-plus-index twin guesses are gone.
+- **Conflict state survives a pass.** A pass that skips conflicted or failed work no longer clears
+  `isOffline` or the conflict summary; a successful read does not hide refused work either. Tests
+  in `OfflineIssue16Tests` cover the mid-pass merge, the 409 double, attempted-body immutability,
+  fresh correction keys, target resolution and conflict persistence.
+
+## Issue 14 — relay error fidelity and watch conflicts (2026-12-19)
+
+- **Faithful relay errors.** `WatchRelayResponse` and `WatchHandoffAck` carry the server's optional
+  error status, fields and details alongside its code and message. The phone forwards them from
+  `APIError`; the watch reconstructs the typed error instead of a synthetic
+  `.server(400, "relay_failed")`. A legacy phone that sends only a known code still maps to its
+  status (for example `set_index_conflict` to 400 and `workout_not_active` to 409); a reply with
+  neither status nor code keeps the old `relay_failed` fallback. New optional fields leave the
+  wire format and the handoff protocol version unchanged.
+- **One recovery pipeline.** Live-relay failures and durable-handoff rejections feed the same
+  `handleFlushFailure`. A relayed `set_index_conflict` on an add-set is renumbered and resent under
+  a fresh operation id; a 409 finish is settled as server-committed only when the server's
+  `details.status` is `completed`. The retired `plan_consumed` and `plan_item_mismatch` recoveries
+  are gone and surface as conflicts.
+- **Phone-owned relay 401.** Relayed execution writes commit with the phone's credential, so a 401
+  on that path is the phone's auth failure: the phone runs its own invalidation path and returns a
+  retryable reply, and the watch keeps its own credential and operation. A coded 403 other than
+  `device_revoked` is a permission refusal that keeps the operation pending;
+  `device_revoked` is credential death. The relayed bootstrap read still carries the watch
+  token, so its 401 remains faithful to the watch.
+- **Persisted, counted conflicts.** Conflict operations keep their status and code in the ledger and
+  survive relaunch. `pendingCount` includes unresolved conflicts for the active (or just-finished)
+  workout, and `WatchWorkoutStatus.conflictCount` reports the same count to a new phone; the phone
+  will not settle a reconciliation window while either is nonzero. Conflicts for an older workout
+  stay visible but do not block a new session. `finish()` refuses while blocking conflicts exist.
+  The watch lists each conflict with the server's message and code and offers **Retry** (same
+  operation identity; safe to replay) or **Discard** (after confirmation; removes the local effect
+  and reconciles with the server).
+
+## Issue 15 — live-relay authorisation (2026-12-19)
+
+- **Live relay gated at receive.** The phone accepts a live-relay message only when the current
+  watch link is live and non-revoked and the request's device id matches it. A missing, stale or
+  revoked sender gets a non-retryable 403 `watch_not_authorized`; the wrist keeps its queued work.
+  Every watch build that can use the relay has sent its device id since the relay was introduced,
+  so a missing id is rejected rather than trusted.
+- **Phone-owned bootstrap.** The relayed bootstrap now uses the phone's pinned Home session like
+  every other relayed operation. The watch-supplied base URL and token are ignored, so a relay
+  message cannot make the phone call a watch-chosen origin or forward a watch-chosen credential.
+  A relayed bootstrap 401 is therefore the phone's credential failure (retryable, reported to the
+  phone), the same as a write.
+- **Token-free writes.** A new watch sends an empty token on live-relay writes; the token remains
+  only on the bootstrap read for compatibility with older phones. The phone already ignored it for
+  writes. A new phone ignores both the watch-supplied origin and token, so an older watch still
+  works; a new watch still decodes against an older phone.
+- **Tokenless context after ack.** Once the watch acknowledges a credential, the phone overwrites
+  the single application-context slot with a tokenless ready context. Duplicate acks do not resend
+  it and a newer pending token is never clobbered; the watch policy ignores the tokenless context
+  and keeps its own Keychain token.
+- **Fail-closed revocation.** The phone marks the link revoked and tells the watch before the
+  server round trip. A failed or lost server confirmation leaves the link closed locally and is
+  retried on foreground; a delayed ready acknowledgement cannot resurrect a revoked link. Held
+  watch operations in the phone outbox are quarantined as conflicts (`watch_revoked`, 403)
+  instead of replaying under the phone credential.
+- **Watch stops sending.** A revoked watch refuses live-relay and durable-handoff sends and opens
+  no new network session. The credential store's live-token test governs handoff and session
+  creation; the relay additionally refuses a revoked credential while still allowing the legacy
+  fallback for a live credential whose token is missing.
+
+## Issue 34 — watch sessionless capture (2026-12-19)
+
+- **Capture no longer needs a live credential.** Watch start, log-set, finish, correction,
+  removal and form capture queue to the local ledger first and attempt a flush only when a usable
+  session exists. A start still requires a still-valid server-issued cached plan; absent or expired
+  work is not invented and only surfaces the pairing copy. The Today screen keeps that valid cached
+  plan after a 401/token wipe or revocation, so the athlete can start or continue and sees the
+  queued state instead of an empty screen.
+- **Visible queued state.** When the watch has pending work but no usable session, the session and
+  finish status text says it is saved on the watch and to pair the iPhone to sync. The manual Retry
+  shows the same message instead of doing nothing.
+- **Re-pair drains immediately.** Applying a usable credential (a new token or a re-pair with a new
+  watch device id) triggers a drain/reconcile without waiting for the next activation. A re-pair
+  mints a new watch device id and revokes the old one, so before sending, never-attempted local
+  entries adopt the current watch identity in one ledger write (including an explicit add-set
+  origin when the body already carries one). Attempted entries keep their original body and
+  idempotency key, because changing those under the same key would risk a same-key /
+  different-body conflict; they stay for reconciliation or explicit resolution.
+- **Tests.** `Issue34WatchSessionlessCaptureTests` covers a sessionless start from a cached plan,
+  a log-set relayed after a re-pair under the new watch identity and the same idempotency key,
+  and finish/correction/removal/form capture with no session and no network call. The watch
+  controller is watch-target code and is not linked into the iPhone test bundle, so these tests
+  exercise the engine seam it calls; the watch scheme compiles the controller with warnings as
+  errors.
+
+## Issue 34 — live-relay body and key stability (2026-12-19)
+
+- **One body per add-set key.** The phone's live relay now consults and updates the same persisted
+  operation-id-to-index map the durable handoff path uses before every add-set attempt, including
+  retries without durable handoff. A retry after a lost acknowledgement therefore sends the
+  identical renumbered body under the original idempotency key, and the server receipt absorbs it
+  instead of answering an idempotency conflict. The in-memory server-set-id map remains only a
+  lookup for later corrections and telemetry enrichment; it is not the replay identity.
+- **Held-live keeps the attempted body.** A holdable live-relay failure queues the exact effective
+  body that was sent (including its renumbered index) and marks the phone outbox entry attempted.
+  The drain then skips renumbering for that entry and repeats the same key/body. A held entry is
+  no longer built from the watch's pre-renumber request with `attemptedAt == nil`.
+- **OK relay with no body is not a conflict.** `IOSAPIClient.relayed<T>` treats an `ok: true`
+  reply with a nil payload as a retryable decode failure rather than a 400 `relay_failed`
+  conflict. Start, correction, removal, execution-events, abandon and bootstrap therefore keep
+  the queued operation pending and retry under the same key; a phone that committed the write but
+  failed to encode its reply can no longer strand it as refused. The held-specific add-set, form
+  and finish paths keep their nil-as-held handling.
+- **Tests.** `WatchRelayTests` covers the retryable result for every generic relayed operation,
+  `WatchRelayGatewayTests` covers a lost live-relay add-set acknowledgement replaying the same
+  renumbered body, `WatchHandoffReceiverTests` covers a held-live add-set keeping the renumbered
+  body and attempted state before its replay, and `Issue34WatchSessionlessCaptureTests` covers a
+  committed correction whose relay reply carries no body.
+
+## Issue 34 — journal quarantine and settlement (2026-12-19)
+
+- **A journal conflict gates only its workout.** The drain refreshes and replays the journal, then
+  maps every unresolved (pending or conflicted) entry to the outbox work it can affect. Workout-
+  scoped entries gate that workout; a start entry maps through its issued plan id to the active or
+  queued start for that plan; entries without a workout target (prescription, HealthKit, illness,
+  explanation) gate nothing. Outbox work for another workout still drains. The journal entry stays
+  visible for retry or discard, and resolving or discarding it schedules another drain.
+- **One replay authority per relayed watch write.** Relayed start, correction, removal and abandon
+  now pass `journaling: false` and drop any journal entry for the operation key, matching add-set,
+  form, finish and telemetry. A live relay can no longer leave a second journal copy that retries
+  alongside the watch ledger.
+- **Settlement needs a server-committed finish for this workout.** The watch status must name the
+  completed workout and have `finishAcknowledged == true`, with no pending work or unresolved
+  conflict. The phone also requires its outbox to hold no operation for the workout and its journal
+  to hold no entry for the workout (or its issued plan for a start). A nil-workout `0/0` status,
+  a phone-held finish, or an unreadable watch ledger can no longer close the reconciliation window.
+- **Monotonic status and truthful reporting.** The phone ignores a watch heartbeat older than the
+  latest `updatedAt`. The watch suppresses its status while `restore()` throws, retries the
+  restore on activation, and reports only after it succeeds. The phone-side status comparison and
+  settlement guards, and the drain/journal paths, are covered by `WatchPairingTests`,
+  `WatchHandoffCoordinatorTests`, `WatchRelayGatewayTests` and `Phase2AppModelTests`; the
+  controller is watch-target code compiled with the watch scheme.
+
+## Issue 34 — structured set-index conflict (2026-12-19)
+
+- **The server names the conflict.** A set that reuses an exercise/index with a different payload
+  is `400 set_index_conflict` on the iOS API (same message text as before), not
+  `400 validation_failed`. Old and new clients decode the same envelope.
+- **The watch recovers from both shapes.** The recovery predicate accepts the structured
+  `set_index_conflict` code and, during the upgrade window, the legacy
+  `validation_failed` envelope whose message starts with `set_index_conflict`. Both renumber the
+  add-set and resend under a fresh operation id. The phone relay's fake server now emits the
+  structured shape; `Issue14WatchRecoveryTests` covers both shapes.
+
+## Issue 34 — recovery restorations (2026-12-19)
+
+- **Legacy off-plan fallback restored.** A `409 plan_item_mismatch` on a replayed older plan is
+  rewritten once with `plan_item_index = null`; the set, its performed values and its original
+  index survive, and `offPlanNoted` shows the note. New plans never receive this refusal (the
+  server keeps a stale index as extra work), so this is compatibility only.
+- **A same-workout consumed start keeps the session.** A `410 plan_consumed` whose
+  `details.workout_id` names the start's execution, while the optimistic session is still present,
+  acknowledges and drops the start so queued sets continue. A `plan_consumed` that does not name
+  this execution, or arrives after the session was cleared, stays a visible conflict.
+- **A retried start can recreate its session.** The ledger marks a start retried from a conflict
+  (`retryAdoptsStartReceipt`). If that retry returns a workout, the watch rebuilds the session
+  record and active workout, re-materializes queued add-sets (all unacknowledged sets when a
+  phone-held acknowledgement carries no body), adopts the server's active or remotely-ended phase,
+  and the controller restarts Health liveness for an active session after a retry, drain or
+  handoff acknowledgement. The success receipt is no longer discarded for lack of a session.
+- **Both delivery paths restore.** Live relay and durable handoff both drop a same-workout consumed
+  start and rewrite a legacy `plan_item_mismatch` off-plan. Durable handoff additionally adopts a
+  bodyless held start acknowledgement by rebuilding from the cached plan and the ledger.
+- **Finish-409 evidence and cap order.** The server iOS workflow test and API reference now record
+  that a finish `409 workout_not_active` carries `details.status`; the ack factory drops field
+  messages before details so that status survives the size cap.
+- **Remaining terminal cases.** A genuine `plan_consumed` (different execution or no matching
+  details) stays a visible conflict; the conflict list shows the server message and code, with
+  explicit Retry and Discard. The conflict controller is watch-target code compiled with the watch
+  scheme, not exercised by the iPhone unit target.
+- **Tests.** `WatchExecutionEngineTests` covers the legacy off-plan rewrite, the consumed-start
+  drop and retried-start adoption; `Issue14WatchRecoveryTests` covers the relay and durable-handoff
+  versions of all three plus the bodyless held start ack; `WatchHandoffReceiverTests` covers the
+  oversize ack retaining details; the server `test_ios_workflow.py` asserts the finish conflict's
+  details.
+
+## Issue 34 — handoff telemetry enrichment and loader scope (2026-12-19)
+
+- **Watch set completions gain the committed server set id.** The watch still freezes its queued
+  event body before its first attempt, so a watch `set_completed` is stored without a `set_id`.
+  When the phone commits the matching watch add-set it records the server id under that watch
+  operation id in `localSetMappings` (including on the direct relay path) and enriches every
+  queued, never-attempted telemetry batch whose `local_set_id` matches. The direct relay of an
+  event batch and the held-event path apply the same mapping before the first send, and the drain
+  enriches a queued batch before claiming it, so a mapping survives relaunch and late delivery.
+  Attempted batches are never rewritten; the watch's own enrichment for direct-server sends is
+  unchanged.
+- **Authenticated loaders are session-scoped and latest-wins.** `LoaderGuards` gives each loader a
+  ticket carrying the session generation and the latest request for its key. Exercise detail no
+  longer drops exercise B behind an in-flight load for A, a Progress window change supersedes the
+  in-flight request, and a History refresh supersedes a load; ordinary pagination stays
+  single-flight. Stale results and errors are ignored, and a stale loader's 401 cannot unpair a
+  newer session because credential invalidation is skipped for a stale ticket.
+- **Tests.** `Issue34LoaderTests` covers the exercise B load, Progress window change, History
+  refresh and the stale-401 session guard; `WatchHandoffReceiverTests` covers the held and direct
+  watch set-completion set-id paths. The phone's `WatchPairingTests`, relay and offline coordinator
+  suites stay green.
+
+## Issue 34 residuals and issue 40 contract edges (2026-12-19)
+
+- **Capture, errors and handoff.** Watch set capture no longer requires a live credential;
+  controller-local refusal/conflict messages survive `sync()`, a start without a session or
+  cached plan sets its error instead of returning silently, and handoff drains work with no
+  watch credential. Collision renumbering keeps the set pending when its read is unreachable
+  instead of freezing a conflict. The background handoff inbox uses the remembered persisted
+  set index, the durable memory is shared with the live path, and it no longer evicts entries at
+  256. A storage failure while marking an operation attempted is surfaced rather than swallowed.
+- **Deterministic bodies and keys.** A watch start key includes its recorded `startedAt`; a
+  retried finish reuses its queued body instead of changing the hash under the same key; a
+  successful retried start cannot overwrite a newer live workout view; an acknowledged-row
+  removal failure stops the pass instead of resending forever.
+- **Settlement and heartbeats.** Watch settlement reads the mutation journal fresh and can settle
+  a completed session after its summary was dismissed. Equal-timestamp conflicting status
+  heartbeats are ignored, and the watch publishes strictly increasing heartbeat instants so a
+  backwards clock cannot freeze the phone's status view. The watch window settles only when the
+  phone has no pending outbox or journal work for that workout.
+- **HealthKit and revocation.** An unexpected HealthKit session end reports a foreground-only
+  banner; a watch-owned Health save waits for the server-committed finish and finalizes when the
+  commit arrives. `403 device_revoked` is credential death (wipe and preserve), while other coded
+  403s remain permission refusals; a revoked credential context is never deferred behind a
+  home-server change.
+- **Remaining for follow-up in issue #34:** the watch ledger still does not carry a server
+  identity/owner stamp for cross-server quarantine; collision renumbering still needs a direct
+  `today` read (no phone-relay fallback); and `plan_consumed` recovery still requires
+  `details.workout_id`. These are preserved/retryable, not silent data loss.
+
+## Issue 42 — loader lifecycle and phone start replay (2026-12-19)
+
+- **Session replacement releases dropped loaders.** Assigning a new live session increments the
+  loader generation and clears the History, catalogue, exercise-detail, exercise-history and
+  Progress loading flags. A stale completion can no longer leave those flags set and block the
+  next load. The catalogue begins its ticket before the cached-catalogue Spotlight await, so a
+  session switch during that await cannot stamp an old-session request as current; its stale 401
+  is ignored like the other guarded loaders. `loadLongevity` and `refreshExecutionView` now carry
+  tickets too, and the execution view re-checks the still-active workout after the await.
+- **A phone start receipt obeys the watch's newer-workout rule.** When a manually retried old
+  start returns after the phone has opened another active workout, the stale start operation is
+  settled and removed without replacing the newer active view, cached plan, catalogue, workout
+  card or watch state. The watch's analogous `retryAdoptsStartReceipt` guard is unchanged.
+- **Tests.** `Issue34LoaderTests` adds catalogue session-switch/stale-401, stale-longevity and
+  stale-execution-view cases; `OfflineDrainCoordinatorTests` adds the retried-old-start against a
+  newer active workout. The AppModel structural budget remains 4344 code lines.
 
 ## Status and accepted limitations
 

@@ -11,8 +11,8 @@ import SwiftUI
 /// watchOS 27.3, the watch both provide the described property initializer. The entity carries a
 /// catalogue id and display name only - it is a parameter type, not a metric.
 public struct ExerciseEntity: AppEntity, Identifiable, Hashable {
-    public static var typeDisplayRepresentation = TypeDisplayRepresentation(name: "Exercise")
-    public static var defaultQuery = ExerciseEntityQuery()
+    public static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Exercise")
+    public static let defaultQuery = ExerciseEntityQuery()
 
     public let id: String
     @Property(

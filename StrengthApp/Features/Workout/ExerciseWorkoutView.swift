@@ -5,6 +5,8 @@ import StrengthCore
 /// Prescribed loads and targets are the server's; the screen only captures what was performed.
 struct ExerciseWorkoutView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var offline: OfflineCaptureCoordinator
+    @ObservedObject private var mutations: PendingMutationCoordinator
     let exerciseId: String
     let planIndex: Int?
     /// The execution row when the caller already has it (a substitution or an addition).
@@ -33,6 +35,24 @@ struct ExerciseWorkoutView: View {
     /// The instant the log sheet's first edit marked the end of this set. The rest starts there
     /// (so the entry itself is rest) and is finalised by the save.
     @State private var provisionalRestAnchor: Date?
+
+    init(
+        model: AppModel,
+        exerciseId: String,
+        planIndex: Int?,
+        row: ExecutionRow? = nil,
+        substitutesPlanItemIndex: Int? = nil,
+        drafts: WorkoutDraftStore
+    ) {
+        _model = ObservedObject(wrappedValue: model)
+        _offline = ObservedObject(wrappedValue: model.offline)
+        _mutations = ObservedObject(wrappedValue: model.mutations)
+        self.exerciseId = exerciseId
+        self.planIndex = planIndex
+        self.row = row
+        self.substitutesPlanItemIndex = substitutesPlanItemIndex
+        _drafts = ObservedObject(wrappedValue: drafts)
+    }
 
     private var workout: WorkoutDetail? { model.activeWorkout }
 
@@ -150,11 +170,11 @@ struct ExerciseWorkoutView: View {
 
     var body: some View {
         Form {
-            if model.offlineCaptureActive {
+            if offline.captureActive {
                 Section {
                     Label(
-                        model.isOffline ? "Offline — sets are saved on this phone" : "Pending server acknowledgement",
-                        systemImage: model.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
+                        offline.isOffline ? "Offline — sets are saved on this phone" : "Pending server acknowledgement",
+                        systemImage: offline.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
                     )
                     .foregroundStyle(.orange)
                 }
@@ -296,7 +316,7 @@ struct ExerciseWorkoutView: View {
                                         .font(.caption)
                                         .foregroundStyle(.orange)
                                 } else if let setId = set.setId,
-                                          model.pendingSetCorrections.contains(setId) {
+                                          offline.pendingSetCorrections.contains(setId) {
                                     Text("Correction waiting")
                                         .font(.caption)
                                         .foregroundStyle(.orange)
@@ -445,7 +465,7 @@ struct ExerciseWorkoutView: View {
                         .foregroundStyle(.secondary)
                 }
             } else if model.exerciseHistoryError != nil {
-                if model.isOffline {
+                if offline.isOffline {
                     Text("History is unavailable while offline.")
                         .foregroundStyle(.secondary)
                 } else {
@@ -550,10 +570,16 @@ struct ExerciseWorkoutView: View {
             editError = "Velocity must be a positive number."
             return
         }
+        if let violation = SetEntryValidation.validate(
+            reps: reps,
+            rir: rir,
+            loadKg: load,
+            velocityMps: velocity
+        ) {
+            editError = violation.message
+            return
+        }
         editError = nil
-        let loadKey = load.map { String($0) } ?? "nil"
-        let rirKey = rir.map { String($0) } ?? "nil"
-        let velocityKey = velocity.map { String($0) } ?? "nil"
         let corrected = UpdateSetRequest(
             setId: setId,
             loadKg: load,
@@ -562,19 +588,11 @@ struct ExerciseWorkoutView: View {
             velocityMps: velocity
         )
         let saved: Bool
-        // A set the watch logged and the phone committed can appear twice: the wrist's row with
-        // its local id, and the server's row with the id the phone was given. The committed twin
-        // shares the exercise and the set index, so an edit can target it.
-        let committedTwin = setId < 0
-            ? (workout.sets ?? []).first {
-                ($0.setId ?? 0) > 0
-                    && $0.exerciseId == set.exerciseId
-                    && $0.setIndex == set.setIndex
-            }
-            : nil
-        if setId < 0, let serverId = committedTwin?.setId {
-            // The watch logged it and the phone already committed it: the row still carries the
-            // watch's local id, but the server has a set, and that is what an edit targets.
+        // A local row is only ever corrected against an explicit server identity recorded when
+        // its add-set was acknowledged. Exercise and set index are not identity: guessing a
+        // committed twin can edit a different set when identical work exists.
+        if setId < 0,
+           let serverId = mutations.serverSetId(forLocalSetId: setId, deviceId: set.originDeviceId) {
             saved = await model.updateSet(
                 workoutId: workout.workoutId,
                 body: UpdateSetRequest(
@@ -584,29 +602,12 @@ struct ExerciseWorkoutView: View {
                     rir: rir,
                     velocityMps: velocity
                 ),
-                idempotencyKey: OperationID.derived(
-                    "update-set:\(serverId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
-                )
-            )
-        } else if setId < 0, let device = set.originDeviceId,
-                  let serverId = model.serverSetId(forLocalSetId: setId, deviceId: device) {
-            saved = await model.updateSet(
-                workoutId: workout.workoutId,
-                body: UpdateSetRequest(
-                    setId: serverId,
-                    loadKg: load,
-                    reps: reps,
-                    rir: rir,
-                    velocityMps: velocity
-                ),
-                idempotencyKey: OperationID.derived(
-                    "update-set:\(serverId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
-                )
+                idempotencyKey: UUID().uuidString.lowercased()
             )
         } else if setId < 0 {
-            saved = model.correctPendingSet(localSetId: setId, body: corrected)
+            saved = mutations.correctPendingSet(localSetId: setId, body: corrected)
             if !saved, set.originDeviceId != nil,
-               !model.pendingOfflineOperations.contains(where: {
+               !offline.pendingOperations.contains(where: {
                    $0.localSetId == setId && $0.kind == .addSet
                }) {
                 // It is not a queued phone add and the map has no server id: the set exists only
@@ -618,15 +619,15 @@ struct ExerciseWorkoutView: View {
             saved = await model.updateSet(
                 workoutId: workout.workoutId,
                 body: corrected,
-                idempotencyKey: OperationID.derived(
-                    "update-set:\(setId):\(loadKey):\(reps):\(rirKey):\(velocityKey)"
-                )
+                // A fresh key per edit makes A -> B -> A a new operation, not a replay of A's
+                // stored receipt. A retry reuses the key persisted with the queued operation.
+                idempotencyKey: UUID().uuidString.lowercased()
             )
         }
         if saved {
             editingSet = nil
         } else {
-            editError = model.mutationError
+            editError = mutations.mutationError
         }
     }
 
@@ -753,6 +754,15 @@ struct ExerciseWorkoutView: View {
             addError = "Velocity must be a positive number."
             return nil
         }
+        if let violation = SetEntryValidation.validate(
+            reps: reps,
+            rir: rir,
+            loadKg: load,
+            velocityMps: velocity
+        ) {
+            addError = violation.message
+            return nil
+        }
         let repVelocities: [RepVelocity]?
         do {
             repVelocities = try RepVelocityParser.parse(draft.repVelocityText, reps: reps)
@@ -821,7 +831,7 @@ struct ExerciseWorkoutView: View {
             provisionalRestAnchor = nil
             showingLog = false
         } else {
-            addError = model.mutationError
+            addError = mutations.mutationError
         }
     }
 
@@ -851,15 +861,15 @@ struct ExerciseWorkoutView: View {
                 idempotencyKey: UUID().uuidString.lowercased()
             )
             if !saved {
-                endError = model.mutationError ?? "The form rating could not be saved."
+                endError = mutations.mutationError ?? "The form rating could not be saved."
                 return
             }
         }
         if !model.endExercise(planItemIndex: planIdentity, exerciseId: exerciseId) {
             // The completion was not durably recorded, so the visit stays open and the athlete
             // can end it again. Closing the sheet would hide the exercise that is still running.
-            endError = model.offlineTelemetryError
-                ?? model.offlineSyncError
+            endError = offline.telemetryError
+                ?? offline.syncError
                 ?? "The exercise end could not be saved. Try again."
             return
         }
@@ -887,7 +897,7 @@ struct ExerciseWorkoutView: View {
             )
         }
         if !ok {
-            removeError = model.mutationError
+            removeError = mutations.mutationError
         }
     }
 

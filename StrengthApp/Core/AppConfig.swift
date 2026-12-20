@@ -15,7 +15,7 @@ enum AppConfig {
     static var versionText: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-        return "\(version ?? "1.0") (\(build ?? "1"))"
+        return "\(version ?? "?") (\(build ?? "?"))"
     }
 }
 
@@ -48,6 +48,7 @@ final class PairedStore {
     private let preferHomeKey = "ios.server.preferHome"
     private let deviceKey = "ios.paired.device"
     private let watchConfigVersionKey = "ios.watch.configVersion"
+    private let watchMintKeyKey = "ios.watch.mintIdempotencyKey"
     private let watchLinkKey = SharedDefaultsKeys.watchLink
 
     init(defaults: UserDefaults = .standard) {
@@ -111,6 +112,16 @@ final class PairedStore {
             return value > 0 ? value : 1
         }
         set { defaults.set(max(1, newValue), forKey: watchConfigVersionKey) }
+    }
+
+    /// The Idempotency-Key for a watch-mint attempt that has not been adopted yet.
+    ///
+    /// Kept across retries and relaunches so a lost 201 retry names the same operation and the
+    /// server can replay the original watch credential instead of revoking it and minting a
+    /// replacement. Cleared when the minted credential is adopted or the pairing is forgotten.
+    var watchMintIdempotencyKey: String? {
+        get { defaults.string(forKey: watchMintKeyKey) }
+        set { defaults.setValue(newValue, forKey: watchMintKeyKey) }
     }
 
     @discardableResult

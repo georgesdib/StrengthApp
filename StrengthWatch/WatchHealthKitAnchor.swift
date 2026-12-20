@@ -22,6 +22,12 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
 
     /// Called with the current heart rate, or nil when it is unavailable.
     var onHeartRate: ((Int?) -> Void)?
+    /// Called when an already-running workout session stops unexpectedly, with a reason for the
+    /// foreground-only banner. A start failure still surfaces through `begin(at:)` instead.
+    var onSessionEnded: ((String?) -> Void)?
+    /// Set while this object itself ends the session, so the delegate callback is not misread as
+    /// an unexpected HealthKit failure.
+    private var isEndingIntentionally = false
 
     init(authorization: (any WatchHealthKitAuthorizationCoordinating)? = nil) {
         self.authorization = authorization ?? WatchHealthKitAuthorizationCoordinator()
@@ -60,6 +66,7 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
     func begin(at date: Date) async throws {
         guard HKHealthStore.isHealthDataAvailable() else { throw LivenessError.unavailable }
         guard session == nil else { return }
+        isEndingIntentionally = false
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = .traditionalStrengthTraining
         configuration.locationType = .indoor
@@ -95,6 +102,7 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
 
     func end(at date: Date) async {
         finishStart(.failure(LivenessError.notRunning))
+        isEndingIntentionally = true
         session?.end()
         clearSession()
     }
@@ -215,6 +223,7 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
     }
 
     func endWithoutSaving() async {
+        isEndingIntentionally = true
         session?.end()
         clearSession()
     }
@@ -352,9 +361,19 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
             _ = gate.failed(error.localizedDescription)
             startGate = gate
         }
+        isEndingIntentionally = true
         session?.end()
         clearSession()
         finishStart(.failure(error))
+    }
+
+    /// The running session died without this object ending it. Drop the dead builder, report the
+    /// loss to the controller so the policy becomes foreground-only and the banner appears.
+    private func unexpectedSessionEnd(reason: String?) {
+        isEndingIntentionally = true
+        session?.end()
+        clearSession()
+        onSessionEnded?(reason ?? "The Health workout session ended unexpectedly.")
     }
 
     private func finishStart(_ result: Result<Void, Error>) {
@@ -374,11 +393,19 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
         date: Date
     ) {
         Task { @MainActor [weak self] in
+            guard let self, self.session === workoutSession,
+                  !self.isEndingIntentionally else { return }
             switch toState {
             case .running:
-                self?.sessionStarted()
+                self.sessionStarted()
             case .ended:
-                await self?.failStart(LivenessError.notRunning)
+                if self.startContinuation != nil {
+                    await self.failStart(LivenessError.notRunning)
+                } else {
+                    self.unexpectedSessionEnd(
+                        reason: "The Health workout session ended unexpectedly."
+                    )
+                }
             default:
                 break
             }
@@ -390,7 +417,13 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
         didFailWithError error: Error
     ) {
         Task { @MainActor [weak self] in
-            await self?.failStart(error)
+            guard let self, self.session === workoutSession,
+                  !self.isEndingIntentionally else { return }
+            if self.startContinuation != nil {
+                await self.failStart(error)
+            } else {
+                self.unexpectedSessionEnd(reason: error.localizedDescription)
+            }
         }
     }
 

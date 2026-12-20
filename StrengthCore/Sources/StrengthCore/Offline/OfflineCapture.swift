@@ -6,7 +6,7 @@ import Foundation
 /// render UI, or replay operations. Chunk 3/4 wire those behaviours on top of this contract.
 
 /// The operations an offline workout can queue for replay.
-public enum OfflineOperationKind: String, Codable, CaseIterable {
+public enum OfflineOperationKind: String, Codable, CaseIterable, Sendable {
     case start
     case addSet
     case updateSet
@@ -33,7 +33,7 @@ public enum OfflineOperationKind: String, Codable, CaseIterable {
 }
 
 /// Local sync state of one queued operation; only `pending` is replayable.
-public enum OfflineOperationState: String, Codable {
+public enum OfflineOperationState: String, Codable, Sendable {
     case pending
     case synced
     case failed
@@ -42,7 +42,7 @@ public enum OfflineOperationState: String, Codable {
 }
 
 /// The request body for a queued operation, tagged by the operation kind.
-public enum OfflineOperationBody: Codable, Equatable {
+public enum OfflineOperationBody: Codable, Equatable, Sendable {
     case start(StartWorkoutRequest)
     case addSet(AddSetRequest)
     case updateSet(UpdateSetRequest)
@@ -69,7 +69,7 @@ public enum OfflineOperationBody: Codable, Equatable {
 }
 
 /// Server acknowledgement recorded for one ledger entry, kept separate from the local sync state.
-public enum LedgerAckState: String, Codable, Equatable {
+public enum LedgerAckState: String, Codable, Equatable, Sendable {
     case pending
     case acknowledged
     case failed
@@ -78,7 +78,7 @@ public enum LedgerAckState: String, Codable, Equatable {
 
 /// One durable ledger entry. The v1 capture called this an operation; the fields below make the
 /// ledger contract explicit while remaining optional so a version-1 file still decodes.
-public struct OfflineOperation: Codable, Equatable, Identifiable {
+public struct OfflineOperation: Codable, Equatable, Identifiable, Sendable {
     public let operationId: String
     public let workoutId: String
     public var body: OfflineOperationBody
@@ -87,6 +87,11 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
     public let localFormId: Int?
     public var state: OfflineOperationState
     public var lastError: String?
+    /// HTTP status of the conflict that stopped this operation, when known. Optional so older
+    /// captures keep decoding and the conflict can still be shown with its server code.
+    public var lastErrorStatus: Int?
+    /// Server error code of the conflict that stopped this operation, when known.
+    public var lastErrorCode: String?
     public var attemptedAt: Date?
     /// Ledger provenance. Optional on a version-1 decode; the store fills them in place.
     public var deviceId: String?
@@ -95,6 +100,10 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
     public var clockOffsetSeconds: Double?
     public var planWatermark: Int?
     public var ackState: LedgerAckState?
+    /// Set when the athlete retried a refused start. A later success receipt for that start may
+    /// recreate the session the refusal cleared, so queued sets and Health are not stranded.
+    /// Optional so older captures keep decoding.
+    public var retryAdoptsStartReceipt: Bool?
 
     public var id: String { operationId }
     public var entryId: String { operationId }
@@ -117,13 +126,16 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
         localFormId: Int? = nil,
         state: OfflineOperationState = .pending,
         lastError: String? = nil,
+        lastErrorStatus: Int? = nil,
+        lastErrorCode: String? = nil,
         attemptedAt: Date? = nil,
         deviceId: String? = nil,
         deviceSeq: Int? = nil,
         createdAtLocal: Date? = nil,
         clockOffsetSeconds: Double? = nil,
         planWatermark: Int? = nil,
-        ackState: LedgerAckState? = nil
+        ackState: LedgerAckState? = nil,
+        retryAdoptsStartReceipt: Bool? = nil
     ) {
         self.operationId = operationId
         self.workoutId = workoutId
@@ -133,6 +145,8 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
         self.localFormId = localFormId
         self.state = state
         self.lastError = lastError
+        self.lastErrorStatus = lastErrorStatus
+        self.lastErrorCode = lastErrorCode
         self.attemptedAt = attemptedAt
         self.deviceId = deviceId
         self.deviceSeq = deviceSeq
@@ -140,6 +154,7 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
         self.clockOffsetSeconds = clockOffsetSeconds
         self.planWatermark = planWatermark
         self.ackState = ackState ?? Self.ackState(for: state)
+        self.retryAdoptsStartReceipt = retryAdoptsStartReceipt
     }
 
     public static func ackState(for state: OfflineOperationState) -> LedgerAckState {
@@ -149,6 +164,24 @@ public struct OfflineOperation: Codable, Equatable, Identifiable {
         case .failed, .expired: return .failed
         case .conflict: return .conflict
         }
+    }
+}
+
+/// One operation whose current body has been claimed for a send attempt.
+///
+/// The drain sends exactly this body and never an earlier snapshot copy. Claiming sets
+/// `attemptedAt` in the same store write that reads the body, so an event merge that lands
+/// before the claim is included in the request and one that lands after it becomes a new
+/// operation instead of changing the body under an idempotency key the server may have seen.
+public struct ClaimedOfflineOperation {
+    /// The operation as stored at the moment of the claim.
+    public let operation: OfflineOperation
+    /// The capture returned by the claim write.
+    public let capture: OfflineCapture
+
+    public init(operation: OfflineOperation, capture: OfflineCapture) {
+        self.operation = operation
+        self.capture = capture
     }
 }
 
@@ -187,6 +220,17 @@ public struct OfflineCapture: Codable {
     /// workout ends (review P2: a removal must reach the wrist). Optional so a capture file
     /// written before the field still decodes.
     public var removedServerSetIds: [Int]?
+    /// The server and pairing that own this capture. Optional so earlier captures still decode;
+    /// stamped at pairing and before credential invalidation so preserved work is never replayed
+    /// into a different server or account.
+    public var serverId: String?
+    public var pairingDeviceId: String?
+    /// The server set id learned for each phone-local negative set id, keyed by
+    /// `String(localSetId)`, and for a watch event's local set identity. The mapping survives
+    /// acknowledgement so an edit of a row that still carries the local id can address the set
+    /// the server actually committed instead of guessing by exercise, index or the highest set id,
+    /// and so a queued watch completion can carry the committed server id.
+    public var localSetMappings: [String: Int]?
 
     public init(
         version: Int = OfflineCapture.currentVersion,
@@ -197,7 +241,10 @@ public struct OfflineCapture: Codable {
         cachedPlan: CachedIssuedPlan? = nil,
         activeCatalogue: LoadCatalogue? = nil,
         localExecutionChanges: [ExecutionChange]? = nil,
-        removedServerSetIds: [Int]? = nil
+        removedServerSetIds: [Int]? = nil,
+        serverId: String? = nil,
+        pairingDeviceId: String? = nil,
+        localSetMappings: [String: Int]? = nil
     ) {
         self.version = version
         self.activeWorkout = activeWorkout
@@ -208,6 +255,9 @@ public struct OfflineCapture: Codable {
         self.activeCatalogue = activeCatalogue
         self.localExecutionChanges = localExecutionChanges
         self.removedServerSetIds = removedServerSetIds
+        self.serverId = serverId
+        self.pairingDeviceId = pairingDeviceId
+        self.localSetMappings = localSetMappings
     }
 }
 
@@ -323,10 +373,38 @@ public final class OfflineCaptureStore {
     ) throws -> OfflineCapture {
         lock.lock()
         defer { lock.unlock() }
-        var capture = try loadUnlocked()
+        let original = try loadUnlocked()
+        var capture = original
         try body(&capture)
+        try Self.validateAttemptedBodiesUnchanged(from: original, to: capture)
         try saveUnlocked(capture)
         return try loadUnlocked()
+    }
+
+    /// Refuses any body change to an operation that has already been attempted.
+    ///
+    /// Removing an attempted entry after its acknowledgement is allowed, as is replacing the
+    /// whole entry with a new operation id whose body is new. Changing the body while keeping
+    /// the id would reuse an idempotency key for a different request, which the server answers
+    /// with `409 idempotency_conflict`.
+    private static func validateAttemptedBodiesUnchanged(
+        from original: OfflineCapture,
+        to updated: OfflineCapture
+    ) throws {
+        let attempted = original.operations.filter { $0.attemptedAt != nil }
+        guard !attempted.isEmpty else { return }
+        var nextById: [String: OfflineOperation] = [:]
+        for operation in updated.operations {
+            nextById[operation.operationId] = operation
+        }
+        for operation in attempted {
+            guard let next = nextById[operation.operationId] else { continue }
+            guard next.body == operation.body else {
+                throw OfflineCaptureStoreError.invalidOperation(
+                    "An operation that has already been sent cannot change its body; queue a new operation instead."
+                )
+            }
+        }
     }
 
     /// Appends events inside a caller's capture mutation, merging only into the newest operation
@@ -536,6 +614,7 @@ public final class OfflineCaptureStore {
         if capture.activeWorkout?.workoutId == workoutId {
             capture.activeWorkout = nil
             capture.removedServerSetIds = nil
+            capture.localSetMappings = nil
         }
         try saveUnlocked(capture)
         return try loadUnlocked()
@@ -612,6 +691,11 @@ public final class OfflineCaptureStore {
                 }), case .addSet(let add) = capture.operations[index].body else {
                     throw OfflineCaptureStoreError.invalidOperation(
                         "The pending set is not queued on this phone."
+                    )
+                }
+                guard capture.operations[index].attemptedAt == nil else {
+                    throw OfflineCaptureStoreError.invalidOperation(
+                        "This set has already been sent. Wait for the sync to finish before correcting it."
                     )
                 }
                 let replacement = AddSetRequest(
@@ -710,6 +794,7 @@ public final class OfflineCaptureStore {
             if capture.activeWorkout?.workoutId == mutation.workoutId {
                 capture.activeWorkout = nil
                 capture.removedServerSetIds = nil
+                capture.localSetMappings = nil
             }
         }
         try saveUnlocked(capture)
@@ -743,6 +828,7 @@ public final class OfflineCaptureStore {
     /// The next phone-local negative set id, unique in the queued ledger.
     private static func nextLocalSetId(in capture: OfflineCapture) -> Int {
         let used = Set(capture.operations.compactMap(\.localSetId))
+            .union((capture.localSetMappings ?? [:]).keys.compactMap(Int.init))
         var candidate = -1
         while used.contains(candidate) { candidate -= 1 }
         return candidate
@@ -835,7 +921,8 @@ public final class OfflineCaptureStore {
     public func acknowledge(
         _ operationId: String,
         activeWorkout: WorkoutDetail?,
-        notingRemovedSetId: Int? = nil
+        notingRemovedSetId: Int? = nil,
+        notingLocalSetMapping: (localSetId: Int, serverSetId: Int)? = nil
     ) throws -> OfflineCapture {
         lock.lock()
         defer { lock.unlock() }
@@ -845,20 +932,78 @@ public final class OfflineCaptureStore {
         if let notingRemovedSetId {
             Self.recordRemovedSetIds([notingRemovedSetId], in: &capture)
         }
+        if let mapping = notingLocalSetMapping {
+            var mappings = capture.localSetMappings ?? [:]
+            mappings[String(mapping.localSetId)] = mapping.serverSetId
+            capture.localSetMappings = mappings
+        }
         try saveUnlocked(capture)
         return try loadUnlocked()
     }
 
-    /// Drop an acknowledged finish and clear the active workout in one write.
+    /// Drop an acknowledged finish and, when it is the active workout's finish, clear the
+    /// active workout in one write.
+    ///
+    /// A held finish can drain after a newer workout has become active. That stale receipt
+    /// must only remove its own operation: clearing the snapshot (and the removal/mapping
+    /// state that belongs to the newer workout) would make the newer workout disappear from
+    /// the durable capture. Mirrors the id guard on the start-replay path (#42 item 6).
     public func acknowledgeCompletion(_ operationId: String) throws -> OfflineCapture {
         lock.lock()
         defer { lock.unlock() }
         var capture = try loadUnlocked()
+        let finishingWorkoutId = capture.operations
+            .first { $0.operationId == operationId }?.workoutId
         capture.operations.removeAll { $0.operationId == operationId }
-        capture.activeWorkout = nil
-        capture.removedServerSetIds = nil
+        if capture.activeWorkout == nil
+            || capture.activeWorkout?.workoutId == finishingWorkoutId {
+            capture.activeWorkout = nil
+            capture.removedServerSetIds = nil
+            capture.localSetMappings = nil
+        }
         try saveUnlocked(capture)
         return try loadUnlocked()
+    }
+
+    /// Learns the server set id for one watch telemetry local-set identity and folds it into any
+    /// queued, never-attempted completion events, so their first send already carries it.
+    ///
+    /// The mapping is stored with the phone-local ones in `localSetMappings`, keyed by the watch's
+    /// local set id. Attempted batches are never rewritten: their event ids already identify the
+    /// body that was sent.
+    public func recordWatchSetMapping(
+        localSetId: String,
+        serverSetId: Int
+    ) throws -> OfflineCapture {
+        lock.lock()
+        defer { lock.unlock() }
+        var capture = try loadUnlocked()
+        var mappings = capture.localSetMappings ?? [:]
+        mappings[localSetId] = serverSetId
+        capture.localSetMappings = mappings
+        Self.attachSetID(serverSetId, to: localSetId, in: &capture)
+        try saveUnlocked(capture)
+        return try loadUnlocked()
+    }
+
+    /// Adds a known server set id to the set-completion events of every unattempted telemetry batch.
+    private static func attachSetID(
+        _ setId: Int,
+        to localSetId: String,
+        in capture: inout OfflineCapture
+    ) {
+        for index in capture.operations.indices {
+            let operation = capture.operations[index]
+            guard operation.state == .pending,
+                  operation.attemptedAt == nil,
+                  case .executionEvents(let events) = operation.body else { continue }
+            let updated = events.map { event in
+                event.localSetId == localSetId ? event.attaching(setId: setId) : event
+            }
+            if updated != events {
+                capture.operations[index].body = .executionEvents(updated)
+            }
+        }
     }
 
     /// Apply the active-workout half of a write, refusing a switch while work is queued.
@@ -866,7 +1011,10 @@ public final class OfflineCaptureStore {
         _ workout: WorkoutDetail?,
         to capture: inout OfflineCapture
     ) throws {
-        guard let workout else { return }
+        guard let workout else {
+            capture.localSetMappings = nil
+            return
+        }
         if let current = capture.activeWorkout?.workoutId,
            current != workout.workoutId,
            !capture.operations.isEmpty {
@@ -877,6 +1025,9 @@ public final class OfflineCaptureStore {
         Self.clearRemovedSetIdsIfWorkoutChanged(
             from: capture.activeWorkout?.workoutId, to: workout.workoutId, in: &capture
         )
+        if capture.activeWorkout?.workoutId != workout.workoutId {
+            capture.localSetMappings = nil
+        }
         capture.activeWorkout = workout
     }
 
@@ -974,6 +1125,11 @@ public final class OfflineCaptureStore {
                 "Only an add-set operation has a set index."
             )
         }
+        guard capture.operations[index].attemptedAt == nil else {
+            throw OfflineCaptureStoreError.invalidOperation(
+                "An add-set that has already been attempted cannot change its index; queue a new operation instead."
+            )
+        }
         body = body.withSetIndex(setIndex)
         capture.operations[index].body = .addSet(body)
         try saveUnlocked(capture)
@@ -984,7 +1140,10 @@ public final class OfflineCaptureStore {
         operationId: String,
         state: OfflineOperationState,
         error: String? = nil,
-        attemptedAt: Date? = nil
+        status: Int? = nil,
+        code: String? = nil,
+        attemptedAt: Date? = nil,
+        retryAdoptsStartReceipt: Bool? = nil
     ) throws -> OfflineCapture {
         lock.lock()
         defer { lock.unlock() }
@@ -997,8 +1156,13 @@ public final class OfflineCaptureStore {
         capture.operations[index].state = state
         capture.operations[index].ackState = OfflineOperation.ackState(for: state)
         capture.operations[index].lastError = error
+        capture.operations[index].lastErrorStatus = status
+        capture.operations[index].lastErrorCode = code
         if let attemptedAt {
             capture.operations[index].attemptedAt = attemptedAt
+        }
+        if let retryAdoptsStartReceipt {
+            capture.operations[index].retryAdoptsStartReceipt = retryAdoptsStartReceipt
         }
         try saveUnlocked(capture)
         return try loadUnlocked()
@@ -1010,6 +1174,39 @@ public final class OfflineCaptureStore {
             state: .pending,
             attemptedAt: now()
         )
+    }
+
+    /// Atomically reads the current body of one operation and marks it attempted.
+    ///
+    /// This is the drain's send claim. It is deliberately a single store write: the returned
+    /// body includes execution events merged up to the claim, and the persisted `attemptedAt`
+    /// makes every later rewrite of that body an error. A snapshot taken before the claim is
+    /// used only for ordering, never for the request payload.
+    public func claimForSend(_ operationId: String) throws -> ClaimedOfflineOperation {
+        lock.lock()
+        defer { lock.unlock() }
+        var capture = try loadUnlocked()
+        guard let index = capture.operations.firstIndex(where: {
+            $0.operationId == operationId
+        }) else {
+            throw OfflineCaptureStoreError.operationNotFound(operationId)
+        }
+        guard capture.operations[index].state == .pending else {
+            throw OfflineCaptureStoreError.invalidOperation(
+                "Only a pending operation can be claimed for sending."
+            )
+        }
+        if capture.operations[index].attemptedAt == nil {
+            capture.operations[index].attemptedAt = now()
+        }
+        try saveUnlocked(capture)
+        let saved = try loadUnlocked()
+        guard let operation = saved.operations.first(where: {
+            $0.operationId == operationId
+        }) else {
+            throw OfflineCaptureStoreError.operationNotFound(operationId)
+        }
+        return ClaimedOfflineOperation(operation: operation, capture: saved)
     }
 
     /// Removes an operation only while it has never been sent. Once attempted, server
@@ -1054,6 +1251,7 @@ public final class OfflineCaptureStore {
     public func nextLocalSetId() throws -> Int {
         let capture = try load()
         let used = Set(capture.operations.compactMap(\.localSetId))
+            .union((capture.localSetMappings ?? [:]).keys.compactMap(Int.init))
         var candidate = -1
         while used.contains(candidate) {
             candidate -= 1
@@ -1077,6 +1275,10 @@ public final class OfflineCaptureStore {
         lock.lock()
         defer { lock.unlock() }
         var cleared = OfflineCapture(updatedAt: now())
+        if let existing = try? loadUnlocked() {
+            cleared.serverId = existing.serverId
+            cleared.pairingDeviceId = existing.pairingDeviceId
+        }
         if let workoutId, let existing = try? loadUnlocked() {
             cleared.operations = existing.operations.filter { operation in
                 // Only unsent telemetry: a refused batch has no retry left and no screen to

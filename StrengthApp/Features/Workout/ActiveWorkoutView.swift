@@ -11,6 +11,8 @@ private struct WorkoutReportTarget: Identifiable {
 /// the finish or abandon flow.
 struct ActiveWorkoutView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var offline: OfflineCaptureCoordinator
+    @ObservedObject private var mutations: PendingMutationCoordinator
     @Environment(\.dismiss) private var dismiss
 
     @State private var exerciseId = ""
@@ -44,6 +46,12 @@ struct ActiveWorkoutView: View {
     @State private var reportAfterFinish: String?
     @ObservedObject private var liveActivity = WorkoutLiveActivityController.shared
 
+    init(model: AppModel) {
+        _model = ObservedObject(wrappedValue: model)
+        _offline = ObservedObject(wrappedValue: model.offline)
+        _mutations = ObservedObject(wrappedValue: model.mutations)
+    }
+
     private var workout: WorkoutDetail? { model.activeWorkout }
 
     private var exerciseOptions: [String] {
@@ -61,20 +69,20 @@ struct ActiveWorkoutView: View {
         Group {
                 if let workout {
                     Form {
-                        if model.offlineCaptureActive {
+                        if offline.captureActive {
                             Section("Offline capture") {
                                 Label(
-                                    model.isOffline ? "Offline — saved on this phone" : "Pending server acknowledgement",
-                                    systemImage: model.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
+                                    offline.isOffline ? "Offline — saved on this phone" : "Pending server acknowledgement",
+                                    systemImage: offline.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
                                 )
                                 .foregroundStyle(.orange)
-                                Text("\(model.pendingOfflineCount) queued operation\(model.pendingOfflineCount == 1 ? "" : "s"). These are not server-confirmed yet.")
+                                Text("\(offline.pendingCount) queued operation\(offline.pendingCount == 1 ? "" : "s"). These are not server-confirmed yet.")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
-                                if let error = model.offlineSyncError {
+                                if let error = offline.syncError {
                                     Text(error).font(.caption).foregroundStyle(.red)
                                 }
-                                if model.isSyncingOffline {
+                                if offline.isSyncing {
                                     HStack { ProgressView(); Text("Syncing…") }
                                 } else {
                                     Button("Sync now") {
@@ -84,14 +92,14 @@ struct ActiveWorkoutView: View {
                             }
                         }
 
-                        if let error = model.offlinePersistenceError {
+                        if let error = offline.persistenceError {
                             Section("Offline capture write failed") {
                                 Text(error)
                                     .font(.caption)
                                     .foregroundStyle(.red)
                             }
                         }
-                        if let error = model.offlineTelemetryError {
+                        if let error = offline.telemetryError {
                             Section("Execution timing") {
                                 Text(error)
                                     .font(.caption)
@@ -121,7 +129,7 @@ struct ActiveWorkoutView: View {
                             }
                         }
 
-                        if let rejection = model.executionChangeRejection,
+                        if let rejection = mutations.executionChangeRejection,
                            rejection.workoutID == workout.workoutId {
                             Section("Plan change not applied") {
                                 Text(rejection.message)
@@ -132,11 +140,11 @@ struct ActiveWorkoutView: View {
                                 .foregroundStyle(.secondary)
                                 HStack {
                                     Button("Discard change", role: .destructive) {
-                                        Task { await model.discardRejectedExecutionChanges() }
+                                        Task { await mutations.discardRejectedExecutionChanges() }
                                     }
                                     .disabled(model.isSaving)
                                     Button("Dismiss") {
-                                        model.dismissExecutionChangeRejection()
+                                        mutations.dismissExecutionChangeRejection()
                                     }
                                 }
                             }
@@ -157,13 +165,13 @@ struct ActiveWorkoutView: View {
                                             .foregroundStyle(.secondary)
                                         HStack {
                                             Button("Retry now") {
-                                                Task { await model.retryPendingMutations() }
+                                                Task { await mutations.retryPendingMutations() }
                                             }
-                                            .disabled(model.isRecovering || model.isSaving)
+                                            .disabled(mutations.isRecovering || model.isSaving)
                                             Button("Discard", role: .destructive) {
-                                                model.discardPendingMutation(entry)
+                                                mutations.discardPendingMutation(entry)
                                             }
-                                            .disabled(model.isRecovering || model.isSaving)
+                                            .disabled(mutations.isRecovering || model.isSaving)
                                         }
                                         .font(.caption)
                                     }
@@ -187,9 +195,9 @@ struct ActiveWorkoutView: View {
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                         Button("Discard", role: .destructive) {
-                                            model.discardPendingMutation(entry)
+                                            mutations.discardPendingMutation(entry)
                                         }
-                                        .disabled(model.isRecovering || model.isSaving)
+                                        .disabled(mutations.isRecovering || model.isSaving)
                                         .font(.caption)
                                     }
                                 }
@@ -211,13 +219,13 @@ struct ActiveWorkoutView: View {
                                             .foregroundStyle(.secondary)
                                         HStack {
                                             Button("Retry now") {
-                                                Task { await model.retryPendingMutations() }
+                                                Task { await mutations.retryPendingMutations() }
                                             }
-                                            .disabled(model.isRecovering || model.isSaving)
+                                            .disabled(mutations.isRecovering || model.isSaving)
                                             Button("Discard", role: .destructive) {
-                                                model.discardPendingMutation(entry)
+                                                mutations.discardPendingMutation(entry)
                                             }
-                                            .disabled(model.isRecovering || model.isSaving)
+                                            .disabled(mutations.isRecovering || model.isSaving)
                                         }
                                         .font(.caption)
                                     }
@@ -520,11 +528,17 @@ struct ActiveWorkoutView: View {
                     }
                     .onAppear {
                         prepare(workout)
+                        // Restore any unsubmitted set entry this workout had before the app
+                        // was terminated.
+                        drafts.bind(workoutId: workout.workoutId)
                         // Opening a recovered server workout resolves the prompt that led here.
                         model.clearRecoveryIssue()
                         // Re-read the execution view so a change authored on the phone (or on
                         // another session) is visible here (DEC-RESOLVER-23).
                         Task { await model.refreshExecutionView(workoutId: workout.workoutId) }
+                    }
+                    .onChange(of: workout.workoutId) { _, workoutId in
+                        drafts.bind(workoutId: workoutId)
                     }
                     .onChange(of: workout.status) { _, status in
                         if (status == "completed" || status == "abandoned"),
@@ -714,7 +728,7 @@ struct ActiveWorkoutView: View {
 
     private func removePendingSet(_ localSetId: Int) async {
         if !(await model.cancelOfflineSet(localSetId: localSetId)) {
-            addError = model.mutationError
+            addError = mutations.mutationError
         }
     }
 
@@ -728,7 +742,7 @@ struct ActiveWorkoutView: View {
             exerciseId: exerciseId,
             idempotencyKey: key
         )) {
-            executionError = model.mutationError
+            executionError = mutations.mutationError
         }
     }
 
@@ -756,7 +770,7 @@ struct ActiveWorkoutView: View {
             rirTarget: rirTarget,
             idempotencyKey: key
         )) {
-            executionError = model.mutationError
+            executionError = mutations.mutationError
         }
     }
 
@@ -781,7 +795,8 @@ struct ActiveWorkoutView: View {
         finishAcknowledged = true
         if await model.completeWorkout(request, idempotencyKey: key) {
             finishOperation.acknowledged()
-            if model.offlineFinishPending {
+            drafts.clear()
+            if offline.finishPending {
                 // No authoritative summary exists until the queued finish syncs. The report
                 // remains reachable from History after that acknowledgement.
                 showingFinish = false
@@ -792,10 +807,10 @@ struct ActiveWorkoutView: View {
             }
         } else {
             finishAcknowledged = false
-            finishError = model.mutationError
+            finishError = mutations.mutationError
             // A lost response is ambiguous: lock the body and retry the exact operation.
             // A definitive 4xx can still be corrected with a new body.
-            if model.mutationFailureAmbiguous {
+            if mutations.mutationFailureAmbiguous {
                 finishLocked = true
             }
         }
@@ -805,9 +820,10 @@ struct ActiveWorkoutView: View {
         guard !finishLocked else { return }
         abandonError = nil
         if await model.abandonWorkout(idempotencyKey: abandonKey) {
+            drafts.clear()
             dismiss()
         } else {
-            abandonError = model.mutationError
+            abandonError = mutations.mutationError
         }
     }
 

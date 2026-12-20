@@ -538,25 +538,47 @@ final class IOSAPIClientTests: XCTestCase {
 
     // MARK: Errors
 
-    func test401And403MapToAuthFailures() async {
-        for status in [401, 403] {
-            let (client, _) = makeClient { _ in (status, Data()) }
-            do {
-                _ = try await client.bootstrap(session: session)
-                XCTFail("expected an auth failure for \(status)")
-            } catch let error as APIError {
-                XCTAssertTrue(error.isAuthenticationFailure)
-                if status == 401 {
-                    XCTAssertEqual(error, .unauthorized)
-                } else {
-                    XCTAssertEqual(error, .forbidden)
-                }
-            } catch {
-                XCTFail("unexpected error: \(error)")
-            }
+    func test401InvalidatesAnd403IsPermissionFailure() async {
+        let (unauthorizedClient, _) = makeClient { _ in (401, Data()) }
+        do {
+            _ = try await unauthorizedClient.bootstrap(session: session)
+            XCTFail("expected an auth failure for 401")
+        } catch let error as APIError {
+            XCTAssertEqual(error, .unauthorized)
+            XCTAssertTrue(error.isAuthenticationFailure)
+            XCTAssertFalse(error.isPermissionFailure)
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+
+        let body = #"{"error":"the watch commits execution through the phone","code":"watch_read_only"}"#
+        let (forbiddenClient, _) = makeClient { _ in (403, Data(body.utf8)) }
+        do {
+            _ = try await forbiddenClient.bootstrap(session: session)
+            XCTFail("expected a permission failure for 403")
+        } catch let error as APIError {
+            XCTAssertFalse(error.isAuthenticationFailure)
+            XCTAssertTrue(error.isPermissionFailure)
+            XCTAssertEqual(error.code, "watch_read_only")
+            XCTAssertEqual(error.errorDescription, "the watch commits execution through the phone")
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+
+        let revokedBody = #"{"error":"device revoked","code":"device_revoked"}"#
+        let (revokedClient, _) = makeClient { _ in (403, Data(revokedBody.utf8)) }
+        do {
+            _ = try await revokedClient.bootstrap(session: session)
+            XCTFail("expected credential death for device_revoked")
+        } catch let error as APIError {
+            XCTAssertTrue(error.isAuthenticationFailure)
+            XCTAssertFalse(error.isPermissionFailure)
+            XCTAssertEqual(error.code, "device_revoked")
+            XCTAssertEqual(error.statusCode, 403)
+        } catch {
+            XCTFail("unexpected error: \(error)")
         }
     }
-
     func testValidationEnvelopeIsKeptFor400() async {
         let body = #"{"error":"pairing code must be 8 digits","fields":{"code":"must be 8 digits"}}"#
         let (client, _) = makeClient { _ in (400, Data(body.utf8)) }

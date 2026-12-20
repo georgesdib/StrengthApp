@@ -306,7 +306,7 @@ if [[ "$BUILD" == "1" ]]; then
   STAMP="$(build_stamp)"
   WATCH_STAMP="$(watch_stamp)"
   STATE_BEFORE="$(tree_state)"
-  # The watch app version changes only when watch sources change, so a phone-only rebuild keeps
+  # The watch build number changes only when watch sources change, so a phone-only rebuild keeps
   # the wrist copy current and leaves its HealthKit authorisation alone.
   WATCH_BUILD_NUMBER="$(scripts/watch-build-number.sh "$BUILD_ROOT")"
   BUILD_SETTINGS=("STRENGTH_BUILD_STAMP=$STAMP" "STRENGTH_WATCH_STAMP=$WATCH_STAMP"
@@ -535,5 +535,5 @@ echo "note: this installs the phone through CoreDevice, which can leave the iPho
 echo "      spinning and returning to \"Install\" for the embedded watch app with no error."
 echo "      That is the watch handoff, not the bundle: push it directly with"
 echo "        ./scripts/install-watch.sh"
-echo "      An Xcode Run is not a workaround: it installs version 1 / stamp dev over the"
+echo "      An Xcode Run is not a workaround: it installs build number 1 / stamp dev over the"
 echo "      scripted build, and the personal-team Watch app refuses the install anyway."

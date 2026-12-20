@@ -108,6 +108,7 @@ struct WatchTodayView: View {
                 .multilineTextAlignment(.leading)
                 .accessibilityIdentifier("watch-today-error")
         }
+        WatchConflictReviewButton(execution: execution)
     }
 
     @ViewBuilder

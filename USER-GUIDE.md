@@ -123,7 +123,10 @@ the public Internet.
    the exercise stays open until you end it, and starting a set in another exercise leaves the
    first one open, which is how a superset is recorded. The exercise screen shows this exercise's
    recent completed sets, so the next load and reps can be judged against real history.
-5. Enter load, reps and RIR. When the plan gives the lift a velocity target, it is shown beside
+5. Enter load, reps and RIR. Values the server would reject are refused on the phone before
+   the set is queued: reps and load cannot be negative, RIR must be 0–6 when recorded, and an
+   unrecorded RIR is left empty. An unsubmitted entry is kept on the phone and restored if the app
+   is closed and reopened. When the plan gives the lift a velocity target, it is shown beside
    RIR on the phone and the watch; optional mean and per-rep velocity are offered, and bodyweight
    work is not asked for them. The rest
    is anchored at your **first edit** of the sheet, so the time you spend entering numbers is rest,
@@ -432,8 +435,10 @@ and training data still comes from the server's recorded sets.
 - **Model estimates** — labelled model numbers beside the plan's values, on by default.
 - **Diagnostics** — copies the build stamps, server route, watch-link state, sync state and
   HealthKit state as text for a bug report. It contains no tokens, pairing codes or health values.
-- **Forget this device** — removes the local token; the server-side device record is managed
-  separately with the server CLI.
+- **Forget this device** — removes the local token and session identity; captured offline work is
+  kept so it can sync after pairing the same server again. Use **Discard offline work** to delete
+  that preserved work explicitly. The server-side device record is managed separately with the
+  server CLI. While unpaired, **Pair this device** is available from Today or Settings.
 
 ### Today summary
 
@@ -557,6 +562,11 @@ manual load. VBT is optional for external-load work and is measured, not calibra
 attempt, so a slow or unreachable iPhone never disables the set controls. The set shows as
 **Saved on watch · N pending** and flushes when the iPhone is reachable again; only a real
 server conflict is reported as an error.
+
+If the server refuses a watch operation, the watch keeps it and shows **Review N unsaved**.
+**Retry** sends the same operation again; **Discard** asks first and removes that unsaved item
+(or restores the server's set for a refused correction or removal). Finishing and the phone's
+settlement wait until the unsaved items are resolved, and the list survives a relaunch.
 
 Requested a workout for the wrong target? The ready card on Today offers **Request another
 workout**, which supersedes the pending plan; a watch only drops the old plan at its next refresh.

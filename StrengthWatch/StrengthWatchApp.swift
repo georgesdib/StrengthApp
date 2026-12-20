@@ -68,6 +68,9 @@ struct StrengthWatchApp: App {
         session.onPhoneReachable = { [weak execution] in
             Task { await execution?.phoneBecameReachable() }
         }
+        session.onCredentialsAvailable = { [weak execution] in
+            Task { await execution?.credentialsAvailable() }
+        }
         execution.onStatusChanged = { [weak session] status in
             session?.sendStatus(status)
         }

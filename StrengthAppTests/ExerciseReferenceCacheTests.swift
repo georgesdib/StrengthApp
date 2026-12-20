@@ -5,20 +5,21 @@ import StrengthCore
 /// The reference bundle is what makes exercise detail and history readable offline. Its rules are
 /// small but load-bearing: one server's bundle must never appear under another, and a stored
 /// bundle must survive a round trip intact.
+@MainActor
 final class ExerciseReferenceCacheTests: XCTestCase {
     private var fileURL: URL!
     private var cache: ExerciseReferenceCache!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         fileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("reference-cache-\(UUID().uuidString).json")
         cache = ExerciseReferenceCache(fileURL: fileURL)
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         cache.clear()
-        super.tearDown()
+        try await super.tearDown()
     }
 
     func testBundleRoundTripsForItsOwnServer() throws {

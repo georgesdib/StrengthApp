@@ -11,17 +11,17 @@ final class WatchExecutionEngineTests: XCTestCase {
     private var clock: Date!
     private var store: OfflineCaptureStore!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         fileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("watch-engine-\(UUID().uuidString).json")
         clock = ServerClock.parse("2026-11-07T16:00:00+00:00")!
         store = OfflineCaptureStore(fileURL: fileURL, now: { [unowned self] in self.clock })
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         try? FileManager.default.removeItem(at: fileURL)
-        super.tearDown()
+        try await super.tearDown()
     }
 
     // MARK: - Start
@@ -295,6 +295,91 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(engine.pendingCount, 1)
         let operation = try XCTUnwrap(try store.load().operations.first)
         XCTAssertEqual(operation.state, .pending)
+    }
+
+    func testAForbiddenFlushKeepsTheQueueAndReportsPermissionInsteadOfMissingCredentials() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            return (403, Data(#"{"error":"The watch may not write this session.","code":"watch_read_only"}"#.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        let result = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertEqual(
+            result.stop,
+            .permission(code: "watch_read_only", message: "The watch may not write this session.")
+        )
+        XCTAssertNotEqual(result.stop, .credentialsMissing)
+        XCTAssertTrue(engine.lastError?.contains("watch_read_only") == true)
+        let operations = try store.load().operations
+        XCTAssertFalse(operations.isEmpty, "a 403 must preserve queued work")
+        XCTAssertTrue(
+            operations.allSatisfy { $0.state == .pending },
+            "a 403 is not a conflict and must leave the work replayable"
+        )
+        XCTAssertEqual(
+            engine.pendingCount,
+            operations.filter { $0.kind != .executionEvents }.count
+        )
+    }
+
+    func testARevokedDeviceFlushReportsMissingCredentialsAndKeepsTheQueue() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            return (403, Data(#"{"error":"device revoked","code":"device_revoked"}"#.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        let result = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertEqual(result.stop, .credentialsMissing)
+        let operations = try store.load().operations
+        XCTAssertFalse(operations.isEmpty)
+        XCTAssertTrue(operations.allSatisfy { $0.state == .pending })
+    }
+
+    func testAForbiddenFlushWithoutAServerCodeStillReportsPermission() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            return (403, Data(#"{"error":"Not allowed."}"#.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        let result = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertEqual(result.stop, .permission(code: "forbidden", message: "Not allowed."))
+        XCTAssertNotEqual(result.stop, .credentialsMissing)
+        XCTAssertTrue(try store.load().operations.allSatisfy { $0.state == .pending })
+    }
+
+    func testAForbiddenReconcileKeepsTheSessionAndReportsPermission() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/execution") == true {
+                return (403, Data(#"{"error":"The watch may not read this session.","code":"watch_read_only"}"#.utf8))
+            }
+            return (200, Data(Self.watchWorkout.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        let stop = await engine.reconcile(session: session())
+
+        XCTAssertEqual(
+            stop,
+            .permission(code: "watch_read_only", message: "The watch may not read this session.")
+        )
+        XCTAssertNotEqual(stop, .credentialsMissing)
+        XCTAssertEqual(engine.phase, .active, "a permission refusal never abandons the session")
     }
 
     func testUndoOnlyCancelsASetThatWasNeverAttempted() async throws {
@@ -683,8 +768,9 @@ final class WatchExecutionEngineTests: XCTestCase {
 
         mode.failing = false
         mode.setRequests = 0
-        async let first = engine.flush(session: session())
-        async let second = engine.flush(session: session())
+        let engineSession = session()
+        async let first = engine.flush(session: engineSession)
+        async let second = engine.flush(session: engineSession)
         // Let both flushes reach the blocked set request, then release it.
         for _ in 0..<200 where mode.setRequests == 0 {
             await Task.yield()
@@ -1086,7 +1172,7 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertNotEqual(engine.workout?.plan?.items.first?.loadKg, 999)
     }
 
-    func testPlanItemMismatchRetriesOffPlanAndKeepsTheSet() async throws {
+    func testLegacyPlanItemMismatchRetriesOffPlanAndKeepsTheSet() async throws {
         final class SetCounter { var attempts = 0 }
         let counter = SetCounter()
         let transport = AsyncStubTransport { request in
@@ -1130,6 +1216,100 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertNil(completed["plan_item_index"])
         let payload = try XCTUnwrap(completed["payload"] as? [String: Any])
         XCTAssertEqual(payload["original_plan_item_index"] as? Int, 0)
+    }
+
+    func testPlanConsumedStartReplayKeepsTheSessionAndSendsQueuedSets() async throws {
+        final class Counter { var starts = 0; var sets = 0 }
+        let counter = Counter()
+        let transport = AsyncStubTransport { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/workouts") {
+                counter.starts += 1
+                let body = #"{"error":"issued plan has already been used","code":"plan_consumed","details":{"workout_id":"workout-1","status":"completed"}}"#
+                return (410, Data(body.utf8))
+            }
+            if path.hasSuffix("/sets") {
+                counter.sets += 1
+                return (200, Data(Fixtures.workoutWithSet.utf8))
+            }
+            if path.hasSuffix("/execution-events") {
+                return (200, Data(Self.eventsAccepted.utf8))
+            }
+            return (404, Data())
+        }
+        let engine = makeEngine(transport: transport)
+        engine.cachedPlan = cachedPlan()
+
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        try engine.selectItem(0)
+        let result = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertTrue(result.persisted)
+        XCTAssertEqual(result.stop, .allSent)
+        XCTAssertEqual(counter.starts, 1)
+        XCTAssertEqual(counter.sets, 1)
+        XCTAssertEqual(engine.phase, .active)
+        XCTAssertNotNil(engine.sessionRecord)
+        XCTAssertEqual(engine.workout?.sets?.count, 1)
+        XCTAssertTrue(engine.conflicts.isEmpty)
+    }
+
+    func testRetriedStartSuccessRecreatesTheSessionAndDrainsQueuedSets() async throws {
+        final class Counter { var starts = 0; var sets = 0 }
+        let counter = Counter()
+        let transport = AsyncStubTransport { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/workouts") {
+                counter.starts += 1
+                if counter.starts == 1 { return (500, Data()) }
+                if counter.starts == 2 {
+                    return (
+                        410,
+                        Data(#"{"error":"issued plan expired","code":"plan_expired"}"#.utf8)
+                    )
+                }
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            if path.hasSuffix("/sets") {
+                counter.sets += 1
+                return (200, Data(Fixtures.workoutWithSet.utf8))
+            }
+            if path.hasSuffix("/execution-events") {
+                return (200, Data(Self.eventsAccepted.utf8))
+            }
+            return (404, Data())
+        }
+        let engine = makeEngine(transport: transport)
+        engine.cachedPlan = cachedPlan()
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        try engine.selectItem(0)
+
+        let queued = await engine.logSet(entry(setIndex: 1), session: session())
+
+        XCTAssertTrue(queued.persisted)
+        XCTAssertEqual(engine.phase, .ready)
+        XCTAssertNil(engine.sessionRecord)
+        XCTAssertNil(engine.workout)
+        let startConflict = try XCTUnwrap(engine.conflicts.first { $0.kind == .start })
+        XCTAssertTrue(engine.retryConflict(startConflict.operationId))
+        let retried = try XCTUnwrap(
+            try store.load().operations.first { $0.operationId == startConflict.operationId }
+        )
+        XCTAssertEqual(retried.retryAdoptsStartReceipt, true)
+
+        try engine.restore()
+        let stop = await engine.flush(session: session())
+
+        XCTAssertEqual(stop, .allSent)
+        XCTAssertEqual(counter.starts, 3)
+        XCTAssertGreaterThanOrEqual(counter.sets, 1)
+        XCTAssertEqual(engine.phase, .active)
+        XCTAssertNotNil(engine.sessionRecord)
+        XCTAssertEqual(engine.workout?.workoutId, "workout-1")
+        XCTAssertEqual(engine.workout?.sets?.count, 1)
+        XCTAssertEqual(engine.pendingCount, 0)
+        XCTAssertTrue(engine.conflicts.isEmpty)
     }
 
     // MARK: - Selection
@@ -1354,7 +1534,7 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(engine.phase, .finishing)
         let record = try XCTUnwrap(try store.load().session)
         let finish = try XCTUnwrap(record.finish)
-        XCTAssertFalse(finish.serverAcked)
+        XCTAssertEqual(finish.deliveryState, .pending)
         XCTAssertEqual(finish.sessionRpe, 8)
         let expectedEnd = clock.addingTimeInterval(record.clockOffsetSeconds ?? 0)
         XCTAssertEqual(finish.endedAt.timeIntervalSince(expectedEnd), 0, accuracy: 1)
@@ -1418,6 +1598,32 @@ final class WatchExecutionEngineTests: XCTestCase {
             client: IOSAPIClient(transport: transport),
             store: store,
             now: { [unowned self] in self.clock }
+        )
+    }
+
+    /// A valid local-first plan cache bound to the shared workout fixture's execution id.
+    private func cachedPlan() -> WatchPlanCache {
+        let plan = PrescriptionPlan(
+            forDate: "2026-11-07",
+            sessionType: "squat",
+            sessionLabel: "Squat",
+            items: [
+                PrescriptionItem(
+                    orderIndex: 0, exerciseId: "competition_squat", sets: 3,
+                    repsLow: 5, repsHigh: 5, loadKg: 140, loadBasis: "external",
+                    rirTarget: 2, effortModel: "rir", refs: nil, restS: 180,
+                    essential: true
+                )
+            ],
+            warnings: nil, issues: nil
+        )
+        return WatchPlanCache(
+            issuedPlanId: "plan-1",
+            executionId: "workout-1",
+            forDate: "2026-11-07",
+            sessionType: "squat",
+            expiresAt: "2026-11-07T17:00:00Z",
+            plan: plan
         )
     }
 

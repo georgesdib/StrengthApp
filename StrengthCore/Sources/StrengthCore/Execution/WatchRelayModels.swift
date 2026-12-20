@@ -1,8 +1,7 @@
 import Foundation
 
-/// One watch operation relayed through the phone. The watch token and the watch's original
-/// operation id travel with the request so the server's ownership and idempotency checks see the
-/// watch as the execution device and a retry cannot duplicate a write.
+/// One watch operation relayed through the phone, carrying the watch's original operation id so
+/// a retry cannot duplicate a write.
 public enum WatchRelayOperation: String, Codable, Sendable, Hashable {
     case bootstrap
     case start
@@ -15,8 +14,12 @@ public enum WatchRelayOperation: String, Codable, Sendable, Hashable {
     case rateForm
 }
 
-/// One watch operation relayed through the phone, carrying the watch token and the watch's own
-/// operation id.
+/// One watch operation relayed through the phone, carrying the watch's own operation id.
+///
+/// `baseURL` and `token` remain part of the wire format so mixed watch/phone builds keep
+/// decoding each other, but the current phone ignores both: it always commits against its own
+/// paired Home origin with its own credential, and only the bootstrap read still sends the watch
+/// token for an older phone. Execution writes from a new watch carry an empty token.
 public struct WatchRelayRequest: Codable, Sendable {
     public let requestId: String
     public let operation: WatchRelayOperation
@@ -70,6 +73,13 @@ public struct WatchRelayResponse: Codable, Sendable {
     /// The server's error code when a relay or durable handoff refuses the operation. Optional so
     /// an older reply still decodes.
     public let errorCode: String?
+    /// The HTTP status the server answered with. Optional so a reply from an older phone build
+    /// still decodes and keeps the legacy `relay_failed` fallback.
+    public let errorStatus: Int?
+    /// The server's field-level validation messages, when it sent any.
+    public let errorFields: [String: String]?
+    /// The server's structured error details, when it sent any. Bounded by the handoff ack cap.
+    public let errorDetails: [String: JSONValue]?
 
     public init(
         requestId: String,
@@ -78,7 +88,10 @@ public struct WatchRelayResponse: Codable, Sendable {
         errorMessage: String? = nil,
         retryable: Bool? = nil,
         held: Bool? = nil,
-        errorCode: String? = nil
+        errorCode: String? = nil,
+        errorStatus: Int? = nil,
+        errorFields: [String: String]? = nil,
+        errorDetails: [String: JSONValue]? = nil
     ) {
         self.requestId = requestId
         self.ok = ok
@@ -87,6 +100,76 @@ public struct WatchRelayResponse: Codable, Sendable {
         self.retryable = retryable
         self.held = held
         self.errorCode = errorCode
+        self.errorStatus = errorStatus
+        self.errorFields = errorFields
+        self.errorDetails = errorDetails
+    }
+}
+
+/// Reconstructs the watch's typed error from an error envelope a phone relayed.
+///
+/// A new phone forwards the server's status, code, fields and details. An older phone may send
+/// only a code; the known recovery and permission codes are mapped back to their HTTP status so
+/// the same handling still works until both devices are updated.
+public enum WatchRemoteError {
+    /// Builds the typed error for one refused relay or durable-handoff operation.
+    ///
+    /// - Parameters:
+    ///   - status: The HTTP status when the phone knew it.
+    ///   - code: The server's error code, or the phone's own rejection code.
+    ///   - message: The server's or phone's human-readable message.
+    ///   - fields: Field-level validation messages, when any.
+    ///   - details: Structured error details, when any.
+    ///   - fallbackCode: The synthetic code used when neither status nor code travelled.
+    /// - Returns: The matching ``APIError``; a genuinely unknown envelope still becomes a
+    ///   server conflict carrying `fallbackCode`, never a watch credential failure.
+    public static func make(
+        status: Int?,
+        code: String?,
+        message: String?,
+        fields: [String: String]? = nil,
+        details: [String: JSONValue]? = nil,
+        fallbackCode: String = "relay_failed"
+    ) -> APIError {
+        let text = message ?? "The phone could not relay the request."
+        if let status {
+            if let code {
+                return .server(
+                    status: status, code: code, message: text,
+                    fields: fields ?? [:], details: details ?? [:]
+                )
+            }
+            if status == 401 { return .unauthorized }
+            return .http(status: status, message: text, fields: fields ?? [:])
+        }
+        if let code {
+            return .server(
+                status: legacyStatus(for: code), code: code, message: text,
+                fields: fields ?? [:], details: details ?? [:]
+            )
+        }
+        return .server(
+            status: 400, code: fallbackCode, message: text,
+            fields: fields ?? [:], details: details ?? [:]
+        )
+    }
+
+    /// The status an older phone's code-only refusal implies.
+    private static func legacyStatus(for code: String) -> Int {
+        switch code {
+        case "workout_not_active", "workout_active", "reconciliation_window_closed",
+             "late_event_rejected":
+            return 409
+        case "plan_consumed", "plan_superseded", "plan_expired":
+            return 410
+        case "workout_not_found", "not_found":
+            return 404
+        case "watch_disabled", "watch_read_only", "not_phone", "origin_not_in_pairing",
+             "forbidden", "device_revoked":
+            return 403
+        default:
+            return 400
+        }
     }
 }
 
@@ -97,7 +180,13 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
     public let workoutId: String?
     public let sessionId: String?
     public let pendingCount: Int
+    /// Unresolved conflicts that belong to this workout. Counted inside `pendingCount` as well
+    /// for older phones; an explicit count lets a new phone tell a conflict from ordinary work.
+    public let conflictCount: Int?
     public let phase: String
+    /// True only when the server committed the finish. A phone-held finish is not acknowledged;
+    /// its `phase` is already "finished", so the phone can tell held from pending without treating
+    /// it as saved. Kept commit-only for compatibility with older phones.
     public let finishAcknowledged: Bool
     /// True when this watch has a live HealthKit workout session for the displayed workout, so it
     /// is the device that can save the watch's heart rate and energy. Optional: a watch built
@@ -121,6 +210,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         workoutId: String?,
         sessionId: String?,
         pendingCount: Int,
+        conflictCount: Int? = nil,
         phase: String,
         finishAcknowledged: Bool,
         healthKitActive: Bool? = nil,
@@ -133,6 +223,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         self.workoutId = workoutId
         self.sessionId = sessionId
         self.pendingCount = pendingCount
+        self.conflictCount = conflictCount
         self.phase = phase
         self.finishAcknowledged = finishAcknowledged
         self.healthKitActive = healthKitActive
@@ -163,11 +254,19 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         return value == "finished" || value == "abandoned" || value.hasPrefix("ended")
     }
 
+    /// True when this watch still has unresolved conflicts for the session it reports.
+    public var hasUnresolvedConflicts: Bool { (conflictCount ?? 0) > 0 }
+
     /// True while this watch could still have unsent work for the given workout.
+    ///
+    /// A phone-held finish has already left the watch's ledger, so it is not pending watch work
+    /// even though it is not server-committed; a pending finish keeps the phase "finishing" and
+    /// still counts.
     public func hasPendingWork(for workoutId: String?) -> Bool {
         guard let workoutId, self.workoutId == workoutId else { return false }
-        if finishAcknowledged && pendingCount == 0 { return false }
-        return pendingCount > 0 || phase == "active" || phase == "finishing"
+        if finishAcknowledged && pendingCount == 0 && !hasUnresolvedConflicts { return false }
+        return pendingCount > 0 || hasUnresolvedConflicts
+            || phase == "active" || phase == "finishing"
     }
 }
 
@@ -275,7 +374,7 @@ public struct WatchHealthUnsaved: Codable, Equatable, Sendable {
 }
 
 /// The phone-side transport that forwards a relayed request to the server.
-public protocol WatchRelayTransport: AnyObject {
+public protocol WatchRelayTransport: AnyObject, Sendable {
     func send(_ request: WatchRelayRequest) async throws -> WatchRelayResponse
 }
 

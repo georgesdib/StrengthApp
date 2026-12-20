@@ -2079,7 +2079,7 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertEqual(model.pendingOfflineOperations.count, 1)
     }
 
-    func testAPendingSetIsCorrectableAfterAFailedAttempt() async throws {
+    func testAnAttemptedPendingSetIsNotCorrectable() async throws {
         // Reads succeed and the set write fails, so the replay reaches the add and stamps an
         // attempt without landing it (the /today read dies first on an all-offline transport).
         let today = todayWithServerSet()
@@ -2117,17 +2117,24 @@ final class Phase2AppModelTests: XCTestCase {
         await model.syncOfflineCapture()
         XCTAssertNotNil(model.pendingOfflineOperations.first?.attemptedAt)
 
+        let attempted = try XCTUnwrap(model.pendingOfflineOperations.first)
+        XCTAssertNotNil(attempted.attemptedAt)
+
         let corrected = model.correctPendingSet(
             localSetId: localId,
             body: UpdateSetRequest(setId: localId, loadKg: 155, reps: 4, rir: 1)
         )
 
-        XCTAssertTrue(corrected, "an attempted-but-unsent add must be correctable")
+        XCTAssertFalse(corrected, "an attempted add must not change body under its key")
+        XCTAssertEqual(
+            model.mutationError,
+            "This set has already been sent. Wait for the sync to finish, then correct it."
+        )
         guard case .addSet(let queued)? = model.pendingOfflineOperations.first?.body else {
-            return XCTFail("the corrected add should still be queued")
+            return XCTFail("the original add should still be queued")
         }
-        XCTAssertEqual(queued.loadKg, 155)
-        XCTAssertEqual(queued.reps, 4)
+        XCTAssertEqual(queued.loadKg, 140)
+        XCTAssertEqual(queued.reps, 3)
     }
 
     func testStartIsLocalFirstEvenWhenKnownOffline() async throws {
@@ -2721,6 +2728,31 @@ final class Phase2AppModelTests: XCTestCase {
             model.pendingOfflineOperations.map(\.kind),
             [.addSet, .executionChange],
             "creation order is the replay order, so a change never overtakes the sets before it"
+        )
+    }
+
+    /// One queued add-set for a named workout, as the outbox stores it.
+    private func outboxAddSet(
+        workoutId: String,
+        id: String,
+        localSetId: Int,
+        setIndex: Int = 1
+    ) -> OfflineOperation {
+        OfflineOperation(
+            operationId: id,
+            workoutId: workoutId,
+            body: .addSet(AddSetRequest(
+                exerciseId: "competition_squat",
+                loadKg: 140,
+                reps: 3,
+                rir: 2,
+                velocityMps: nil,
+                setIndex: setIndex,
+                planItemIndex: 0
+            )),
+            createdAt: Date(),
+            localSetId: localSetId,
+            deviceId: "device-1"
         )
     }
 
@@ -3399,7 +3431,7 @@ final class Phase2AppModelTests: XCTestCase {
         )
     }
 
-    func testReplayConflictIsKeptAndTerminalFourHundredIsRemoved() async throws {
+    func testReplayRefusalsAreKeptAsVisibleConflicts() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("client-conflict-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -3456,9 +3488,106 @@ final class Phase2AppModelTests: XCTestCase {
             let _: WorkoutDetail = try await client.replay(terminal, session: session)
             XCTFail("expected a terminal conflict")
         } catch {}
-        XCTAssertNil(
+        XCTAssertEqual(
             journal.all(for: "device-1", serverURL: "http://127.0.0.1:8000")
-                .first(where: { $0.operationId == "terminal-op" })
+                .first(where: { $0.operationId == "terminal-op" })?.state,
+            .conflict,
+            "a definitive refusal keeps captured work visible for the athlete to discard"
+        )
+    }
+
+    func testConflictedJournalQuarantinesOnlyItsWorkoutOutboxWork() async throws {
+        let journalURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("issue34-journal-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        let journal = MutationJournal(fileURL: journalURL)
+        let conflict = PendingMutation(
+            operationId: "journal-conflict",
+            deviceId: "device-1",
+            serverURL: "http://127.0.0.1:8000",
+            kind: .executionChange,
+            targetId: "workout-1",
+            path: "api/ios/v1/workouts/workout-1/execution",
+            bodyData: Data("{}".utf8),
+            createdAt: Date(),
+            state: .conflict
+        )
+        try journal.record(conflict)
+        let workout2 = Fixtures.workoutWithSet.replacingOccurrences(
+            of: #""workout_id": "workout-1""#, with: #""workout_id": "workout-2""#
+        )
+        let noActiveToday = #"{"date":"2026-11-07","active_workout":null}"#
+        let base = setEditTransport(offline: { false }, today: { noActiveToday })
+        let transport = StubTransport { request in
+            if request.url?.path == "/api/ios/v1/workouts/workout-2/sets" {
+                return (200, Data(workout2.utf8))
+            }
+            return try base.handler(request)
+        }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, journal: journal
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        _ = try model.offline.record(
+            outboxAddSet(workoutId: "workout-1", id: "op-blocked", localSetId: -11)
+        )
+        _ = try model.offline.record(
+            outboxAddSet(workoutId: "workout-2", id: "op-free", localSetId: -12)
+        )
+
+        await model.syncOfflineCapture()
+
+        var sentKeys = transport.requests
+            .filter { $0.url?.path.hasSuffix("/sets") == true }
+            .compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        XCTAssertEqual(sentKeys, ["op-free"], "unrelated workout work still drains")
+        XCTAssertEqual(model.pendingOfflineOperations.map(\.operationId), ["op-blocked"])
+
+        model.discardPendingMutation(conflict)
+        await model.syncOfflineCapture()
+        sentKeys = transport.requests
+            .filter { $0.url?.path.hasSuffix("/sets") == true }
+            .compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        XCTAssertEqual(sentKeys, ["op-free", "op-blocked"])
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+    }
+
+    func testNonWorkoutJournalConflictDoesNotBlockOutboxWork() async throws {
+        let journalURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("issue34-journal-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        let journal = MutationJournal(fileURL: journalURL)
+        try journal.record(PendingMutation(
+            operationId: "non-workout-conflict",
+            deviceId: "device-1",
+            serverURL: "http://127.0.0.1:8000",
+            kind: .prescription,
+            targetId: nil,
+            path: "api/ios/v1/prescriptions",
+            bodyData: Data("{}".utf8),
+            createdAt: Date(),
+            state: .conflict
+        ))
+        let transport = setEditTransport(offline: { false }, today: todayWithServerSet)
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport, journal: journal
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+        _ = try model.offline.record(
+            outboxAddSet(workoutId: "workout-1", id: "op-set", localSetId: -13)
+        )
+
+        await model.syncOfflineCapture()
+
+        let sentKeys = transport.requests
+            .filter { $0.url?.path.hasSuffix("/sets") == true }
+            .compactMap { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        XCTAssertEqual(sentKeys, ["op-set"])
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertTrue(
+            model.pendingMutations.contains { $0.operationId == "non-workout-conflict" }
         )
     }
 

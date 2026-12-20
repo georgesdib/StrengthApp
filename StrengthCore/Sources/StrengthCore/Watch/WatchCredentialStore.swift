@@ -30,6 +30,17 @@ public final class WatchCredentialStore {
 
     public func loadToken() -> String? { tokens.load() }
 
+    /// True when the stored credential is revoked. A revoked credential stops every
+    /// WatchConnectivity channel, including the live relay fallback.
+    public var isRevoked: Bool { stored?.revoked == true }
+
+    /// True when the watch holds a live token it may authenticate with. A revoked credential or
+    /// a missing token cannot send the durable handoff or a direct request.
+    public var canSend: Bool {
+        guard let stored, !stored.revoked else { return false }
+        return hasToken
+    }
+
     /// Applies one validated context using the shared epoch/configVersion policy.
     ///
     /// The policy reads the stored metadata and a fresh keychain `hasToken` *before* anything is

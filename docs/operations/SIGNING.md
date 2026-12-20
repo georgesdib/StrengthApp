@@ -6,6 +6,8 @@ the project is wrong and no signing setting needs changing — a device build th
 `-allowProvisioningUpdates` reissues a lapsed or missing profile from the portal **while Xcode is
 signed in**.
 
+Version numbers and release tags are documented in [RELEASING.md](RELEASING.md).
+
 ## First response
 
 Run the status script before debugging anything else:
@@ -91,7 +93,7 @@ unlocked:
 
     ./scripts/install-phone-and-watch.sh
 
-It builds Release with the scripted version and stamps, checks the embedded profiles, and
+It builds Release with the scripted build number and stamps, checks the embedded profiles, and
 installs only the side whose identity changed. Afterwards check, in order: phone Settings →
 Apple Watch (Installed Yes, Reachable Yes, Watch build `w…`, recent Plan push); the watch app's
 Settings → Build for the same stamp; Today → Server for the route, last refresh and sync line.
@@ -117,14 +119,15 @@ Repair, in order (paid team only):
 
 On a personal team steps 2–4 cannot work: the Watch app rejects the install whatever its version,
 and no amount of retrying changes that. `scripts/install-watch.sh` is then the only way onto the
-wrist; it replaces the app on every run, so the watch asks for HealthKit authorisation again.
+wrist; when watch content changed it replaces the app, so the watch asks for HealthKit authorisation
+again (an already-installed matching content stamp is skipped).
 
 After the install the phone's Settings shows `Watch build: w…` (not `dev`) and the watch app
 reports the same build. Removing the wrist copy can clear its stored credential; the phone re-sends
 it when WatchConnectivity next activates, otherwise re-pair the watch.
 
 Never install the watch app with an Xcode Run: the scripts are the only path that stamps the
-monotonic version and the real build identity.
+monotonic build number and the real build identity.
 
 ## Automation
 

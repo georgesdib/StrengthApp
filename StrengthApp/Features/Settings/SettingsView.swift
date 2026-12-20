@@ -8,9 +8,17 @@ import StrengthIntelligence
 /// choices, automations and diagnostics.
 struct SettingsView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var offline: OfflineCaptureCoordinator
+
+    init(model: AppModel) {
+        _model = ObservedObject(wrappedValue: model)
+        _offline = ObservedObject(wrappedValue: model.offline)
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     @State private var liveActivitiesEnabled = ActivityAuthorizationInfo().areActivitiesEnabled
     @State private var confirmingForget = false
+    @State private var confirmingDiscardOfflineWork = false
     @State private var diagnosticsCopied = false
     @State private var isSavingServerSettings = false
     @State private var serverSaveMessage: String?
@@ -573,13 +581,38 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("forget-device")
                 } footer: {
-                    Text("This deletes the token from this iPhone only. To invalidate it on the "
-                         + "server, run strength-coach ios revoke DEVICE_ID.")
+                    Text("This deletes the token from this iPhone only. Captured offline work is kept for this server unless you discard it. To invalidate the token on the server, run strength-coach ios revoke DEVICE_ID.")
+                }
+
+                if model.phase != .paired || offline.isQuarantined {
+                    Section("Pairing") {
+                        if model.phase != .paired {
+                            Button("Pair this device") {
+                                model.showingPairingSheet = true
+                            }
+                        }
+                        if offline.isQuarantined {
+                            Text("Saved offline work belongs to a different server. Pair that server or discard the work.")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                }
+
+                if model.hasUnsyncedOfflineWork {
+                    Section("Offline work") {
+                        Text("Saved work stays on this iPhone indefinitely until you pair the same server or discard it.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button("Discard offline work", role: .destructive) {
+                            confirmingDiscardOfflineWork = true
+                        }
+                        .accessibilityIdentifier("discard-offline-work")
+                    }
                 }
 
                 Section("Pair again") {
-                    Text("Forget this device, then run strength-coach ios pair on the server "
-                         + "and enter the new code. The server URL is kept so you only need the code.")
+                    Text("Forget this device, then run strength-coach ios pair on the server and enter the new code, or pair from the button above. The server URL is kept so you only need the code.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -605,7 +638,21 @@ struct SettingsView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("The token is deleted from this iPhone. You will need a new pairing code to reconnect.")
+                Text(model.hasUnsyncedOfflineWork
+                     ? "The token is deleted from this iPhone. Saved offline work is kept and can sync when you pair this server again; discard it separately if you do not want it kept."
+                     : "The token is deleted from this iPhone. You will need a new pairing code to reconnect.")
+            }
+            .confirmationDialog(
+                "Discard offline work?",
+                isPresented: $confirmingDiscardOfflineWork,
+                titleVisibility: .visible
+            ) {
+                Button("Discard offline work", role: .destructive) {
+                    Task { _ = await model.discardAllOfflineCapture() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The saved workout, queued operations and pending mutations will be removed. Nothing unsent will reach the server.")
             }
         }
     }

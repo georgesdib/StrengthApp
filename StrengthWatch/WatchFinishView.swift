@@ -99,6 +99,7 @@ struct WatchFinishView: View {
                     }
                 }
                 .accessibilityIdentifier("watch-finish-sync")
+                WatchConflictReviewButton(execution: execution)
                 Toggle("Not recorded", isOn: $notRecorded)
                 Text("Productivity").font(.headline)
                 VStack(spacing: 4) {
@@ -135,7 +136,7 @@ struct WatchFinishView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isSaving)
+                .disabled(isSaving || !execution.conflicts.isEmpty)
                 .accessibilityIdentifier("watch-finish")
                 Button("Discard session") { confirmingDiscard = true }
                     .font(.footnote)

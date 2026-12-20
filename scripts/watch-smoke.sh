@@ -8,7 +8,7 @@
 #
 # Environment overrides:
 #   SERVER_DIR       server checkout (default: sibling strength-training-app)
-#   WATCH_SIMULATOR  watch simulator name (default: first available Apple Watch)
+#   WATCH_SIMULATOR  watch simulator name (default: booted watch, else Apple Watch Ultra 4, else first available)
 #   DERIVED_DATA     derived-data path (default: .build/DerivedData, the one shared path)
 set -euo pipefail
 
@@ -105,11 +105,13 @@ fi
 
 if [[ -z "${WATCH_SIMULATOR:-}" ]]; then
   # Prefer the watch that is already booted: Xcode must have set up its pair's network path.
+  # With no booted watch, prefer Apple Watch Ultra 4, then any available watch.
   WATCH_SIMULATOR=$(xcrun simctl list devices available --json | python3 -c \
     "import json,sys; d=json.load(sys.stdin)['devices']; \
-booted=[x['name'] for r in d for x in d[r] if x.get('isAvailable') and x.get('state')=='Booted' and x['name'].startswith('Apple Watch')]; \
-first=[x['name'] for r in sorted(d) for x in d[r] if x.get('isAvailable') and x['name'].startswith('Apple Watch')]; \
-print(booted[0] if booted else first[0])")
+watches=[x for r in sorted(d, reverse=True) for x in d[r] if x.get('isAvailable') and x['name'].startswith('Apple Watch')]; \
+booted=[x['name'] for x in watches if x.get('state')=='Booted']; \
+ultra=[x['name'] for x in watches if x['name'].startswith('Apple Watch Ultra 4')]; \
+print((booted or ultra or [watches[0]['name']])[0])")
 fi
 WATCH_UDID=$(xcrun simctl list devices available --json | WATCH_SIMULATOR="$WATCH_SIMULATOR" python3 -c \
   "import json,os,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for r in sorted(d) for x in d[r] if x.get('isAvailable') and x['name']==os.environ['WATCH_SIMULATOR']))")

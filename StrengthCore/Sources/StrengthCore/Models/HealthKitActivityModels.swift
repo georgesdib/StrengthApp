@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Timestamps are pre-formatted ISO-8601 strings because the client's JSON encoder does not set a
 /// date strategy; sending Dates would produce epoch doubles the server cannot parse.
-public struct HealthKitActivityWorkout: Encodable, Equatable {
+public struct HealthKitActivityWorkout: Encodable, Equatable, Sendable {
     public let key: String            // HealthKit UUID as hex
     public let activityType: String
     public let startedAt: String
@@ -43,7 +43,7 @@ public struct HealthKitActivityWorkout: Encodable, Equatable {
 
 /// One HealthKit sample attached to an uploaded workout. `key` is the HealthKit sample UUID in hex,
 /// which is what makes a repeated upload idempotent.
-public struct HealthKitActivitySample: Encodable, Equatable {
+public struct HealthKitActivitySample: Encodable, Equatable, Sendable {
     public let key: String            // HealthKit sample UUID as hex
     public let workoutKey: String
     public let kind: String           // heart_rate
@@ -75,7 +75,7 @@ public struct HealthKitActivityWorkoutsBody: Encodable {
 }
 
 /// One standalone HealthKit metric, currently VO2 max, uploaded alongside the samples.
-public struct HealthKitActivityMetric: Encodable, Equatable {
+public struct HealthKitActivityMetric: Encodable, Equatable, Sendable {
     public let key: String            // HealthKit UUID as hex
     public let kind: String           // vo2max
     public let measuredAt: String
@@ -167,7 +167,7 @@ public struct HealthKitActivityMetricUploadResult: Decodable, Equatable {
 
 /// One incremental upload batch of workouts, samples and metrics collected from HealthKit.
 /// `isEmpty` lets the caller skip a call that would carry nothing.
-public struct HealthKitActivityBatch {
+public struct HealthKitActivityBatch: Sendable {
     public let workouts: [HealthKitActivityWorkout]
     public let samples: [HealthKitActivitySample]
     public let metrics: [HealthKitActivityMetric]

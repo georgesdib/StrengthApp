@@ -13,11 +13,11 @@ enum PhoneIntentBridge {
 /// plans or prescribes anything itself.
 @AppIntent(.tool)
 struct StartWorkoutShortcutIntent: AppIntent {
-    static var title: LocalizedStringResource = "Start Workout"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Start Workout"
+    static let description = IntentDescription(
         "Start the workout your iPhone has already requested, and open it so you can log sets."
     )
-    static var openAppWhenRun: Bool = true
+    static let openAppWhenRun: Bool = true
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
@@ -88,11 +88,11 @@ struct StartWorkoutShortcutIntent: AppIntent {
 /// finish anything: it opens the running workout, where sRPE is entered and Finish is pressed.
 @AppIntent(.tool)
 struct FinishWorkoutShortcutIntent: AppIntent {
-    static var title: LocalizedStringResource = "Open Workout to Finish"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Open Workout to Finish"
+    static let description = IntentDescription(
         "Open the running workout to enter sRPE and finish it in StrengthApp. This action does not finish the workout."
     )
-    static var openAppWhenRun: Bool = true
+    static let openAppWhenRun: Bool = true
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {

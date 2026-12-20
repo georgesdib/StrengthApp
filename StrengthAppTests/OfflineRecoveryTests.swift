@@ -596,4 +596,118 @@ final class OfflineRecoveryTests: XCTestCase {
         XCTAssertFalse(model.offlineStorageLocked)
         XCTAssertEqual(model.activeWorkout?.workoutId, "workout-1")
     }
+
+    /// A capture appended by the background handoff inbox after launch is re-read before the next
+    /// drain decides there is nothing to send.
+    func testPostLaunchExternalAppendIsReloadedBeforeDrain() async throws {
+        let (captureStore, url) = makeStore()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let paired = PairedStore(defaults: defaults)
+        paired.serverURL = "http://127.0.0.1:8000"
+        paired.homeServerURL = "http://127.0.0.1:8000"
+        paired.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        let today = activeToday()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(today.utf8))
+            case "/api/ios/v1/workouts/workout-1/sets":
+                return (200, Data(Fixtures.workoutWithSet.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let model = makeModel(
+            captureStore: captureStore,
+            pairedStore: paired,
+            transport: transport,
+            tokens: InMemoryTokenStore(token: "token-abc")
+        )
+        await model.onLaunch()
+        XCTAssertEqual(model.activeWorkout?.workoutId, "workout-1")
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+
+        // Another writer appends after launch; the published mirror is stale until re-read.
+        let external = OfflineCaptureStore(fileURL: url)
+        _ = try external.record(operation(workoutId: "workout-1", id: "external-op"))
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+
+        await model.syncOfflineCapture()
+
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertTrue(transport.requests.contains {
+            $0.url?.path == "/api/ios/v1/workouts/workout-1/sets"
+        })
+    }
+
+    /// The isSaving true-to-false transition schedules the drain that commits queued capture work
+    /// without a caller invoking syncOfflineCapture explicitly.
+    func testIsSavingDrainTriggerReplaysQueuedWork() async throws {
+        let (captureStore, url) = makeStore()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let paired = PairedStore(defaults: defaults)
+        paired.serverURL = "http://127.0.0.1:8000"
+        paired.homeServerURL = "http://127.0.0.1:8000"
+        paired.device = PairingDevice(deviceID: "device-1", label: "iPhone")
+        var setsOnline = false
+        let today = activeToday()
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrap.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(today.utf8))
+            case "/api/ios/v1/illness":
+                return (200, Data(Fixtures.illnessStarted.utf8))
+            case "/api/ios/v1/workouts/workout-1/sets":
+                return setsOnline
+                    ? (200, Data(Fixtures.workoutWithSet.utf8))
+                    : (500, Data())
+            default:
+                return (404, Data())
+            }
+        }
+        let model = makeModel(
+            captureStore: captureStore,
+            pairedStore: paired,
+            transport: transport,
+            tokens: InMemoryTokenStore(token: "token-abc")
+        )
+        await model.onLaunch()
+        XCTAssertNotNil(model.activeWorkout)
+        let queued = await model.addSet(
+            AddSetRequest(
+                exerciseId: "competition_squat",
+                loadKg: 140,
+                reps: 3,
+                rir: 2,
+                velocityMps: nil,
+                setIndex: 1,
+                planItemIndex: 0
+            ),
+            idempotencyKey: "queued-set"
+        )
+        XCTAssertTrue(queued)
+        await model.syncOfflineCapture()
+        XCTAssertEqual(model.pendingOfflineCount, 1)
+
+        setsOnline = true
+        await model.recordIllness("start", idempotencyKey: "illness-1")
+        XCTAssertFalse(model.isSaving)
+        // The isSaving didSet schedules the drain; poll for that async pass without calling sync.
+        let deadline = Date().addingTimeInterval(5)
+        while !model.pendingOfflineOperations.isEmpty && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+        XCTAssertTrue(transport.requests.contains {
+            $0.url?.path == "/api/ios/v1/workouts/workout-1/sets"
+        })
+    }
 }

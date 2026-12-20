@@ -13,12 +13,11 @@ extension Notification.Name {
 @MainActor
 final class RestNotificationManager {
     static let shared = RestNotificationManager()
-    static let categoryIdentifier = "rest-end"
+    static let categoryIdentifier = RestEndNotification.categoryIdentifier
     static let doneActionIdentifier = "rest-end.done"
 
     private let center = UNUserNotificationCenter.current()
     private let defaults: UserDefaults
-    private let identifierKey = "restNotificationIdentifier"
     private var generation = UUID()
     private let authorizer = NotificationAuthorizer.shared
 
@@ -27,12 +26,12 @@ final class RestNotificationManager {
     }
 
     private var identifier: String? {
-        get { defaults.string(forKey: identifierKey) }
+        get { defaults.string(forKey: RestEndNotification.identifierKey) }
         set {
             if let newValue {
-                defaults.set(newValue, forKey: identifierKey)
+                defaults.set(newValue, forKey: RestEndNotification.identifierKey)
             } else {
-                defaults.removeObject(forKey: identifierKey)
+                defaults.removeObject(forKey: RestEndNotification.identifierKey)
             }
         }
     }
@@ -71,7 +70,9 @@ final class RestNotificationManager {
     }
 
     func requestAuthorizationIfNeeded() {
-        ensureAuthorization { _ in }
+        Task { @MainActor [weak self] in
+            _ = await self?.authorizer.ensureAuthorized()
+        }
     }
 
     func scheduleRestEnd(after seconds: Int) {
@@ -80,30 +81,27 @@ final class RestNotificationManager {
             center.removePendingNotificationRequests(withIdentifiers: [previous])
             center.removeDeliveredNotifications(withIdentifiers: [previous])
         }
-        let id = "rest-end-\(UUID().uuidString.lowercased())"
+        let id = RestEndNotification.newIdentifier()
         let token = UUID()
         identifier = id
         generation = token
-        ensureAuthorization { [weak self] granted in
-            guard let self, granted, self.generation == token else { return }
-            let content = UNMutableNotificationContent()
-            content.title = "Rest complete"
-            content.body = "Time for your next set."
-            content.sound = .default
-            // Time-sensitive so a Focus mode does not turn the end of a rest into a silent,
-            // delayed banner. The Ring/Silent switch still governs the sound, as it must.
-            content.interruptionLevel = .timeSensitive
-            content.threadIdentifier = Self.categoryIdentifier
-            content.categoryIdentifier = Self.categoryIdentifier
-            content.userInfo = ["kind": "rest_end"]
-            let trigger = UNTimeIntervalNotificationTrigger(
-                timeInterval: TimeInterval(max(1, seconds)),
-                repeats: false
-            )
-            let request = UNNotificationRequest(
-                identifier: id, content: content, trigger: trigger
-            )
-            self.center.add(request)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let granted = await self.authorizer.ensureAuthorized()
+            guard granted, self.generation == token, self.identifier == id else { return }
+            let request = RestEndNotification.request(identifier: id, after: seconds)
+            do {
+                try await self.center.add(request)
+            } catch {
+                return
+            }
+            // A Live Activity intent, or a newer schedule, may have replaced this alert while the
+            // add was suspended. Remove the request that lost the race.
+            guard self.generation == token, self.identifier == id else {
+                self.center.removePendingNotificationRequests(withIdentifiers: [id])
+                self.center.removeDeliveredNotifications(withIdentifiers: [id])
+                return
+            }
         }
     }
 
@@ -136,12 +134,6 @@ final class RestNotificationManager {
         guard let identifier else { return }
         self.identifier = nil
         center.removeDeliveredNotifications(withIdentifiers: [identifier])
-    }
-
-    private func ensureAuthorization(completion: @escaping (Bool) -> Void) {
-        Task { @MainActor in
-            completion(await self.authorizer.ensureAuthorized())
-        }
     }
 }
 

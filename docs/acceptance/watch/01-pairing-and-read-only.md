@@ -53,6 +53,11 @@ _Part of the watch acceptance record. Index: [WATCH-ACCEPTANCE.md](../../../WATC
 - [ ] The iPhone status becomes *Revoked*; the watch shows *Watch unpaired* (or clears Ready when it
       next receives the context).
 - [ ] On the server, the watch row is revoked. Its old token is rejected with 401/403.
+- [ ] With both apps open, a revoked watch-initiated execution operation (live relay or durable
+      handoff) must not write on the server; the phone rejects it non-retryably and any watch work
+      already held in the phone outbox is shown as a conflict, not replayed.
+- [ ] The relayed bootstrap uses the phone's pinned Home session; a watch-supplied base URL or
+      token is ignored.
 - [ ] Foreground both apps several times. The phone must **not** automatically mint a replacement
       watch; status stays Revoked.
 - [ ] Tap **Pair Apple Watch** again. A new watch device with a higher credential epoch is created,

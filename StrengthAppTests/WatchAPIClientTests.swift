@@ -12,6 +12,10 @@ final class WatchAPIClientTests: XCTestCase {
                 request.value(forHTTPHeaderField: "Authorization"),
                 "Bearer phone-token"
             )
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Idempotency-Key"),
+                "01234567-89ab-cdef-0123-456789abcdef"
+            )
             let body = try XCTUnwrap(request.httpBody)
             let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: String])
             XCTAssertEqual(json["label"], "Apple Watch")
@@ -36,7 +40,8 @@ final class WatchAPIClientTests: XCTestCase {
                 baseURL: URL(string: "http://home.local:8000")!,
                 token: "phone-token",
                 deviceID: "phone-1"
-            )
+            ),
+            idempotencyKey: "01234567-89ab-cdef-0123-456789abcdef"
         )
         XCTAssertEqual(response.device.deviceId, "watch-1")
         XCTAssertEqual(response.device.credentialEpoch, 2)

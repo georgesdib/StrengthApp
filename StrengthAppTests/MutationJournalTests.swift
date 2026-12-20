@@ -132,6 +132,17 @@ final class MutationJournalTests: XCTestCase {
         XCTAssertEqual(conflicted.first?.state, .conflict)
     }
 
+    func testPreservedPairingCoversEveryPreservedWorkMutationKind() {
+        let exempt: [MutationKind] = [.explain]
+        for kind in MutationKind.allCases {
+            XCTAssertEqual(
+                kind.honoursPreservedPairing,
+                !exempt.contains(kind),
+                "\(kind.rawValue) preserved-header scope"
+            )
+        }
+    }
+
     func testJournalUsesTheBackgroundAccessibleProtectionClass() throws {
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url) }

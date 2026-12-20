@@ -1,7 +1,7 @@
 import Foundation
 
 /// The execution-journal event kinds the client appends locally and replays to the server.
-public enum ExecutionEventType: String, Codable, CaseIterable {
+public enum ExecutionEventType: String, Codable, CaseIterable, Sendable {
     case setStarted = "set_started"
     case setCompleted = "set_completed"
     case restStarted = "rest_started"
@@ -16,7 +16,7 @@ public enum ExecutionEventType: String, Codable, CaseIterable {
 
 /// One append-only execution-journal event. `eventId` is minted by the client and is what makes
 /// replay idempotent: the server reports a repeat as a duplicate instead of applying it twice.
-public struct ExecutionEvent: Codable, Equatable, Identifiable {
+public struct ExecutionEvent: Codable, Equatable, Identifiable, Sendable {
     public let eventId: String
     public let eventType: ExecutionEventType
     public let occurredAt: String
@@ -49,6 +49,23 @@ public struct ExecutionEvent: Codable, Equatable, Identifiable {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.string(from: Date())
+    }
+
+    /// Returns a copy carrying the resolved server set id on a set completion. Other events and
+    /// a completion that already carries an id are returned unchanged.
+    public func attaching(setId: Int?) -> ExecutionEvent {
+        guard eventType == .setCompleted, self.setId == nil, let setId, setId > 0 else {
+            return self
+        }
+        return ExecutionEvent(
+            eventId: eventId,
+            eventType: eventType,
+            occurredAt: occurredAt,
+            planItemIndex: planItemIndex,
+            setId: setId,
+            localSetId: localSetId,
+            payload: payload
+        )
     }
 }
 

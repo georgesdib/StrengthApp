@@ -104,12 +104,12 @@ public extension WatchHandoffOperation {
     /// Builds the wire operation for a replayable watch ledger entry.
     ///
     /// Returns nil when the entry has no watch-authored handoff representation (an execution
-    /// change or bootstrap). `enrichingEvents` lets the engine attach the acknowledged server set
-    /// id to completion events, exactly as its live flush does.
+    /// change or bootstrap). The body travels exactly as stored: set-id enrichment is frozen
+    /// into the queued entry before its first attempt, never added by the handoff or the live
+    /// flush.
     static func make(
         from entry: OfflineOperation,
-        fallbackDeviceId: String?,
-        enrichingEvents: ((ExecutionEvent) -> ExecutionEvent)? = nil
+        fallbackDeviceId: String?
     ) -> WatchHandoffOperation? {
         let relayOperation: WatchRelayOperation
         let payload: Data?
@@ -130,9 +130,8 @@ public extension WatchHandoffOperation {
             payload = WatchHandoffCoding.encodeSnakeCase(body)
         case .executionEvents(let events):
             relayOperation = .executionEvents
-            let enriched = events.map { enrichingEvents?($0) ?? $0 }
             payload = WatchHandoffCoding.encodeSnakeCase(
-                ExecutionEventsRequest(events: enriched)
+                ExecutionEventsRequest(events: events)
             )
         case .rateForm(let body):
             relayOperation = .rateForm
@@ -332,9 +331,18 @@ public struct WatchHandoffAck: Codable, Equatable, Sendable {
     public let operationId: String
     public let status: WatchHandoffAckStatus
     /// True when the phone accepted ownership into its outbox instead of committing immediately.
+    /// A finish with `held == true` is phone-owned and not server-committed: the watch removes its
+    /// ledger row and records `phoneHeld`; only `held == false` (or a committed body) is a commit.
     public let held: Bool?
     /// The server's error code for a rejection, when the server provided one.
     public let errorCode: String?
+    /// The HTTP status the server answered with, when known. Optional so mixed-version peers
+    /// still decode and an older phone's code-only rejection keeps the legacy handling.
+    public let errorStatus: Int?
+    /// The server's field-level validation messages, when it sent any.
+    public let errorFields: [String: String]?
+    /// The server's structured error details, when it sent any, bounded by the ack size cap.
+    public let errorDetails: [String: JSONValue]?
     public let errorMessage: String?
     /// The snake_case `WorkoutDetail` from an immediate server commit, when there is one.
     public let result: Data?
@@ -345,6 +353,9 @@ public struct WatchHandoffAck: Codable, Equatable, Sendable {
         status: WatchHandoffAckStatus,
         held: Bool? = nil,
         errorCode: String? = nil,
+        errorStatus: Int? = nil,
+        errorFields: [String: String]? = nil,
+        errorDetails: [String: JSONValue]? = nil,
         errorMessage: String? = nil,
         result: Data? = nil,
         acknowledgedAt: String = ServerClock.encodedISO(Date()),
@@ -355,6 +366,9 @@ public struct WatchHandoffAck: Codable, Equatable, Sendable {
         self.status = status
         self.held = held
         self.errorCode = errorCode
+        self.errorStatus = errorStatus
+        self.errorFields = errorFields
+        self.errorDetails = errorDetails
         self.errorMessage = errorMessage
         self.result = result
         self.acknowledgedAt = acknowledgedAt

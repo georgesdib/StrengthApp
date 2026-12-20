@@ -5,6 +5,7 @@ import XCTest
 /// This runs against a disposable server seeded by scripts/watch-smoke.sh, which passes the
 /// credential through TEST_RUNNER_ environment variables. Contract §17 asks for the simulator
 /// path; §18 says watch UI tests are not a CI gate, so this runs on demand.
+@MainActor
 final class WatchSmokeTests: XCTestCase {
     func testFetchStartLogAndFinish() throws {
         let environment = ProcessInfo.processInfo.environment

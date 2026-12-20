@@ -79,11 +79,11 @@ struct TrainingDigestCardView: View {
 /// Summarises recent training from the athlete's own server: sessions, adherence and volume.
 @AppIntent(.tool)
 struct TrainingOverviewToolIntent: AppIntent {
-    static var title: LocalizedStringResource = "Training Overview"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Training Overview"
+    static let description = IntentDescription(
         "Summarise recent training from your own server: sessions, adherence and training volume."
     )
-    static var openAppWhenRun = false
+    static let openAppWhenRun = false
 
     func perform() async throws -> some IntentResult & ReturnsValue<TrainingDigestCard> & ProvidesDialog {
         let envelope = try await ReadOnlyIntentQuery.overview(windowWeeks: 4)
@@ -104,11 +104,11 @@ struct TrainingOverviewToolIntent: AppIntent {
 /// Reports the athlete's most recent completed workout from the server.
 @AppIntent(.tool)
 struct LastWorkoutToolIntent: AppIntent {
-    static var title: LocalizedStringResource = "Last Workout"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Last Workout"
+    static let description = IntentDescription(
         "Report your most recent completed workout, what you trained last time, its date, recorded duration, working sets and main lifts."
     )
-    static var openAppWhenRun = false
+    static let openAppWhenRun = false
 
     func perform() async throws -> some IntentResult & ReturnsValue<TrainingDigestCard> & ProvidesDialog {
         let summary = try await ReadOnlyIntentQuery.lastWorkout()
@@ -142,11 +142,11 @@ struct LastWorkoutToolIntent: AppIntent {
 /// Reports average session duration over a lookback window, including the sample size behind it.
 @AppIntent(.tool)
 struct AverageSessionDurationToolIntent: AppIntent {
-    static var title: LocalizedStringResource = "Average Session Time"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Average Session Time"
+    static let description = IntentDescription(
         "Report average session time or workout duration, including how long your workouts are, using the last four weeks by default and giving the sample size."
     )
-    static var openAppWhenRun = false
+    static let openAppWhenRun = false
 
     @Parameter(
         title: "Weeks",
@@ -180,11 +180,11 @@ struct AverageSessionDurationToolIntent: AppIntent {
 /// Describes one exercise's strength trend and the session count behind it.
 @AppIntent(.tool)
 struct ExerciseProgressionToolIntent: AppIntent {
-    static var title: LocalizedStringResource = "Exercise Progression"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Exercise Progression"
+    static let description = IntentDescription(
         "Describe one exercise's strength trend from your own server, with the session count behind it."
     )
-    static var openAppWhenRun = false
+    static let openAppWhenRun = false
 
     @Parameter(
         title: "Exercise",
@@ -237,11 +237,11 @@ struct ExerciseProgressionToolIntent: AppIntent {
 /// Reviews the last completed training week: sessions, working sets and the strongest movement.
 @AppIntent(.tool)
 struct WeeklyReviewToolIntent: AppIntent {
-    static var title: LocalizedStringResource = "Weekly Review"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Weekly Review"
+    static let description = IntentDescription(
         "Review your week by summarising the last completed training week: sessions, working sets and the strongest movement."
     )
-    static var openAppWhenRun = false
+    static let openAppWhenRun = false
 
     func perform() async throws -> some IntentResult & ReturnsValue<TrainingDigestCard> & ProvidesDialog {
         let envelope = try await ReadOnlyIntentQuery.weeklyReview()

@@ -41,6 +41,9 @@ enum WatchHandoffAckFactory {
         return rejected(
             operation.operationId,
             code: response.errorCode,
+            status: response.errorStatus,
+            fields: response.errorFields,
+            details: response.errorDetails,
             message: response.errorMessage
         )
     }
@@ -76,12 +79,18 @@ enum WatchHandoffAckFactory {
     static func rejected(
         _ operationId: String,
         code: String?,
+        status: Int? = nil,
+        fields: [String: String]? = nil,
+        details: [String: JSONValue]? = nil,
         message: String?
     ) -> WatchHandoffAck {
         WatchHandoffAck(
             operationId: operationId,
             status: .rejected,
             errorCode: code,
+            errorStatus: status,
+            errorFields: fields,
+            errorDetails: details,
             errorMessage: message
         )
     }
@@ -97,10 +106,23 @@ enum WatchHandoffAckFactory {
             candidate = candidate.withoutResult()
         }
         if let data = try? JSONEncoder().encode(candidate),
-           data.count > WatchHandoffProtocol.maximumUserInfoBytes / 2,
-           let errorMessage = candidate.errorMessage,
-           errorMessage.count > 512 {
-            candidate = candidate.withErrorMessage(String(errorMessage.prefix(512)))
+           data.count > WatchHandoffProtocol.maximumUserInfoBytes / 2 {
+            if let errorMessage = candidate.errorMessage, errorMessage.count > 512 {
+                candidate = candidate.withErrorMessage(String(errorMessage.prefix(512)))
+            }
+            // Details and fields are useful fidelity but must never make the ack too large to
+            // deliver. Status, code and message travel first. Drop field messages before details:
+            // a finish conflict's small details carry the server status that decides commitment.
+            if candidate.errorFields != nil,
+               let data = try? JSONEncoder().encode(candidate),
+               data.count > WatchHandoffProtocol.maximumUserInfoBytes / 2 {
+                candidate = candidate.withoutErrorFields()
+            }
+            if candidate.errorDetails != nil,
+               let data = try? JSONEncoder().encode(candidate),
+               data.count > WatchHandoffProtocol.maximumUserInfoBytes / 2 {
+                candidate = candidate.withoutErrorDetails()
+            }
         }
         return candidate.message
     }
@@ -135,6 +157,9 @@ private extension WatchHandoffAck {
             status: status,
             held: held,
             errorCode: errorCode,
+            errorStatus: errorStatus,
+            errorFields: errorFields,
+            errorDetails: errorDetails,
             errorMessage: errorMessage,
             result: nil,
             acknowledgedAt: acknowledgedAt,
@@ -149,7 +174,44 @@ private extension WatchHandoffAck {
             status: status,
             held: held,
             errorCode: errorCode,
+            errorStatus: errorStatus,
+            errorFields: errorFields,
+            errorDetails: errorDetails,
             errorMessage: message,
+            result: result,
+            acknowledgedAt: acknowledgedAt,
+            version: version
+        )
+    }
+
+    /// A copy without structured details, keeping status, code and fields.
+    func withoutErrorDetails() -> WatchHandoffAck {
+        WatchHandoffAck(
+            operationId: operationId,
+            status: status,
+            held: held,
+            errorCode: errorCode,
+            errorStatus: errorStatus,
+            errorFields: errorFields,
+            errorDetails: nil,
+            errorMessage: errorMessage,
+            result: result,
+            acknowledgedAt: acknowledgedAt,
+            version: version
+        )
+    }
+
+    /// A copy without field-level validation messages, keeping status, code and details.
+    func withoutErrorFields() -> WatchHandoffAck {
+        WatchHandoffAck(
+            operationId: operationId,
+            status: status,
+            held: held,
+            errorCode: errorCode,
+            errorStatus: errorStatus,
+            errorFields: nil,
+            errorDetails: errorDetails,
+            errorMessage: errorMessage,
             result: result,
             acknowledgedAt: acknowledgedAt,
             version: version
@@ -209,6 +271,7 @@ final class WatchHandoffInbox {
     private let captureStore: OfflineCaptureStore
     private let connectivity: WatchConnectivitySession
     private let now: () -> Date
+    private let defaults: UserDefaults
 
     /// Creates an inbox over the given stores and acknowledgement transport. Tests inject their
     /// own capture file, pairing defaults and fake connectivity.
@@ -216,11 +279,13 @@ final class WatchHandoffInbox {
         store: PairedStore,
         captureStore: OfflineCaptureStore,
         connectivity: WatchConnectivitySession,
+        defaults: UserDefaults = .standard,
         now: @escaping () -> Date = Date.init
     ) {
         self.store = store
         self.captureStore = captureStore
         self.connectivity = connectivity
+        self.defaults = defaults
         self.now = now
     }
 
@@ -373,7 +438,15 @@ final class WatchHandoffInbox {
         ) else { return nil }
         if entry.deviceId == nil { entry.deviceId = deviceID }
         if case .addSet(let addSet) = entry.body {
-            entry.body = .addSet(addSet.withOriginDeviceId(deviceID))
+            // A duplicate of an operation the live path already renumbered must reproduce the
+            // exact body its idempotency key was sent with, not the watch's pre-renumber index.
+            let remembered = HandoffAddSetIndexMemory.remembered(
+                operationId: entry.operationId,
+                workoutId: entry.workoutId,
+                in: defaults
+            )
+            let adjusted = remembered.map { addSet.withSetIndex($0) } ?? addSet
+            entry.body = .addSet(adjusted.withOriginDeviceId(adjusted.originDeviceId ?? deviceID))
         }
         return entry
     }

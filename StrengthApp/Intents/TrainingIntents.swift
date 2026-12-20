@@ -6,12 +6,13 @@ import SwiftUI
 
 /// "How is my training going?" — the deterministic overview envelope, spoken and drawn.
 struct TrainingOverviewIntent: AppIntent {
-    static var title: LocalizedStringResource = "Training Overview"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Training Overview"
+    static let description = IntentDescription(
         "Summarise recent training from your own server: sessions, adherence and training volume."
     )
-    static var openAppWhenRun: Bool = false
+    static let openAppWhenRun: Bool = false
 
+    @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String>
         & ShowsSnippetView & ProvidesDialog {
         let envelope = try await ReadOnlyIntentQuery.overview(windowWeeks: 4)
@@ -27,12 +28,13 @@ struct TrainingOverviewIntent: AppIntent {
 
 /// "How long was my previous workout?" — the newest history row, spoken and drawn.
 struct LastWorkoutIntent: AppIntent {
-    static var title: LocalizedStringResource = "Last Workout"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Last Workout"
+    static let description = IntentDescription(
         "Say when your most recent workout was, how long it lasted and how many working sets it had."
     )
-    static var openAppWhenRun: Bool = false
+    static let openAppWhenRun: Bool = false
 
+    @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String>
         & ShowsSnippetView & ProvidesDialog {
         let summary = try await ReadOnlyIntentQuery.lastWorkout()
@@ -55,11 +57,11 @@ struct LastWorkoutIntent: AppIntent {
 
 /// "What was my average workout duration over the past N weeks?" — the envelope's window aggregate.
 struct AverageSessionDurationIntent: AppIntent {
-    static var title: LocalizedStringResource = "Average Workout Duration"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Average Workout Duration"
+    static let description = IntentDescription(
         "Report the average session duration over a number of weeks, with the sample size behind it."
     )
-    static var openAppWhenRun: Bool = false
+    static let openAppWhenRun: Bool = false
 
     @Parameter(
         title: "Weeks",
@@ -73,6 +75,7 @@ struct AverageSessionDurationIntent: AppIntent {
         Summary("Average workout duration over the last \(\.$weeks) weeks")
     }
 
+    @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String>
         & ShowsSnippetView & ProvidesDialog {
         let window = weeks
@@ -93,12 +96,13 @@ struct AverageSessionDurationIntent: AppIntent {
 /// parameter in a phrase needs a fixed option set. This gives the exact sentence a literal match
 /// instead of falling through to Siri's model, which just opened the app.
 struct AverageSessionDuration12WeeksIntent: AppIntent {
-    static var title: LocalizedStringResource = "Average Workout Duration (12 weeks)"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Average Workout Duration (12 weeks)"
+    static let description = IntentDescription(
         "Report the average session duration over the last 12 weeks, with the sample size behind it."
     )
-    static var openAppWhenRun: Bool = false
+    static let openAppWhenRun: Bool = false
 
+    @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String>
         & ShowsSnippetView & ProvidesDialog {
         let envelope = try await ReadOnlyIntentQuery.overview(windowWeeks: 12)
@@ -114,11 +118,11 @@ struct AverageSessionDuration12WeeksIntent: AppIntent {
 
 /// "How is my trap bar deadlift progressing?" — one exercise's deterministic progression envelope.
 struct ExerciseProgressionIntent: AppIntent {
-    static var title: LocalizedStringResource = "Exercise Progression"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Exercise Progression"
+    static let description = IntentDescription(
         "Describe one exercise's strength trend from your own server, with the session count behind it."
     )
-    static var openAppWhenRun: Bool = false
+    static let openAppWhenRun: Bool = false
 
     @Parameter(
         title: "Exercise",
@@ -130,6 +134,7 @@ struct ExerciseProgressionIntent: AppIntent {
         Summary("How is \(\.$exercise) progressing?")
     }
 
+    @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String>
         & ShowsSnippetView & ProvidesDialog {
         guard let entity = exercise else {
@@ -158,12 +163,13 @@ struct ExerciseProgressionIntent: AppIntent {
 
 /// "How was last week?" — the deterministic weekly review, spoken and drawn.
 struct WeeklyReviewIntent: AppIntent {
-    static var title: LocalizedStringResource = "Weekly Review"
-    static var description = IntentDescription(
+    static let title: LocalizedStringResource = "Weekly Review"
+    static let description = IntentDescription(
         "Summarise the last completed training week: sessions, working sets and the strongest movement."
     )
-    static var openAppWhenRun: Bool = false
+    static let openAppWhenRun: Bool = false
 
+    @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String>
         & ShowsSnippetView & ProvidesDialog {
         let envelope = try await ReadOnlyIntentQuery.weeklyReview()

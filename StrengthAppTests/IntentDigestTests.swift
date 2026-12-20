@@ -303,6 +303,7 @@ final class IntentDigestTests: XCTestCase {
 }
 
 /// Minimal read-only provider used to prove the registry and the entity query without a server.
+@MainActor
 final class StubIntentProvider: IntentDataProviding {
     var catalogue: [ExerciseEntity] = []
     var catalogueCalls = 0

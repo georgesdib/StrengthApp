@@ -29,6 +29,9 @@ final class WatchSessionController: NSObject, ObservableObject {
     /// Called when the phone becomes reachable again, so queued execution work can flush
     /// immediately instead of waiting for the retry ladder.
     var onPhoneReachable: (() -> Void)?
+    /// Called when a credential application gives the watch a usable session (new token or a
+    /// re-pair with a new watch identity), so work captured while sessionless drains promptly.
+    var onCredentialsAvailable: (() -> Void)?
     /// Called when the phone finished or abandoned the workout this watch is running. Watch
     /// Connectivity is local, so this arrives even when both devices are offline.
     var onSessionEnd: ((WatchSessionEnd) -> Void)?
@@ -156,6 +159,7 @@ final class WatchSessionController: NSObject, ObservableObject {
         let workoutId: String?
         let sessionId: String?
         let pendingCount: Int
+        let conflictCount: Int?
         let phase: String
         let finishAcknowledged: Bool
         let healthKitActive: Bool
@@ -171,6 +175,7 @@ final class WatchSessionController: NSObject, ObservableObject {
             workoutId: status.workoutId,
             sessionId: status.sessionId,
             pendingCount: status.pendingCount,
+            conflictCount: status.conflictCount,
             phase: status.phase,
             finishAcknowledged: status.finishAcknowledged,
             healthKitActive: status.healthKitActive ?? false,
@@ -296,8 +301,9 @@ final class WatchSessionController: NSObject, ObservableObject {
         )
     }
 
-    /// Called by the 6.3 API layer after a 401/403. The token is wiped immediately; the next
-    /// acknowledgement asks the phone for a new credential.
+    /// Called after a 401 or a coded `device_revoked` 403 — credential death, never an ordinary
+    /// permission refusal. The token is wiped immediately; the next acknowledgement asks the
+    /// phone for a new credential.
     func markCredentialsMissing() {
         store.markCredentialsMissing()
         clearHandoffCapability()
@@ -319,16 +325,22 @@ final class WatchSessionController: NSObject, ObservableObject {
             confirm: nil
         )
         // Defer a home-server change while this watch has a session to finish and sync.
+        // A revocation is never deferred: it must wipe the token immediately, even when the
+        // incoming context also names a different Home server.
         if let stored = store.stored,
            stored.homeBaseURL != credential.homeBaseURL,
+           credential.status != .revoked,
            !canApplyConfig() {
             deferredContext = context
             return
         }
         deferredContext = nil
         let previous = store.stored
+        let couldSendBefore = store.canSend
         do {
             let decision = try store.apply(credential)
+            let canSendAfter = store.canSend
+            let identityChanged = previous?.deviceID != store.stored?.deviceID
             if Self.shouldClearHandoffCapability(
                 decision: decision,
                 previous: previous,
@@ -338,6 +350,9 @@ final class WatchSessionController: NSObject, ObservableObject {
             }
             lastError = nil
             refreshState()
+            if canSendAfter, !couldSendBefore || identityChanged {
+                onCredentialsAvailable?()
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -351,6 +366,8 @@ final class WatchSessionController: NSObject, ObservableObject {
         }
         if stored.revoked {
             clearHandoffCapability()
+            // Never deliver work queued before revocation once the credential is gone.
+            pendingHandoffTransfers.removeAll()
             state = .revoked
         } else if store.hasToken {
             state = .ready(host: URL(string: stored.homeBaseURL)?.host ?? stored.homeBaseURL)
@@ -379,8 +396,8 @@ final class WatchSessionController: NSObject, ObservableObject {
         }
     }
 
-    /// Drops the persisted durable-handoff capability so the watch falls back to the live relay
-    /// until the phone advertises support again.
+    /// Drops the persisted durable-handoff capability until the phone advertises support again.
+    /// A live credential can still use the relay fallback; a revoked one cannot send at all.
     private func clearHandoffCapability() {
         UserDefaults.standard.removeObject(forKey: Self.handoffCapabilityKey)
         guard handoffCapability != nil else { return }
@@ -467,6 +484,10 @@ final class WatchSessionController: NSObject, ObservableObject {
     /// Sends handoff transfers that were queued before WatchConnectivity finished activating, in
     /// the order the engine produced them.
     private func flushPendingHandoffTransfers() {
+        guard !store.isRevoked else {
+            pendingHandoffTransfers.removeAll()
+            return
+        }
         guard let session, session.activationState == .activated,
               !pendingHandoffTransfers.isEmpty else { return }
         let transfers = pendingHandoffTransfers
@@ -485,6 +506,17 @@ final class WatchSessionController: NSObject, ObservableObject {
 
 extension WatchSessionController: WatchRelayTransport {
     func send(_ request: WatchRelayRequest) async throws -> WatchRelayResponse {
+        // Revocation is terminal for every channel. The live relay would otherwise let the wrist
+        // keep asking the phone to commit operations with the phone's own credential.
+        guard !store.isRevoked else {
+            throw APIError.server(
+                status: 403,
+                code: "watch_revoked",
+                message: "This Apple Watch was revoked. Pair it again from the iPhone.",
+                fields: [:],
+                details: [:]
+            )
+        }
         guard let session, session.activationState == .activated else {
             throw APIError.transport("WatchConnectivity is not active.")
         }
@@ -506,10 +538,10 @@ extension WatchSessionController: WatchRelayTransport {
 
 extension WatchSessionController: WatchHandoffTransport {
     /// True once the phone advertised durable handoff support and this watch still holds a live
-    /// pairing. A revoked or missing credential drops back to the live relay until the phone
-    /// advertises support again.
+    /// token. A revoked credential stops sending on every channel instead of falling back to the
+    /// live relay; a missing token keeps the legacy relay fallback available.
     var supportsDurableHandoff: Bool {
-        guard let stored = store.stored, !stored.revoked, store.hasToken else { return false }
+        guard store.canSend else { return false }
         return handoffCapability?.supported == true
     }
 
@@ -522,6 +554,7 @@ extension WatchSessionController: WatchHandoffTransport {
 
     /// Queues one operation as a user-info transfer, or holds it until activation completes.
     func sendHandoffUserInfo(_ userInfo: [String: Any]) {
+        guard store.canSend else { return }
         guard let session, session.activationState == .activated else {
             pendingHandoffTransfers.append(.userInfo(userInfo))
             return
@@ -531,6 +564,7 @@ extension WatchSessionController: WatchHandoffTransport {
 
     /// Queues one ordered file batch, or holds its bytes until activation completes.
     func sendHandoffFile(_ data: Data, metadata: [String: Any]) {
+        guard store.canSend else { return }
         guard let session, session.activationState == .activated else {
             pendingHandoffTransfers.append(.file(data: data, metadata: metadata))
             return
@@ -632,9 +666,13 @@ extension WatchSessionController: WCSessionDelegate {
         activationDidCompleteWith activationState: WCSessionActivationState,
         error: Error?
     ) {
+        let context = activationState == .activated ? session.receivedApplicationContext : [:]
+        let payload = WatchPayloadCoding.encode(context)
         Task { @MainActor in
             if activationState == .activated {
-                self.process(session.receivedApplicationContext)
+                if let payload, let context = WatchPayloadCoding.decode(payload) {
+                    self.process(context)
+                }
                 self.sendAcknowledgement()
                 self.flushPendingRest()
                 self.flushPendingStatus()
@@ -649,7 +687,9 @@ extension WatchSessionController: WCSessionDelegate {
         _ session: WCSession,
         didReceiveApplicationContext applicationContext: [String: Any]
     ) {
+        guard let payload = WatchPayloadCoding.encode(applicationContext) else { return }
         Task { @MainActor in
+            guard let applicationContext = WatchPayloadCoding.decode(payload) else { return }
             self.process(applicationContext)
             self.sendAcknowledgement()
         }
@@ -659,7 +699,9 @@ extension WatchSessionController: WCSessionDelegate {
         _ session: WCSession,
         didReceiveUserInfo userInfo: [String: Any] = [:]
     ) {
+        guard let payload = WatchPayloadCoding.encode(userInfo) else { return }
         Task { @MainActor [weak self] in
+            guard let userInfo = WatchPayloadCoding.decode(payload) else { return }
             if let ack = WatchHandoffAck.decode(userInfo) {
                 self?.onHandoffAck?(ack)
                 return

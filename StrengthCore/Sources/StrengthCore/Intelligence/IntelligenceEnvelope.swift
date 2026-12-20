@@ -5,8 +5,8 @@ import Foundation
 /// Unknown fields are ignored by Codable; a missing required field fails decoding, which is the
 /// contract the adapter relies on. The model carries no derived values: every number is the
 /// server's and the view only formats it.
-public struct IntelligenceEnvelope: Decodable, Equatable {
-    public struct Period: Decodable, Equatable {
+public struct IntelligenceEnvelope: Decodable, Equatable, Sendable {
+    public struct Period: Decodable, Equatable, Sendable {
         public let start: String
         public let end: String
         public let days: Int
@@ -14,7 +14,7 @@ public struct IntelligenceEnvelope: Decodable, Equatable {
         public let timezone: String
     }
 
-    public struct FactBlock: Decodable, Equatable {
+    public struct FactBlock: Decodable, Equatable, Sendable {
         public let value: JSONValue
         public let basis: String
         public let method: String
@@ -24,7 +24,7 @@ public struct IntelligenceEnvelope: Decodable, Equatable {
         public let note: String?
     }
 
-    public struct Observation: Decodable, Equatable {
+    public struct Observation: Decodable, Equatable, Sendable {
         public let family: String
         public let text: String
         public let gate: String?

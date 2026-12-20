@@ -100,6 +100,13 @@ struct PairingView: View {
             }
             .navigationTitle("Pair iPhone")
             .toolbar {
+                if model.showingPairingSheet {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") {
+                            model.showingPairingSheet = false
+                        }
+                    }
+                }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("Done") {

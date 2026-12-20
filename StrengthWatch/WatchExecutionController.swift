@@ -24,12 +24,23 @@ final class WatchExecutionController: ObservableObject {
     @Published private(set) var workout: WorkoutDetail?
     @Published private(set) var rest: RestInterval?
     @Published private(set) var pendingCount = 0
+    /// True when this watch holds a usable session and can push queued work. False while the
+    /// token is missing or the link is revoked; queued work stays visible and syncs after pairing.
+    @Published private(set) var canSync = false
+    /// Unresolved ledger refusals the athlete can review, retry or discard. Kept separate from
+    /// `pendingCount` so a conflict can still be shown after its session was cleared.
+    @Published private(set) var conflicts: [OfflineOperation] = []
     @Published private(set) var completedSetCount = 0
     @Published private(set) var selectedItem: PrescriptionItem?
     /// An addition selected from the list; it has no plan slot but still needs a logging screen.
     @Published private(set) var selectedAdditionID: String?
-    /// True only once the server acknowledged the finish; an empty queue is not proof.
-    @Published private(set) var finishAcknowledged = false
+    /// Delivery state of this session's finish, or nil when no finish is recorded. Only
+    /// `.serverCommitted` may be reported as saved; a `.phoneHeld` finish is on the iPhone and
+    /// waiting to sync.
+    @Published private(set) var finishDeliveryState: FinishDeliveryState?
+    /// A controller-owned message (refusal, conflict or capture error) that must survive the
+    /// next `sync()` copying the engine's own error state. Cleared by a successful action.
+    private var localErrorMessage: String?
     /// A shortcut or the Action button asked for the finish screen. The execution view observes it.
     @Published private(set) var openFinishRequest = 0
 
@@ -122,6 +133,14 @@ final class WatchExecutionController: ObservableObject {
     /// the server clock and HealthKit; without this a second press could start a parallel attempt
     /// or end the liveness anchor the first attempt just claimed.
     private var startInFlight = false
+    /// True when the saved ledger could not be read, so the controller must not publish a zero
+    /// pending/conflict status that would let the phone settle its reconciliation window.
+    private var ledgerUnreadable = false
+    /// The last published status instant, persisted so a backwards or unchanged watch clock can
+    /// never hand the phone an older-looking heartbeat and freeze its status view.
+    private var lastPublishedStatusAt: Date?
+    /// True once the finish's server commit has already triggered this controller's Health save.
+    private var observedFinishCommit = false
 
     init(
         store: WatchCredentialStore = WatchCredentialStore(),
@@ -154,7 +173,13 @@ final class WatchExecutionController: ObservableObject {
         healthRecorder?.onHeartRate = { [weak self] bpm in
             self?.heartRateUpdated(bpm)
         }
+        healthRecorder?.onSessionEnded = { [weak self] reason in
+            self?.healthSessionEnded(reason)
+        }
         self.lastSyncedAt = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Date
+        self.lastPublishedStatusAt = UserDefaults.standard.object(
+            forKey: Self.lastStatusKey
+        ) as? Date
     }
 
     /// A reading older than the freshness window is no longer "live", so it is cleared rather than
@@ -174,8 +199,17 @@ final class WatchExecutionController: ObservableObject {
         }
     }
 
+    /// HealthKit ended a running session without this controller asking. Reflect it in the
+    /// liveness policy so the UI shows the foreground-only banner instead of claiming it is live.
+    private func healthSessionEnded(_ reason: String?) {
+        liveness.failed(reason)
+        sync()
+    }
+
     /// Persisted so a relaunched watch still knows when its work last reached the server.
     private static let lastSyncKey = "watch.lastSync.v1"
+    /// Persisted strictly increasing instant for heartbeat ordering on the phone.
+    private static let lastStatusKey = "watch.status.updatedAt.v1"
 
     static var recordFileURL: URL {
         let base = FileManager.default.urls(
@@ -192,8 +226,11 @@ final class WatchExecutionController: ObservableObject {
     func load() {
         do {
             try engine.restore()
+            ledgerUnreadable = false
+            setLocalError(nil)
         } catch {
-            lastError = "The saved session could not be read."
+            ledgerUnreadable = true
+            setLocalError("The saved session could not be read.")
         }
         if let cache = WatchSessionController.cachedPlan(), !cache.isExpired {
             engine.cachedPlan = cache
@@ -221,7 +258,7 @@ final class WatchExecutionController: ObservableObject {
             if engine.phase == .active {
                 await beginLivenessIfNeeded()
                 await reconcileNow()
-            } else if engine.phase == .finishing {
+            } else if engine.phase == .finishing || engine.isFinishAwaitingServerCommit {
                 await reconcileNow()
             }
             if needsHealthKitFinalisation {
@@ -237,9 +274,20 @@ final class WatchExecutionController: ObservableObject {
     }
 
     func sceneBecameActive() async {
+        if ledgerUnreadable {
+            do {
+                try engine.restore()
+                ledgerUnreadable = false
+                setLocalError(nil)
+                sync()
+            } catch {
+                setLocalError("The saved session could not be read.")
+            }
+        }
         forceHandoffNow()
         await drainPendingWorkIfNeeded()
-        if engine.phase == .active || engine.phase == .finishing {
+        if engine.phase == .active || engine.phase == .finishing
+            || engine.isFinishAwaitingServerCommit {
             if engine.phase == .active {
                 await beginLivenessIfNeeded()
             }
@@ -259,6 +307,12 @@ final class WatchExecutionController: ObservableObject {
     /// Flushes pending work first, then compares ownership, status and revision with the server.
     /// Single-flight: refresh, reconnect and the post-set refresh share one request.
     func reconcileNow() async {
+        if currentSession() == nil, engine.durableHandoffEnabled {
+            // Handoff does not consume the watch credential; a credential-less reconcile still
+            // drains queued work to the phone.
+            forceHandoffNow()
+            return
+        }
         if let inFlight = reconcileTask {
             await inFlight.value
             return
@@ -280,6 +334,7 @@ final class WatchExecutionController: ObservableObject {
         isWorking = true
         defer { isWorking = false }
         let wasLive = engine.phase == .active || engine.phase == .finishing
+        let wasHeldFinish = engine.isFinishAwaitingServerCommit
         let stop = await engine.reconcile(session: session)
         await handle(stop)
         // A start the server refused during the flush cleared the optimistic session; end the
@@ -295,11 +350,18 @@ final class WatchExecutionController: ObservableObject {
             await endLiveness()
         }
         sync()
+        let finishCommitted = wasHeldFinish
+            && engine.sessionRecord?.finish?.isServerCommitted == true
         if stop == .allSent || stop == .nothingToSend {
-            if engine.durableHandoffEnabled {
+            let noPendingWork = engine.pending.isEmpty && pendingCount == 0
+            if wasHeldFinish {
+                // A phone-held finish is confirmed only by the server's authoritative completion;
+                // an in-progress read leaves it on the iPhone, waiting to sync.
+                if finishCommitted, noPendingWork { markSyncedNow() }
+            } else if engine.durableHandoffEnabled {
                 // A durable handoff acknowledgement confirms ownership, not a server commit: only
                 // a live reconcile with no unacknowledged work is an authoritative confirmation.
-                if wasLive, engine.pending.isEmpty, pendingCount == 0 {
+                if wasLive, noPendingWork {
                     markSyncedNow()
                 }
             } else {
@@ -348,6 +410,9 @@ final class WatchExecutionController: ObservableObject {
     var syncStatusText: String {
         if isSyncing { return "Syncing…" }
         if pendingCount > 0 {
+            if !canSync {
+                return "Saved on watch · \(pendingCount) queued — pair iPhone to sync"
+            }
             if engine.durableHandoffEnabled {
                 // Phone ownership is not server confirmation: wait for the acknowledgement or an
                 // authoritative snapshot instead of claiming the work synced.
@@ -359,12 +424,40 @@ final class WatchExecutionController: ObservableObject {
                 ? "Offline · \(pendingCount) queued"
                 : "Saved on watch · \(pendingCount) queued"
         }
+        if finishDeliveryState == .phoneHeld {
+            // The phone owns the finish and the server has not confirmed it yet: never "Synced".
+            return "On iPhone — waiting to sync"
+        }
         if let lastSyncedAt {
             let formatter = RelativeDateTimeFormatter()
             formatter.unitsStyle = .short
             return "Synced " + formatter.localizedString(for: lastSyncedAt, relativeTo: Date())
         }
         return "Saved on watch"
+    }
+
+    /// Honest finish state for the progress and summary screens. Only an authoritative server
+    /// commit may say "Saved to the home server"; a phone-held finish is on the iPhone and
+    /// waiting to sync, and a pending finish is not confirmed.
+    var finishStatusText: String {
+        guard let state = finishDeliveryState else {
+            return pendingCount > 0
+                ? "Syncing to the home server…"
+                : "The server has not confirmed this finish"
+        }
+        switch state {
+        case .serverCommitted:
+            return "Saved to the home server"
+        case .phoneHeld:
+            return "On iPhone — waiting to sync"
+        case .pending:
+            if !canSync {
+                return "Saved on watch — pair iPhone to sync"
+            }
+            return pendingCount > 0
+                ? "Syncing to the home server…"
+                : "The server has not confirmed this finish"
+        }
     }
 
     var plannedSetCount: Int { engine.plannedSetCount }
@@ -434,10 +527,14 @@ final class WatchExecutionController: ObservableObject {
         guard !startInFlight else { return .startInProgress }
         startInFlight = true
         defer { startInFlight = false }
-        guard let session = currentSession() else {
+        let session = currentSession()
+        if session == nil, !engine.canStartLocally(issuedPlanID: issuedPlanID) {
+            let reason = "Open Strength on your iPhone and pair this watch first."
             credentialsMissing()
-            return .failed("Open Strength on your iPhone and pair this watch first.")
+            setLocalError(reason)
+            return .failed(reason)
         }
+        setLocalError(nil)
         isWorking = true
         defer { isWorking = false }
 
@@ -448,7 +545,10 @@ final class WatchExecutionController: ObservableObject {
         ) { return failure }
 
         let started = await engine.start(
-            issuedPlanID: issuedPlanID, session: session, clock: startClock
+            issuedPlanID: issuedPlanID,
+            session: session,
+            deviceID: session?.deviceID ?? credentialStore.stored?.deviceID,
+            clock: startClock
         )
         if started {
             await recordStartedSession()
@@ -461,7 +561,7 @@ final class WatchExecutionController: ObservableObject {
     /// Asks for Health access and starts the WatchKit workout session. Returns the outcome to
     /// report when the start must not proceed, or nil when the engine may be asked to start.
     private func prepareHealthSession(
-        session: IOSSession,
+        session: IOSSession?,
         issuedPlanID: String
     ) async -> WatchStartOutcome? {
         if WatchSmokeMode.isEnabled {
@@ -491,25 +591,35 @@ final class WatchExecutionController: ObservableObject {
     /// can correct the view. Without a matching snapshot the network-first start still needs the
     /// server clock.
     private func beginHealthSession(
-        session: IOSSession,
+        session: IOSSession?,
         issuedPlanID: String
     ) async -> WatchStartOutcome? {
         let localFirst = engine.canStartLocally(issuedPlanID: issuedPlanID)
         let collectionStart: Date
         if localFirst {
-            do {
-                let clock = try await AsyncDeadline.run(
-                    seconds: Self.localStartClockBudget
-                ) {
-                    try await self.engine.serverClock(session: session)
+            if let session {
+                do {
+                    let clock = try await AsyncDeadline.run(
+                        seconds: Self.localStartClockBudget
+                    ) {
+                        try await self.engine.serverClock(session: session)
+                    }
+                    startClock = clock
+                    collectionStart = clock.serverNow(from: Date())
+                } catch {
+                    startClock = nil
+                    collectionStart = Date()
                 }
-                startClock = clock
-                collectionStart = clock.serverNow(from: Date())
-            } catch {
+            } else {
+                // No credential: the local start uses the watch clock and a later reconcile
+                // corrects the offset once the watch is paired again.
                 startClock = nil
                 collectionStart = Date()
             }
         } else {
+            guard let session else {
+                return failStart("Open Strength on your iPhone and pair this watch first.")
+            }
             do {
                 let clock = try await engine.serverClock(session: session)
                 startClock = clock
@@ -566,7 +676,7 @@ final class WatchExecutionController: ObservableObject {
 
     /// Records the reason where the screen already shows it and hands the same text to the caller.
     private func failStart(_ message: String) -> WatchStartOutcome {
-        lastError = message
+        setLocalError(message)
         return .failed(message)
     }
 
@@ -580,7 +690,9 @@ final class WatchExecutionController: ObservableObject {
         repVelocities: [RepVelocity]? = nil,
         completedAt: Date? = nil
     ) async {
-        guard let row = selectedRow, currentSession() != nil else { return }
+        // Capture is local-first: the ledger accepts a set with no credential and syncs it after
+        // re-pairing. A missing session must never discard the set silently.
+        guard let row = selectedRow else { return }
         let itemIndex = row.planItemIndex
         let entry = WatchExecutionEngine.SetEntry(
             exerciseId: row.exerciseId,
@@ -604,6 +716,7 @@ final class WatchExecutionController: ObservableObject {
             sync()
             return
         }
+        setLocalError(nil)
         // Rest belongs to a set that actually happened: a local storage failure must not start
         // one, while a network failure still does. Warm-ups rest like any other set; RIR 6 stays
         // the warm-up marker for volume only.
@@ -630,7 +743,12 @@ final class WatchExecutionController: ObservableObject {
     }
 
     private func flushAfterSet() async {
-        guard let session = currentSession() else { return }
+        guard let session = currentSession() else {
+            // Durable handoff needs no server credential: a phone-owned retry can still go out
+            // while the watch is unpaired, and the server syncs later under the phone's token.
+            if engine.durableHandoffEnabled { forceHandoffNow() }
+            return
+        }
         beginSync()
         defer { endSync() }
         let stop = await engine.flush(session: session)
@@ -648,6 +766,10 @@ final class WatchExecutionController: ObservableObject {
                 markSyncedNow()
             }
             await reconcileNow()
+        }
+        if engine.phase == .active {
+            // A retried start can become the live session after a background drain.
+            await beginLivenessIfNeeded()
         }
     }
 
@@ -727,8 +849,13 @@ final class WatchExecutionController: ObservableObject {
         rir: Int?,
         velocityMps: Double?
     ) async {
-        guard let session = currentSession() else {
-            credentialsMissing()
+        if let violation = SetEntryValidation.validate(
+            reps: reps ?? SetEntryValidation.minimumReps,
+            rir: rir,
+            loadKg: loadKg,
+            velocityMps: velocityMps
+        ) {
+            setLocalError(violation.message)
             return
         }
         isWorking = true
@@ -738,20 +865,16 @@ final class WatchExecutionController: ObservableObject {
             reps: reps,
             rir: rir,
             velocityMps: velocityMps,
-            session: session
+            session: currentSession()
         )
         await handle(stop)
         sync()
     }
 
     func removeLastSet() async {
-        guard let session = currentSession() else {
-            credentialsMissing()
-            return
-        }
         isWorking = true
         defer { isWorking = false }
-        let stop = await engine.removeLastSet(session: session)
+        let stop = await engine.removeLastSet(session: currentSession())
         await handle(stop)
         sync()
     }
@@ -808,16 +931,17 @@ final class WatchExecutionController: ObservableObject {
     /// True while the ledger holds any unsent operation, including telemetry and a pending
     /// abandon restored after a relaunch with no active session. Used by Today's retry hint.
     var hasPendingOperations: Bool {
-        pendingCount > 0 || !engine.pending.isEmpty
+        pendingCount > 0 || !engine.pending.isEmpty || !conflicts.isEmpty
     }
 
     /// Opens an exercise from the list. Telemetry starts with the first set, not the tap.
     func select(_ item: PrescriptionItem) {
         selectedAdditionID = nil
+        setLocalError(nil)
         do {
             try engine.selectItem(item.orderIndex ?? 0)
         } catch {
-            lastError = "The exercise could not be opened."
+            setLocalError("The exercise could not be opened.")
         }
         sync()
     }
@@ -826,13 +950,14 @@ final class WatchExecutionController: ObservableObject {
     func selectAddition(_ row: ExecutionRow) {
         guard row.kind == .added else { return }
         guard engine.canLeaveExercise else {
-            lastError = "End the current exercise before opening extra work."
+            setLocalError("End the current exercise before opening extra work.")
             return
         }
+        setLocalError(nil)
         do {
             try engine.clearSelection()
         } catch {
-            lastError = "The exercise could not be opened."
+            setLocalError("The exercise could not be opened.")
             return
         }
         selectedAdditionID = row.id
@@ -841,10 +966,11 @@ final class WatchExecutionController: ObservableObject {
 
     func backToList() {
         selectedAdditionID = nil
+        setLocalError(nil)
         do {
             try engine.clearSelection()
         } catch {
-            lastError = "The exercise could not be closed."
+            setLocalError("The exercise could not be closed.")
         }
         sync()
     }
@@ -853,6 +979,7 @@ final class WatchExecutionController: ObservableObject {
     /// inferred. Logging without it is still allowed and simply records no start event.
     func beginSet(loadKg: Double?, reps: Int?) {
         guard let row = selectedRow else { return }
+        setLocalError(nil)
         do {
             try engine.beginSet(
                 exerciseId: row.exerciseId,
@@ -863,7 +990,7 @@ final class WatchExecutionController: ObservableObject {
             draftLoad = loadKg
             draftReps = reps
         } catch {
-            lastError = "The set could not be started on the watch."
+            setLocalError("The set could not be started on the watch.")
         }
         sync()
     }
@@ -871,10 +998,11 @@ final class WatchExecutionController: ObservableObject {
     /// The lifter says this exercise is done. Wasted time before the next exercise is then
     /// visible as the gap between this completion and the next exercise's start.
     func doneWithExercise() {
+        setLocalError(nil)
         do {
             try engine.doneWithExercise()
         } catch {
-            lastError = "The exercise could not be marked done."
+            setLocalError("The exercise could not be marked done.")
         }
         if selectedAdditionID != nil {
             selectedAdditionID = nil
@@ -931,14 +1059,12 @@ final class WatchExecutionController: ObservableObject {
     // MARK: - Finish and discard
 
     func finish(sessionRpe: Double?, productivity: Int? = nil) async {
-        guard let session = currentSession() else {
-            credentialsMissing()
-            return
-        }
         isWorking = true
         defer { isWorking = false }
         let stop = await engine.finish(
-            sessionRpe: sessionRpe, productivity: productivity, session: session
+            sessionRpe: sessionRpe,
+            productivity: productivity,
+            session: currentSession()
         )
         #if DEBUG
         if WatchSmokeMode.isEnabled {
@@ -946,6 +1072,15 @@ final class WatchExecutionController: ObservableObject {
         }
         #endif
         await handle(stop)
+        guard engine.sessionRecord?.finish != nil else {
+            // The local conflict gate refused the finish (or it failed before a finish intent was
+            // stored): keep the session live so the athlete can resolve the issue and try again.
+            sync()
+            if case .conflict(let code, let message) = stop {
+                setLocalError("\(message) (\(code))")
+            }
+            return
+        }
         if engine.sessionRecord?.finish != nil, let sessionID = engine.sessionRecord?.sessionUUID {
             if let outcome = await WatchSceneAutomation.shared.run(
                 event: "ended", sessionID: sessionID
@@ -953,8 +1088,12 @@ final class WatchExecutionController: ObservableObject {
                 sceneNotice = outcome.detail
             }
         }
-        // The HealthKit save ends the live session itself, so liveness is not ended here.
-        if !WatchSmokeMode.isEnabled {
+        // A watch-owned Health save is finalised only after the server committed the finish.
+        // While a queued or phone-held finish is unresolved the HealthKit session stays live so
+        // one authoritative save can still happen when the commit arrives.
+        let finishCommitted = engine.sessionRecord?.finish?.isServerCommitted ?? false
+        observedFinishCommit = finishCommitted
+        if finishCommitted, !WatchSmokeMode.isEnabled {
             await finalizeHealthKit()
         }
         if healthRecorder == nil {
@@ -963,7 +1102,7 @@ final class WatchExecutionController: ObservableObject {
         sync()
         // sync() copies the engine's error, which is nil; a rejected finish must stay visible.
         if case .conflict(_, let message) = stop {
-            lastError = message
+            setLocalError(message)
         }
     }
 
@@ -987,7 +1126,7 @@ final class WatchExecutionController: ObservableObject {
         sync()
         // sync() copies the engine's error; a rejected abandon must stay visible with its code.
         if case .conflict(let code, let message) = stop {
-            lastError = "\(message) (\(code))"
+            setLocalError("\(message) (\(code))")
         }
     }
 
@@ -1018,7 +1157,15 @@ final class WatchExecutionController: ObservableObject {
         await task.value
     }
 
+    /// A watch's own finish may be saved to Health only after the server committed it. A
+    /// phone-finished session has no watch finish record, so its remote Health save is allowed.
+    private var healthFinalisationAllowed: Bool {
+        guard let finish = engine.sessionRecord?.finish else { return true }
+        return finish.deliveryState == .serverCommitted
+    }
+
     private func performFinalize(manual: Bool) async {
+        guard healthFinalisationAllowed else { return }
         guard let input = engine.healthKitInput(), let recorder = healthRecorder else { return }
         let previousState = input.state
         let outcome = await HealthKitFinalizer.finalize(
@@ -1144,12 +1291,16 @@ final class WatchExecutionController: ObservableObject {
         if !engine.hasPendingHealthKitFinalisation {
             await endLiveness()
         }
-        if end.status == "completed", !engine.pending.isEmpty,
-           let session = currentSession() {
+        if end.status == "completed", !engine.pending.isEmpty {
             // The phone is reachable enough to have sent this; give the queued sets one attempt
-            // before the session becomes terminal. An abandon accepts no late sets.
-            let stop = await engine.flush(session: session)
-            await handle(stop)
+            // before the session becomes terminal. An abandon accepts no late sets. Durable
+            // handoff does not need the watch's own server credential.
+            if let session = currentSession() {
+                let stop = await engine.flush(session: session)
+                await handle(stop)
+            } else if engine.durableHandoffEnabled {
+                forceHandoffNow()
+            }
         }
         guard engine.endRemotely(workoutID: end.workoutID, status: end.status) else { return }
         sync()
@@ -1169,8 +1320,11 @@ final class WatchExecutionController: ObservableObject {
     /// server accepts them inside the reconciliation window or refuses them and keeps the local
     /// copies.
     private func flushRemotelyEndedWorkIfNeeded() async {
-        guard engine.isRemotelyEnded, !engine.pending.isEmpty,
-              let session = currentSession() else { return }
+        guard engine.isRemotelyEnded, !engine.pending.isEmpty else { return }
+        guard let session = currentSession() else {
+            if engine.durableHandoffEnabled { forceHandoffNow() }
+            return
+        }
         let stop = await engine.flush(session: session)
         await handle(stop)
         sync()
@@ -1197,11 +1351,10 @@ final class WatchExecutionController: ObservableObject {
 
     /// Optional form rating for the exercise just finished, queued and replayed like a set.
     func rateForm(exerciseId: String, rating: Int) async {
-        guard let session = currentSession() else { return }
         isWorking = true
         defer { isWorking = false }
         let stop = await engine.rateForm(
-            exerciseId: exerciseId, rating: rating, session: session
+            exerciseId: exerciseId, rating: rating, session: currentSession()
         )
         await handle(stop)
         sync()
@@ -1210,7 +1363,14 @@ final class WatchExecutionController: ObservableObject {
     // MARK: - Flush and retry
 
     func flushNow() async {
-        guard let session = currentSession() else { return }
+        guard let session = currentSession() else {
+            if engine.durableHandoffEnabled {
+                forceHandoffNow()
+            } else if !engine.pending.isEmpty {
+                setLocalError("Saved on watch. Pair with Strength on your iPhone to sync.")
+            }
+            return
+        }
         if engine.durableHandoffEnabled {
             // A manual Retry must resend work whose acknowledgement was lost, so the durable
             // flush is forced; automatic per-append sends stay non-forced.
@@ -1222,16 +1382,22 @@ final class WatchExecutionController: ObservableObject {
                 await settleRefusedStartIfNeeded()
                 return
             }
+            if engine.phase == .active {
+                await beginLivenessIfNeeded()
+            }
             if engine.isRemotelyEnded {
                 await flushRemotelyEndedWorkIfNeeded()
-            } else if engine.phase == .active || engine.phase == .finishing {
+            } else if engine.phase == .active || engine.phase == .finishing
+                        || engine.isFinishAwaitingServerCommit {
                 await reconcileNow()
             }
             return
         }
         // A relaunched or discarded ledger can hold work with no active session, so a manual
-        // retry must drain it too rather than requiring an active or finishing phase.
+        // retry must drain it too rather than requiring an active or finishing phase. A
+        // phone-held finish has no ledger row left, so it only reconciles.
         guard engine.phase == .active || engine.phase == .finishing
+                || engine.isFinishAwaitingServerCommit
                 || !engine.pending.isEmpty else { return }
         engine.retryTriggered()
         let stop = await engine.flush(session: session)
@@ -1241,8 +1407,45 @@ final class WatchExecutionController: ObservableObject {
             await settleRefusedStartIfNeeded()
             return
         }
+        if engine.phase == .active {
+            await beginLivenessIfNeeded()
+        }
+        if engine.isFinishAwaitingServerCommit {
+            // The phone owns the finish; only the server's authoritative completion confirms it.
+            await reconcileNow()
+            return
+        }
         if stop == .allSent || stop == .nothingToSend {
             markSyncedNow()
+        }
+    }
+
+    /// Re-queues one conflict after the athlete chooses Retry, then drains the queue.
+    func retryConflict(_ conflict: OfflineOperation) async {
+        guard engine.retryConflict(conflict.operationId) else {
+            sync()
+            return
+        }
+        sync()
+        await flushNow()
+        if engine.phase == .active {
+            // A retried start whose success receipt recreated the session needs its Health
+            // liveness again; the earlier refusal ended it without saving.
+            await beginLivenessIfNeeded()
+        }
+    }
+
+    /// Removes one conflict after confirmation. An authoritative reconcile then restores the
+    /// server's row for a refused correction or removal and refreshes the view.
+    func discardConflict(_ conflict: OfflineOperation) async {
+        guard engine.discardConflict(conflict.operationId) else {
+            sync()
+            return
+        }
+        sync()
+        if currentSession() != nil, engine.workout != nil,
+           engine.phase == .active || engine.phase == .finishing {
+            await reconcileNow()
         }
     }
 
@@ -1260,8 +1463,19 @@ final class WatchExecutionController: ObservableObject {
             await settleRefusedStartIfNeeded()
             return
         }
-        guard engine.phase == .active || engine.phase == .finishing else { return }
+        guard engine.phase == .active || engine.phase == .finishing
+                || engine.isFinishAwaitingServerCommit else { return }
         await reconcileNow()
+    }
+
+    /// A usable credential arrived, including a re-pair that minted a new watch identity.
+    ///
+    /// Drain work captured while the watch was sessionless, adopting the current identity for
+    /// never-attempted entries, and reconcile a live session. The credential callback fires
+    /// without waiting for the next app activation or retry tick.
+    func credentialsAvailable() async {
+        sync()
+        await phoneBecameReachable()
     }
 
     // MARK: - Durable handoff
@@ -1275,7 +1489,7 @@ final class WatchExecutionController: ObservableObject {
     func applyHandoffAck(_ ack: WatchHandoffAck) async {
         let sessionID = engine.sessionRecord?.sessionUUID
         let wasActiveSession = engine.phase == .active || engine.phase == .finishing
-        let stop = engine.applyHandoffAck(ack)
+        let stop = await engine.applyHandoffAck(ack, session: currentSession())
         switch stop {
         case .retry:
             // The engine cleared the operation's sent mark; sync() schedules the bounded resend.
@@ -1301,9 +1515,13 @@ final class WatchExecutionController: ObservableObject {
                 }
                 await settleRefusedStartIfNeeded()
                 if case .conflict(let code, let message) = stop {
-                    lastError = "\(message) (\(code))"
+                    setLocalError("\(message) (\(code))")
                 }
             }
+        }
+        if engine.phase == .active {
+            // A retried start whose handoff acknowledgement recreated the session needs liveness.
+            await beginLivenessIfNeeded()
         }
         guard ack.status == .accepted else { return }
         let serverConfirmed = ack.held == false
@@ -1380,14 +1598,26 @@ final class WatchExecutionController: ObservableObject {
         case .retry(let date):
             scheduleRetry(at: date)
         case .retryWindowSpent:
-            lastError = "Offline. Saved on the watch; it will sync when you open the app at home."
+            setLocalError("Offline. Saved on the watch; it will sync when you open the app at home.")
+        case .permission(let code, let message):
+            // A permission refusal keeps the credential and the queued work; show the server's
+            // own reason instead of pairing the watch again.
+            setLocalError("\(message) (\(code))")
         case .conflict(let code, let message):
-            lastError = "\(message) (\(code))"
+            setLocalError("\(message) (\(code))")
         case .storage(let message):
-            lastError = message
+            setLocalError(message)
         case .allSent, .nothingToSend:
-            lastError = nil
+            setLocalError(nil)
         }
+    }
+
+    /// Records a controller-owned message that a later `sync()` must not clobber with the
+    /// engine's (possibly nil) error. Passing nil clears the local message and falls back to the
+    /// engine's own error state.
+    private func setLocalError(_ message: String?) {
+        localErrorMessage = message
+        lastError = message ?? engine.lastError
     }
 
     private func scheduleRetry(at date: Date) {
@@ -1421,12 +1651,19 @@ final class WatchExecutionController: ObservableObject {
     /// the drain never requires an active or finishing session.
     private func drainPendingWorkIfNeeded() async {
         guard engine.phase == .ready || engine.phase == .abandoned else { return }
-        guard !engine.pending.isEmpty, let session = currentSession() else { return }
+        guard !engine.pending.isEmpty else { return }
+        guard let session = currentSession() else {
+            if engine.durableHandoffEnabled { forceHandoffNow() }
+            return
+        }
         let stop = await engine.flush(session: session)
         await handle(stop)
         sync()
         if case .conflict(let code, let message) = stop {
-            lastError = "\(message) (\(code))"
+            setLocalError("\(message) (\(code))")
+        }
+        if engine.phase == .active {
+            await beginLivenessIfNeeded()
         }
         await settleRefusedStartIfNeeded()
     }
@@ -1449,7 +1686,7 @@ final class WatchExecutionController: ObservableObject {
         await endLiveness()
         sync()
         if let error = engine.lastError ?? handledError {
-            lastError = error
+            setLocalError(error)
         }
     }
 
@@ -1457,12 +1694,14 @@ final class WatchExecutionController: ObservableObject {
 
     private func currentSession() -> IOSSession? {
         guard let stored = credentialStore.stored,
+              !stored.revoked,
               let token = credentialStore.loadToken(),
               let baseURL = URL(string: stored.homeBaseURL) else { return nil }
         return IOSSession(baseURL: baseURL, token: token, deviceID: stored.deviceID)
     }
 
     private func credentialsMissing() {
+        canSync = false
         credentialStore.markCredentialsMissing()
         onCredentialsMissing()
     }
@@ -1489,7 +1728,8 @@ final class WatchExecutionController: ObservableObject {
             await settleRefusedStartIfNeeded()
             return
         }
-        guard engine.phase == .active || engine.phase == .finishing else { return }
+        guard engine.phase == .active || engine.phase == .finishing
+                || engine.isFinishAwaitingServerCommit else { return }
         // Reconnect is flush followed by authoritative reconciliation, never a flush alone.
         await reconcileNow()
     }
@@ -1540,10 +1780,12 @@ final class WatchExecutionController: ObservableObject {
     }
 
     private func sync() {
+        canSync = currentSession() != nil
         phase = engine.phase
         workout = engine.workout
         rest = engine.sessionRecord?.rest
         pendingCount = engine.pendingCount
+        conflicts = engine.conflicts
         completedSetCount = engine.completedSetCount
         selectedItem = engine.selectedItem
         canUndo = engine.canUndoLastSet
@@ -1562,25 +1804,54 @@ final class WatchExecutionController: ObservableObject {
         tonnageKg = engine.tonnageKg
         isStale = engine.isStale
         isOffline = engine.network == .offline
-        finishAcknowledged = engine.sessionRecord?.finish?.serverAcked ?? false
-        lastError = engine.lastError
+        finishDeliveryState = engine.sessionRecord?.finish?.deliveryState
+        let finishCommitted = finishDeliveryState == .serverCommitted
+        if finishCommitted != observedFinishCommit {
+            observedFinishCommit = finishCommitted
+            if finishCommitted, !WatchSmokeMode.isEnabled {
+                if healthRecorder == nil {
+                    Task { @MainActor [weak self] in
+                        await self?.endLiveness()
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        await self?.finalizeHealthKit()
+                    }
+                }
+            }
+        }
+        lastError = localErrorMessage ?? engine.lastError
         syncRestNotification()
         syncRestRelay()
         if engine.durableHandoffEnabled,
            pendingCount > 0 || !engine.pending.isEmpty {
             clearSyncedNow()
         }
-        publishStatus()
+        if !ledgerUnreadable {
+            publishStatus()
+        }
         scheduleHandoffResendIfNeeded()
     }
 
     private func publishStatus() {
+        let now = Date()
+        let stamp: Date
+        if let last = lastPublishedStatusAt, now <= last {
+            stamp = last.addingTimeInterval(0.001)
+        } else {
+            stamp = now
+        }
+        lastPublishedStatusAt = stamp
+        UserDefaults.standard.set(stamp, forKey: Self.lastStatusKey)
         let status = WatchWorkoutStatus(
             workoutId: engine.workout?.workoutId,
             sessionId: engine.sessionRecord?.sessionUUID,
             pendingCount: engine.pendingCount,
+            conflictCount: engine.blockingConflictCount,
             phase: String(describing: engine.phase),
-            finishAcknowledged: engine.sessionRecord?.finish?.serverAcked ?? false,
+            // The wire flag stays commit-only for old phones: a phone-held finish is not
+            // acknowledged, and its phase already tells the phone the session finished locally.
+            finishAcknowledged: engine.sessionRecord?.finish?.isServerCommitted ?? false,
             // The phone skips its own Health workout only when this watch holds a live builder
             // that can save the watch's heart rate and energy.
             healthKitActive: liveness.isRunning,
@@ -1589,7 +1860,8 @@ final class WatchExecutionController: ObservableObject {
             build: BuildStamp.current,
             visits: engine.sessionRecord?.exerciseVisits,
             ratings: engine.sessionRecord?.formRatings,
-            handoffVersion: WatchHandoffProtocol.version
+            handoffVersion: WatchHandoffProtocol.version,
+            updatedAt: ServerClock.encodedISO(stamp)
         )
         onStatusChanged?(status)
     }

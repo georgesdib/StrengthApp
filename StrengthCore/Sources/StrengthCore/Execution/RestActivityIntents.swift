@@ -33,18 +33,17 @@ public enum WatchRestPendingStore {
 
 /// The two controls the rest Live Activity offers. They are `LiveActivityIntent`s, so the system
 /// runs them in the app's process without opening the app or unlocking the phone: the interval is
-/// extended or closed at the tap, and the widget re-renders from the persisted end date.
+/// extended or closed at the tap, the widget re-renders from the persisted end date, and the
+/// pending rest-end alert is moved to the new end or cancelled so it cannot fire at the old time.
 @available(iOS 17.0, *)
 public struct ExtendRestIntent: LiveActivityIntent {
-    public static var title: LocalizedStringResource = "Add 15 seconds of rest"
-    public static var isDiscoverable: Bool = false
+    public static let title: LocalizedStringResource = "Add 15 seconds of rest"
+    public static let isDiscoverable: Bool = false
 
     public init() {}
 
     public func perform() async throws -> some IntentResult {
-        guard let state = RestActivityStore.extend(by: 15) else { return .result() }
-        await WorkoutLiveActivity.refresh(with: state)
-        NotificationCenter.default.post(name: .restActivityChangedExternally, object: nil)
+        await RestActivityControls.extendRest()
         return .result()
     }
 }
@@ -52,17 +51,68 @@ public struct ExtendRestIntent: LiveActivityIntent {
 /// The Live Activity button that ends the current rest without finishing the workout.
 @available(iOS 17.0, *)
 public struct SkipRestIntent: LiveActivityIntent {
-    public static var title: LocalizedStringResource = "Skip rest"
-    public static var isDiscoverable: Bool = false
+    public static let title: LocalizedStringResource = "Skip rest"
+    public static let isDiscoverable: Bool = false
 
     public init() {}
 
     public func perform() async throws -> some IntentResult {
-        guard let completion = RestActivityStore.skip() else { return .result() }
-        // The workout is still running, so the card moves to its active state instead of ending.
-        await WorkoutLiveActivity.setActive(workoutId: completion.workoutId)
-        NotificationCenter.default.post(name: .restActivityChangedExternally, object: nil)
+        await RestActivityControls.skipRest()
         return .result()
+    }
+}
+
+/// The work behind the rest Live Activity controls, separated from the AppIntent wrappers so the
+/// persisted interval, card update, and pending alert are testable without ActivityKit.
+@available(iOS 17.0, *)
+@MainActor
+public enum RestActivityControls {
+    /// Extends the persisted rest by 15 seconds, refreshes the card, moves the pending rest-end
+    /// alert to the new end date, and tells a running app that the interval changed.
+    ///
+    /// - Parameters:
+    ///   - defaults: The defaults holding the persisted interval and pending alert identifier.
+    ///   - scheduler: The alert scheduler; the shared one is used when omitted.
+    ///   - refreshCard: Refreshes the live card; tests replace it with a no-op.
+    public static func extendRest(
+        defaults: UserDefaults = .standard,
+        scheduler: RestEndNotificationScheduler? = nil,
+        refreshCard: (@MainActor (RestActivityState) async -> Void)? = nil
+    ) async {
+        guard let state = RestActivityStore.extend(by: 15, in: defaults) else { return }
+        if let refreshCard {
+            await refreshCard(state)
+        } else {
+            await WorkoutLiveActivity.refresh(with: state)
+        }
+        let remaining = Int(state.endsAt.timeIntervalSinceNow.rounded(.up))
+        let target = scheduler ?? RestEndNotificationScheduler.shared
+        await target.reschedule(after: max(1, remaining))
+        NotificationCenter.default.post(name: .restActivityChangedExternally, object: nil)
+    }
+
+    /// Skips the persisted rest, moves the card to the workout's active state, cancels the pending
+    /// rest-end alert, and tells a running app that the interval ended.
+    ///
+    /// - Parameters:
+    ///   - defaults: The defaults holding the persisted interval and pending alert identifier.
+    ///   - scheduler: The alert scheduler; the shared one is used when omitted.
+    ///   - activateCard: Moves the live card to its active state; tests replace it with a no-op.
+    public static func skipRest(
+        defaults: UserDefaults = .standard,
+        scheduler: RestEndNotificationScheduler? = nil,
+        activateCard: (@MainActor (String?) async -> Void)? = nil
+    ) async {
+        guard let completion = RestActivityStore.skip(in: defaults) else { return }
+        // The workout is still running, so the card moves to its active state instead of ending.
+        if let activateCard {
+            await activateCard(completion.workoutId)
+        } else {
+            await WorkoutLiveActivity.setActive(workoutId: completion.workoutId)
+        }
+        let target = scheduler ?? RestEndNotificationScheduler.shared
+        target.cancel()
+        NotificationCenter.default.post(name: .restActivityChangedExternally, object: nil)
     }
 }
 
@@ -96,8 +146,8 @@ public enum WorkoutCardDiagnostics {
 /// nothing.
 @available(iOS 17.0, *)
 public struct StartWorkoutCardIntent: LiveActivityIntent {
-    public static var title: LocalizedStringResource = "Show workout card"
-    public static var isDiscoverable: Bool = false
+    public static let title: LocalizedStringResource = "Show workout card"
+    public static let isDiscoverable: Bool = false
 
     public init() {}
 

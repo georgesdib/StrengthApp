@@ -15,9 +15,9 @@ public enum AsyncDeadline {
         }
     }
 
-    public static func run<T>(
+    public static func run<T: Sendable>(
         seconds: Double,
-        _ operation: @escaping () async throws -> T
+        _ operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         try await withThrowingTaskGroup(of: T.self) { group in
             group.addTask { try await operation() }

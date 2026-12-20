@@ -6,7 +6,8 @@
 closed 2026-11-08** — Phase 3A is unit/simulator/live-server and physical-iPhone verified. Phase 4
 offline capture and replay are closed 2026-11-08 (snapshot/outbox, add set/form/finish, ordered
 sync, conflict handling and cancellation); physical offline acceptance was owner-confirmed.
-R1-R5 and R7-R10 are closed (R11 was dropped). Phase 6.0-6.7 are complete: 6.0 shared watch core,
+R1-R5 and R7-R11 are closed (R11 was dropped 2026-11-14, reinstated 2026-11-17 and closed
+2026-11-18). Phase 6.0-6.7 are complete: 6.0 shared watch core,
 6.1 server watch contract, 6.2a-6.2c embedded watch target and CI, credential/config handoff,
 phone-side Pair/Status/Revoke and read-only Today (closed 2026-11-10), 6.3-6.5 the watch
 execution lifecycle, offline conflicts and heart rate with one HealthKit workout, and 6.6 the
@@ -15,12 +16,30 @@ refresh/reconnect reconciliation, idle and ended-elsewhere messaging and the mir
 controls. Physical Apple Watch acceptance was owner-confirmed 2026-11-14. The AFC-2i session
 report is implemented.
 
+The offline-execution and watch-relay workstreams are closed: unified offline execution §1–§22
+(§1–§21 closed 2026-11-23; §22 closed by owner decision 2026-12-18 with its device pass waived),
+offline-execution reliability WP0–WP6 (closed 2026-12-18; WP6 closed by owner decision without
+itemised device scenario results), and the credential-wipe preservation, drain/correction residual,
+watch relay error-fidelity/conflict and live-relay gating/revocation fixes (automated simulator
+verification, 2026-12-19). See the [offline execution guide](docs/technical/OFFLINE-EXECUTION.md)
+and the [device acceptance records](DEVICE-ACCEPTANCE.md).
+
+The A1c `AppModel` offline/sync coordinator decomposition (#22, #25–#31) is complete
+(2026-12-19); `AppModel` remains the `ObservableObject` facade and state host, and the
+structural budget guard runs in `scripts/ci.sh`.
+
+Release versions match annotated `vMAJOR.MINOR` tags on `main`: `MARKETING_VERSION` is `2.2`
+(the latest release, `v2.2`) and is raised to the next `X.Y` at release prep. Device installs keep
+the scripted watch build number as `CFBundleVersion`. See
+[docs/operations/RELEASING.md](docs/operations/RELEASING.md).
+
 A small native SwiftUI client for the owner's local `strength-coach` server. Phase 2 adds the
 online strength workflow: a server-issued prescription, start-by-id, active workout set logging
 (including optional manual mean velocity), form ratings, completion/abandon and the Progress
 screen. Phase 3A adds opt-in, read-only HealthKit bodyweight import; Python remains the sole
 authority for prescriptions, loads, sets and training decisions, and the phone never supplies
-plan content.
+plan content. The supported device targets are iPhone and Apple Watch (no iPad or visionOS); the
+Apple Watch app is embedded in the iPhone app.
 
 The shared iOS phase contracts and client plan are canonical in the portfolio repository; the
 [client docs index](docs/README.md) lists the client-specific documentation. The Phase 6 watchOS
@@ -50,6 +69,7 @@ available.
 - [docs/agent/AGENT-WORKFLOWS.md](docs/agent/AGENT-WORKFLOWS.md) — build, test, CI and completion procedures.
 - [docs/agent/AGENT-LIVE-TESTS.md](docs/agent/AGENT-LIVE-TESTS.md) — disposable live-server UI acceptance.
 - [docs/agent/AGENT-CONTRACTS.md](docs/agent/AGENT-CONTRACTS.md) — server authority and API contract rules.
+- [docs/operations/RELEASING.md](docs/operations/RELEASING.md) — version fields, release tags and the release procedure.
 - [Canonical iOS client phase plan](https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md) — phased plan, architecture invariants and rollback gates.
 
 ## User guide
@@ -182,7 +202,8 @@ queued optimistically with catalogue prefill, while other plan editing remains s
   short-circuits UI/read work. Server refusals stay in the outbox with their message instead of
   being discarded, and the capture schema remains version 3. Watch handoff operations share the
   same store append path.
-- 401/403 clears the local pairing and returns to the pairing screen. Other 4xx show the server
+- 401, or a 403 carrying `device_revoked`, clears the local pairing and returns to the pairing
+  screen; other 403s are permission refusals that keep the pairing and queued work. Other 4xx show the server
   message/code; 5xx shows a generic failure.
 - The watch has its own server device/token. The phone holds that token in memory only until the
   watch acknowledges it; the watch stores it in its own Keychain. Non-secret watch metadata
@@ -193,7 +214,7 @@ queued optimistically with catalogue prefill, while other plan editing remains s
 
 ## Tests
 
-The unit-test target (`StrengthAppTests`, 184 tests) covers Keychain save/load/delete/replace, API
+The unit-test target (`StrengthAppTests`, 1088 tests) covers Keychain save/load/delete/replace, API
 client decoding from fixtures, 401/403 mapping, bounded GET retries, no POST retry, base-URL/code/
 label validation, the AppModel pairing/forget/auth-failure flows, the same-origin redirect policy
 (cross-port, scheme-changing, host, userinfo and delegate rejection), Phase 2 request bodies and
@@ -225,6 +246,12 @@ recovery tests cover active-workout clearing, preserved pending operations, unre
 capture files, retry, explicit discard, write failures, recovery conflicts, telemetry-drop
 visibility, and ensuring a failed read is never overwritten.
 
+Later suites add unified offline execution, the fault-injection matrix, credential-wipe
+preservation, watch relay error fidelity/conflict settlement and live-relay gating,
+training-intelligence coverage, and the AppModel coordinator suites (credential, offline
+capture, pending mutation, watch handoff, replay and drain). `scripts/ci.sh` runs all 1088 tests
+with 4 known simulator skips and zero compiler warnings.
+
 ### Building and testing from the command line
 
 Prerequisites: Xcode 27.3, an iOS 27.3 or newer simulator runtime, and a watchOS 27.3 simulator
@@ -236,7 +263,8 @@ The repository tracks `project.xcproj` rather than a `project.pbxproj`; Xcode 27
 `xcodebuild` reads it directly, so there is nothing to generate first.
 
 ```bash
-# What exists: four targets and two shared schemes.
+# What exists: six targets (StrengthApp, StrengthAppTests, StrengthAppUITests, StrengthWatch,
+# StrengthWatchUITests, StrengthWidgets) and two shared schemes (StrengthApp, StrengthWatch).
 xcodebuild -list -project StrengthApp.xcodeproj
 
 Every command below reuses one shared derived-data path, `.build/DerivedData` (defined by
@@ -248,9 +276,9 @@ xcodebuild -project StrengthApp.xcodeproj -scheme StrengthApp \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
   -derivedDataPath .build/DerivedData build
 
-# Build the watch app on its own (use an available watch simulator id).
+# Build the watch app on its own (default watch simulator: Apple Watch Ultra 4 (49mm)).
 xcodebuild -project StrengthApp.xcodeproj -scheme StrengthWatch \
-  -destination 'platform=watchOS Simulator,id=<watch-simulator-id>' \
+  -destination 'platform=watchOS Simulator,name=Apple Watch Ultra 4 (49mm)' \
   -derivedDataPath .build/DerivedData build
 
 # Run every unit test.
@@ -266,7 +294,9 @@ xcodebuild test -project StrengthApp.xcodeproj -scheme StrengthApp \
 ```
 
 `./scripts/ci.sh` wraps the watch build, the app build and the unit-test command above and is
-what CI runs. Set `WATCH_DESTINATION` to override the first available Apple Watch simulator.
+what CI runs. The iPhone leg defaults to iPhone 18 Pro and the watch leg defaults to Apple Watch
+Ultra 4 (49mm), falling back to the first available Apple Watch; override them with `DESTINATION`
+and `WATCH_DESTINATION`.
 
 Install and launch the built app by hand (the UI test does this itself when it is enabled):
 
@@ -289,9 +319,9 @@ PROFILE_RESIGN_HOURS=0 ./scripts/install-iphone.sh   # never force the clean re-
 ```
 
 The standard install is `./scripts/install-phone-and-watch.sh` with the phone unlocked and nearby
-and the watch on its charger: it builds Release with the scripted version and stamps, checks the
+and the watch on its charger: it builds Release with the scripted build number and stamps, checks the
 embedded profiles, and installs only the side whose identity changed. Do not install with an Xcode
-Run — the project defaults produce version 1 and stamp `dev`, a downgrade the phone's Watch app
+Run — the project defaults produce build number 1 and stamp `dev`, a downgrade the phone's Watch app
 ignores. After installing, check Settings → Apple Watch (Installed, Reachable, Watch build `w…`,
 Plan push), the watch app's Settings → Build, and Today → Server. See `docs/SIGNING.md` for the
 companion-registry rule, the free-profile limit on Watch-app installs, and the uninstall flag.
@@ -312,7 +342,7 @@ Four failure modes that are environmental rather than code:
   plausible and never works. Use `./scripts/install-watch.sh` — `devicectl` accepts the
   free-profile bundle — and expect the Watch app to keep listing it as not installed. With a paid
   team the companion does install, but only when the phone embeds a **strictly newer** version
-  than the wrist (or the wrist has no copy), and an Xcode Run (version 1 / stamp `dev`) is a
+  than the wrist (or the wrist has no copy), and an Xcode Run (build number 1 / stamp `dev`) is a
   downgrade that registry ignores. `./scripts/install-watch.sh --uninstall` removes the wrist
   copy.
 - **"Test crashed with signal kill before establishing connection"** means the simulator session
@@ -415,11 +445,13 @@ workarounds for shells whose sandbox denies what the toolchain expects.
 
 ## Continuous integration
 
-[`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml) runs on every push to `main`,
-on pull requests targeting `main`, and on manual dispatch. A GitHub-hosted `xcode-27` runner
+[`.github/workflows/ios-ci.yml`](.github/workflows/ios-ci.yml) runs on every push to `main` and to
+release tags `v*`, on pull requests targeting `main`, and on manual dispatch. A GitHub-hosted `xcode-27` runner
 selects Xcode 27.3, then builds the app and runs the `StrengthAppTests` unit-test target on a
-simulator. UI tests are excluded: they need a live server, a one-use pairing code and seeded data,
-none of which belong in CI.
+simulator. It prefers iPhone 18 Pro and Apple Watch Ultra 4, falling back to the first available
+iPhone/Apple Watch when those devices are absent. UI tests are excluded: they need a live server,
+a one-use pairing code and seeded data, none of which belong in CI. The gate also runs
+`scripts/version.sh --check`, so on a tagged commit the release tag must match `MARKETING_VERSION`.
 
 The same work is one local command:
 
@@ -437,6 +469,6 @@ Xcode 27.3 with iOS 27.3 and watchOS 27.3 simulator runtimes.
 
 ## Real-device acceptance
 
-Phase 1 and Phase 2 completed 2026-11-07; their records are indexed in
-[DEVICE-ACCEPTANCE.md](DEVICE-ACCEPTANCE.md). Phase 3 needs its own approved contract and has not
-started.
+Phase 1, Phase 2 and Phase 3A are complete, and the device-acceptance records are indexed in
+[DEVICE-ACCEPTANCE.md](DEVICE-ACCEPTANCE.md). Phase 3B was retired on 2026-11-18; shared phase
+status is in the [canonical iOS client plan](https://github.com/georgesdib/strength-app/blob/main/docs/plans/IOS-CLIENT-PLAN.md).

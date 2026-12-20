@@ -2,6 +2,7 @@ import XCTest
 @testable import StrengthApp
 import StrengthCore
 
+@MainActor
 final class ExerciseCatalogueCacheTests: XCTestCase {
     func testCatalogueCacheRoundTripsAndRejectsAnotherServer() throws {
         let url = FileManager.default.temporaryDirectory

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Decide whether the expected watch bundle is actually installed.
 #
-# Usage: scripts/watch-installed-state.sh <apps-json> <bundle-id> <version> <build>
+# Usage: scripts/watch-installed-state.sh <apps-json> <bundle-id> <version-or-empty> <build>
+# An empty expected version compares the build only; install-watch.sh uses that for the skip
+# decision so a release version bump alone never replaces the watch app.
 # Prints exactly one of: match, mismatch, missing, unknown.
 # `unknown` is the conservative answer: the caller must install rather than skip.
 set -euo pipefail

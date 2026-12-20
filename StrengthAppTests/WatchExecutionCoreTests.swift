@@ -209,9 +209,82 @@ final class WatchExecutionCoreTests: XCTestCase {
         XCTAssertEqual(finish.endedAt, endedAt)
         XCTAssertEqual(finish.sessionRpe, 8)
         XCTAssertEqual(finish.hkState, .pending)
-        XCTAssertFalse(finish.serverAcked)
+        XCTAssertEqual(finish.deliveryState, .pending)
+        XCTAssertFalse(finish.isLocallyFinished)
         XCTAssertEqual(reloaded.planRevision, 4)
         XCTAssertEqual(reloaded.clock?.offset, -12)
+    }
+
+    func testPhoneHeldFinishSurvivesTheCaptureStore() throws {
+        let endedAt = Date(timeIntervalSince1970: 1_800_003_600)
+        _ = try store.setSession(WatchSessionRecord(
+            sessionUUID: "session-1",
+            startedAt: endedAt.addingTimeInterval(-3_600),
+            finish: FinishIntent(endedAt: endedAt, sessionRpe: 8, deliveryState: .phoneHeld)
+        ))
+
+        let finish = try XCTUnwrap(try store.load().session?.finish)
+        XCTAssertEqual(finish.deliveryState, .phoneHeld)
+        XCTAssertTrue(finish.isLocallyFinished)
+        XCTAssertFalse(finish.isServerCommitted)
+    }
+
+    func testLegacyFinishIntentDecodesServerAckedAsCommittedOrPending() throws {
+        // A record written by an older build carries only the boolean. True meant committed; it
+        // could not distinguish a previously mislabelled held finish (plan §7).
+        let committed = #"""
+        {"sessionUUID":"session-1","startedAt":0,"finish":
+         {"endedAt":3600,"sessionRpe":8,"hkState":"saved","serverAcked":true,
+          "hkAttempts":1,"hkNoticeDismissed":false}}
+        """#
+        let committedRecord = try JSONDecoder().decode(
+            WatchSessionRecord.self, from: Data(committed.utf8)
+        )
+        let committedFinish = try XCTUnwrap(committedRecord.finish)
+        XCTAssertEqual(committedFinish.deliveryState, .serverCommitted)
+        XCTAssertTrue(committedFinish.isServerCommitted)
+        XCTAssertTrue(committedFinish.isLocallyFinished)
+        XCTAssertEqual(committedFinish.endedAt, Date(timeIntervalSinceReferenceDate: 3600))
+
+        let pending = #"""
+        {"sessionUUID":"session-2","startedAt":0,"finish":
+         {"endedAt":3600,"sessionRpe":8,"hkState":"pending","serverAcked":false}}
+        """#
+        let pendingRecord = try JSONDecoder().decode(
+            WatchSessionRecord.self, from: Data(pending.utf8)
+        )
+        let pendingFinish = try XCTUnwrap(pendingRecord.finish)
+        XCTAssertEqual(pendingFinish.deliveryState, .pending)
+        XCTAssertFalse(pendingFinish.isServerCommitted)
+        XCTAssertFalse(pendingFinish.isLocallyFinished)
+    }
+
+    func testFinishEncodingKeepsTheLegacyServerAckedKeyCommitOnly() throws {
+        let endedAt = Date(timeIntervalSinceReferenceDate: 3600)
+        let held = FinishIntent(
+            endedAt: endedAt, sessionRpe: 8, deliveryState: .phoneHeld
+        )
+        let heldData = try JSONEncoder().encode(held)
+        let heldObject = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: heldData) as? [String: Any]
+        )
+        XCTAssertEqual(heldObject["deliveryState"] as? String, FinishDeliveryState.phoneHeld.rawValue)
+        XCTAssertEqual(
+            heldObject["serverAcked"] as? Bool, false,
+            "an older build must not read a phone-held finish as committed"
+        )
+        XCTAssertEqual(try JSONDecoder().decode(FinishIntent.self, from: heldData), held)
+
+        let committed = FinishIntent(
+            endedAt: endedAt, sessionRpe: 7, deliveryState: .serverCommitted
+        )
+        let committedData = try JSONEncoder().encode(committed)
+        let committedObject = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: committedData) as? [String: Any]
+        )
+        XCTAssertEqual(committedObject["deliveryState"] as? String, "serverCommitted")
+        XCTAssertEqual(committedObject["serverAcked"] as? Bool, true)
+        XCTAssertEqual(try JSONDecoder().decode(FinishIntent.self, from: committedData), committed)
     }
 
     // MARK: - Compatibility

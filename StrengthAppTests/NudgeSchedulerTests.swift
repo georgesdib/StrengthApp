@@ -58,8 +58,8 @@ final class NudgeSchedulerTests: XCTestCase {
     private var authorizer: FakeAuthorizer!
     private var calendar: Calendar!
 
-    override func setUp() {
-        super.setUp()
+    override func setUp() async throws {
+        try await super.setUp()
         defaults = UserDefaults(suiteName: "nudge.tests.\(UUID().uuidString)")
         center = FakeNudgeCenter()
         authorizer = FakeAuthorizer()
@@ -67,9 +67,9 @@ final class NudgeSchedulerTests: XCTestCase {
         calendar.timeZone = TimeZone(identifier: "Europe/London")!
     }
 
-    override func tearDown() {
+    override func tearDown() async throws {
         defaults.removePersistentDomain(forName: defaults.description)
-        super.tearDown()
+        try await super.tearDown()
     }
 
     // MARK: - Schedule shape

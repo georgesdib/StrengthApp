@@ -41,6 +41,9 @@ A new document goes in its shelf directory. [`scripts/check-docs-taxonomy.sh`](.
 - [OFFLINE-EXECUTION.md](technical/OFFLINE-EXECUTION.md) — what C1/C2 changed in the app, the
   plan-only watch cache, the ledger, merge rules, the follow-up findings and the WP5
   fault-injection harness.
+- [APPMODEL-COORDINATORS.md](technical/APPMODEL-COORDINATORS.md) — the A1c decision record for
+  coordinator-owned state, offline capture-store ownership, view observation and Swift 6 isolation
+  (issues #22, #26, #29 and #30).
 - [WATCH-GATEWAY.md](technical/WATCH-GATEWAY.md) — WP8 relay envelope, direct-first fallback,
   identity, idempotency and waiting states.
 - [SIRI-EVALUATIONS.md](technical/SIRI-EVALUATIONS.md) — the INT-9 case matrix: read-only, write,
@@ -69,6 +72,7 @@ A new document goes in its shelf directory. [`scripts/check-docs-taxonomy.sh`](.
   skills, Spotlight, evaluation and device-acceptance plan for INT-9 (closed 2026-12-05).
   The canonical scope and gates are in the portfolio Training Intelligence plan; this file owns the
   client implementation detail.
+- [Swift 6 migration plan](plans/SWIFT-6-MIGRATION.md) — A1d spike findings and completed migration (2026-12-19): per-target diagnostic counts, concurrency boundaries and follow-ups now that every target uses Swift 6 language mode (issue #23).
 - [Model estimates](plans/MODEL-ESTIMATES.md) — Phase 0 (INT-14) client plan for the labelled,
   never-applied model-estimate channel: shape, display rules, surfaces, tests and privacy. The
   server/web half and the decision are in the portfolio plan and ADR-INT-025.
@@ -98,6 +102,8 @@ A new document goes in its shelf directory. [`scripts/check-docs-taxonomy.sh`](.
 
 ## Operations
 
+- [RELEASING.md](operations/RELEASING.md) — version fields, the `vX.Y` release tag rule and the
+  release procedure.
 - [SIGNING.md](operations/SIGNING.md) — development signing, the weekly renewal and the exact fix for
   lapsed or broken signing.
 - [AGENT-WORKFLOWS.md](agent/AGENT-WORKFLOWS.md) — build, test, CI, toolchain and completion procedure.

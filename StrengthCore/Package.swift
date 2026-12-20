@@ -14,9 +14,17 @@ let package = Package(
         .library(name: "StrengthIntelligence", targets: ["StrengthIntelligence"]),
     ],
     targets: [
-        .target(name: "StrengthCore"),
-        .target(name: "StrengthIntents", dependencies: ["StrengthCore"]),
-        .target(name: "StrengthIntelligence", dependencies: ["StrengthCore"]),
+        .target(name: "StrengthCore", swiftSettings: [.swiftLanguageMode(.v6)]),
+        .target(
+            name: "StrengthIntents",
+            dependencies: ["StrengthCore"],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+        .target(
+            name: "StrengthIntelligence",
+            dependencies: ["StrengthCore"],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
     ],
     swiftLanguageModes: [.v5]
 )

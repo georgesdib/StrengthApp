@@ -5,6 +5,8 @@ import StrengthCore
 /// The Today tab: readiness, review nudges, the issued plan and the entry point to a workout.
 struct TodayView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var offline: OfflineCaptureCoordinator
+    @ObservedObject private var mutations: PendingMutationCoordinator
     @State private var lastIssueKey: String?
     @State private var lastIssueIllnessRecovery: Bool?
     @State private var lastIssueIllnessAck: Bool?
@@ -26,9 +28,43 @@ struct TodayView: View {
     /// not do it. The confirmation lives on the button, next to the action it guards.
     @State private var confirmingIllnessStart = false
 
+    init(model: AppModel) {
+        _model = ObservedObject(wrappedValue: model)
+        _offline = ObservedObject(wrappedValue: model.offline)
+        _mutations = ObservedObject(wrappedValue: model.mutations)
+    }
+
     var body: some View {
         NavigationStack {
             List {
+                if model.phase != .paired || offline.isQuarantined {
+                    Section("Offline") {
+                        if offline.isQuarantined {
+                            Label("Saved offline work belongs to a different server. Pair that server or discard it.", systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
+                        } else {
+                            Text("Not paired. Work recorded now stays on this iPhone and syncs after pairing.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        if offline.hasExpiredCachedPlan {
+                            Label("A saved plan has expired. It cannot sync; discard it if you no longer need it.", systemImage: "clock.badge.exclamationmark")
+                                .font(.footnote)
+                                .foregroundStyle(.orange)
+                        }
+                        if model.phase != .paired {
+                            Button("Pair this device") {
+                                model.showingPairingSheet = true
+                            }
+                            .accessibilityIdentifier("pair-from-today")
+                        }
+                        if model.hasUnsyncedOfflineWork {
+                            Button("Discard offline work", role: .destructive) {
+                                confirmingDiscardOffline = true
+                            }
+                        }
+                    }
+                }
                 if model.todaySummaryEnabled {
                     TodaySummarySection(model: model)
                         .id(model.chatModelChoice)
@@ -78,14 +114,14 @@ struct TodayView: View {
                     }
                 }
 
-                if let error = model.mutationError {
+                if let error = mutations.mutationError {
                     Section {
                         Label(error, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
                     }
                 }
 
-                if let rejection = model.executionChangeRejection {
+                if let rejection = mutations.executionChangeRejection {
                     Section("Plan change not applied") {
                         Label(rejection.message, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
@@ -94,11 +130,11 @@ struct TodayView: View {
                             .foregroundStyle(.secondary)
                         HStack {
                             Button("Discard change", role: .destructive) {
-                                Task { await model.discardRejectedExecutionChanges() }
+                                Task { await mutations.discardRejectedExecutionChanges() }
                             }
                             .disabled(model.isSaving)
                             Button("Dismiss") {
-                                model.dismissExecutionChangeRejection()
+                                mutations.dismissExecutionChangeRejection()
                             }
                         }
                     }
@@ -134,12 +170,12 @@ struct TodayView: View {
                     }
                 }
 
-                if !model.pendingMutations.isEmpty {
+                if !mutations.pendingMutations.isEmpty {
                     Section("Pending operation") {
                         Text("A request was sent but not confirmed. It is kept with its original operation ID and will be retried against the server.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                        ForEach(model.pendingMutations) { entry in
+                        ForEach(mutations.pendingMutations) { entry in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.kind.label)
                                     .font(.subheadline)
@@ -159,15 +195,15 @@ struct TodayView: View {
                                 }
                             }
                         }
-                        if let message = model.recoveryMessage {
+                        if let message = mutations.recoveryMessage {
                             Text(message).foregroundStyle(.red)
                         }
                         Button {
-                            Task { await model.retryPendingMutations() }
+                            Task { await mutations.retryPendingMutations() }
                         } label: {
                             HStack {
                                 Spacer()
-                                if model.isRecovering {
+                                if mutations.isRecovering {
                                     ProgressView()
                                 } else {
                                     Text("Retry pending operation")
@@ -175,9 +211,9 @@ struct TodayView: View {
                                 Spacer()
                             }
                         }
-                        .disabled(model.isRecovering || model.isSaving)
+                        .disabled(mutations.isRecovering || model.isSaving)
                         Button("Discard pending operation", role: .destructive) {
-                            model.discardPendingMutations()
+                            mutations.discardPendingMutations()
                         }
                         .disabled(model.isSaving)
                     }
@@ -230,7 +266,7 @@ struct TodayView: View {
                     }
                 }
 
-                if let message = model.offlineRecoveryMessage {
+                if let message = offline.recoveryMessage {
                     Section("Offline recovery") {
                         Text(message)
                             .font(.footnote)
@@ -247,7 +283,7 @@ struct TodayView: View {
                     }
                 }
 
-                if let conflict = model.offlineRecoveryConflict {
+                if let conflict = offline.recoveryConflict {
                     Section("Offline recovery conflict") {
                         Text("The active workout is \(conflict.currentWorkoutID), but the recovered capture belongs to \(conflict.recoveredWorkoutID) with \(conflict.pendingOperationCount) pending operation(s).")
                             .font(.footnote)
@@ -264,7 +300,7 @@ struct TodayView: View {
                     }
                 }
 
-                if let error = model.offlinePersistenceError {
+                if let error = offline.persistenceError {
                     Section("Offline capture write failed") {
                         Text(error)
                             .font(.footnote)
@@ -272,7 +308,7 @@ struct TodayView: View {
                     }
                 }
 
-                if let error = model.offlineTelemetryError {
+                if let error = offline.telemetryError {
                     Section("Execution timing") {
                         Text(error)
                             .font(.footnote)
@@ -282,19 +318,19 @@ struct TodayView: View {
 
                 referenceSection(model)
 
-                if model.hasPendingOfflineCapture {
+                if offline.hasPendingCapture {
                     Section("Offline capture") {
                         Label(
-                            model.isOffline ? "Offline — saved on this phone" : "Pending server acknowledgement",
-                            systemImage: model.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
+                            offline.isOffline ? "Offline — saved on this phone" : "Pending server acknowledgement",
+                            systemImage: offline.isOffline ? "wifi.slash" : "clock.arrow.circlepath"
                         )
                         .foregroundStyle(.orange)
-                        if let error = model.offlineSyncError {
+                        if let error = offline.syncError {
                             Text(error)
                                 .font(.footnote)
                                 .foregroundStyle(.red)
                         }
-                        if model.isSyncingOffline {
+                        if offline.isSyncing {
                             HStack {
                                 ProgressView()
                                 Text("Syncing…")
@@ -305,7 +341,7 @@ struct TodayView: View {
                             }
                             .disabled(model.isSaving)
                         }
-                        ForEach(model.pendingOfflineOperations) { operation in
+                        ForEach(offline.pendingOperations) { operation in
                             HStack {
                                 Text(operation.kind.label)
                                 Spacer()
@@ -351,7 +387,7 @@ struct TodayView: View {
                 Section("Training") {
                     trainingContent
                 }
-                .disabled(!model.pendingMutations.isEmpty)
+                .disabled(!mutations.pendingMutations.isEmpty)
 
                 Section("Server") {
                     LabeledContent("Date", value: model.today?.date
@@ -544,14 +580,14 @@ struct TodayView: View {
     @ViewBuilder
     private var trainingContent: some View {
         if model.canWrite {
-            if model.offlineFinishPending {
+            if offline.finishPending {
                 VStack(alignment: .leading, spacing: 6) {
                     Label("Finished locally — waiting to sync", systemImage: "clock.badge.checkmark")
                         .foregroundStyle(.orange)
                     Text("The session is saved on this phone but is not server-confirmed yet.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    if model.isSyncingOffline {
+                    if offline.isSyncing {
                         HStack { ProgressView(); Text("Syncing…") }
                     } else {
                         Button("Sync now") {
@@ -590,8 +626,8 @@ struct TodayView: View {
                             Label("Request workout", systemImage: "play.circle")
                         }
                         .accessibilityIdentifier("start-workout")
-                        .disabled(model.isSaving || model.isOffline || model.hasPendingOfflineCapture)
-                        if model.isOffline || model.hasPendingOfflineCapture {
+                        .disabled(model.isSaving || offline.isOffline || offline.hasPendingCapture)
+                        if offline.isOffline || offline.hasPendingCapture {
                             Text("Requesting a workout requires the server.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -756,8 +792,8 @@ struct TodayView: View {
         }
         .buttonStyle(.borderless)
         .accessibilityIdentifier("replace-workout")
-        .disabled(model.isSaving || model.isOffline || model.hasPendingOfflineCapture)
-        if model.isOffline || model.hasPendingOfflineCapture {
+        .disabled(model.isSaving || offline.isOffline || offline.hasPendingCapture)
+        if offline.isOffline || offline.hasPendingCapture {
             Text("Replacing the workout requires the server.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -854,7 +890,7 @@ struct TodayView: View {
         // If the last request's response was lost, Start is not a new plan request: retry the
         // exact operation and body rather than creating a different plan.
         if case .failed = model.prescriptionState,
-           model.mutationFailureAmbiguous,
+           mutations.mutationFailureAmbiguous,
            lastIssueKey != nil {
             retryIssue()
             return
@@ -1377,4 +1413,3 @@ private struct NudgeReviewCard: View {
         .accessibilityIdentifier("today-nudge-\(nudge.key)")
     }
 }
-

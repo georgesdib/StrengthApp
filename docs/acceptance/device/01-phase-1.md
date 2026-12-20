@@ -54,7 +54,9 @@ requesting a prescription, it is out of scope.
 
 - [ ] Force-quit and relaunch the app; it opens Today without asking for the code again.
 - [ ] Settings shows the server URL, device label/id and app version.
-- [ ] "Forget this device" asks for confirmation, deletes the local token, and returns to Pairing.
+- [ ] "Forget this device" asks for confirmation, deletes the local token and session identity,
+      preserves captured offline work and returns to Pairing; a separate Discard offline work
+      action removes the preserved work.
 - [ ] After Forget, the server still lists the device (`strength-coach ios devices`) until it is
       revoked or re-paired.
 - [ ] Pairing again with a new code works and replaces the Keychain item.
@@ -73,7 +75,8 @@ requesting a prescription, it is out of scope.
       server application log or the web Logs page.
 - [ ] Error bodies never contain the code or token.
 - [ ] The token is not in UserDefaults, a file, a crash report or an analytics payload.
-- [ ] The token is in the iPhone Keychain only, and `Forget` deletes it.
+- [ ] The token is in the iPhone Keychain only, and `Forget` deletes it without deleting offline
+      capture or the mutation journal.
 - [ ] The app talks only to the entered server address; there is no public/cloud fallback.
 
 ## Existing server behaviour

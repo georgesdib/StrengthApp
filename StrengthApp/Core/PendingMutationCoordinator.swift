@@ -233,7 +233,7 @@ final class PendingMutationCoordinator: ObservableObject {
             )
             host.pendingHostWorkoutRefreshGrace = false
             return nil
-        case .reconciliation:
+        case .manualRecovery, .reconciliation:
             let _: JournalReplayAck = try await client.replay(entry, session: session, preservedServerId: pairedStore.serverId)
             return nil
         case .illness:

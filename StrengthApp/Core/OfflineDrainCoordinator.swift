@@ -46,8 +46,9 @@ protocol OfflineDrainCoordinatorHosting: AnyObject {
 
 /// Serialized offline drain scheduling, ordering, start binding, retry and queue actions (A1c #31).
 ///
-/// `AppModel` remains the `ObservableObject` facade and state host; this coordinator owns no
-/// published state, so no view observes it. It holds no `OfflineCaptureStore`: every capture
+/// `AppModel` remains the `ObservableObject` facade and state host. The one published state
+/// here is the manual-save offer (issue #6): Today observes this coordinator directly for
+/// it, so `AppModel` does not grow. It holds no `OfflineCaptureStore`: every capture
 /// read and write goes through `OfflineCaptureCoordinator`'s transaction seam, and every
 /// operation send goes through `OfflineReplayCoordinator`. It is created by `AppModel`, never
 /// a `.shared` singleton.
@@ -69,6 +70,11 @@ final class OfflineDrainCoordinator: ObservableObject {
     /// The single scheduled drain loop. Every local mutation appends durably and schedules this
     /// task; callers that need a deterministic drain await `syncOfflineCapture()`.
     private var offlineDrainTask: Task<Void, Never>?
+    /// The manual save the athlete can confirm for a definitively refused start group
+    /// (issue #6), derived from the capture whenever it changes. Nil when no group is
+    /// eligible; nothing is sent until `confirmManualSave()` transforms the group.
+    @Published private(set) var manualSaveOffer: ManualSaveOffer?
+    private var captureCancellable: AnyCancellable?
 
     /// Creates the coordinator with the shared client, capture, journal and replay collaborators.
     ///
@@ -88,6 +94,30 @@ final class OfflineDrainCoordinator: ObservableObject {
         self.watchPairing = watchPairing
         self.replay = replay
         self.host = host
+        // The offer is a pure derivation of the capture; re-derive it on every published
+        // capture change so a refusal, a held watch operation joining the group, a confirm
+        // and a decline all update Today without `AppModel` mirroring anything.
+        captureCancellable = offline.$capture.sink { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshManualSaveOffer()
+            }
+        }
+        refreshManualSaveOffer()
+    }
+
+    /// Re-derives the manual-save offer from the current capture.
+    func refreshManualSaveOffer() {
+        guard let capture = offline.capture else {
+            if manualSaveOffer != nil { manualSaveOffer = nil }
+            return
+        }
+        let offer = ManualSaveOfferBuilder.offer(
+            in: capture,
+            quarantined: offline.isQuarantined,
+            phoneDeviceId: host?.drainHostSession?.deviceID ?? capture.pairingDeviceId,
+            watchDeviceId: watchPairing.watchDeviceID
+        )
+        if offer != manualSaveOffer { manualSaveOffer = offer }
     }
 
     /// Free ledger capacity before an offline write is queued (plan §22.6).
@@ -170,6 +200,11 @@ final class OfflineDrainCoordinator: ObservableObject {
         })?.lastError)
         defer { finishOfflineSyncPass() }
         do {
+            // A `plan_consumed` start that did not name its consuming workout is verified
+            // before anything replays: a 404 makes its group eligible for the manual-save
+            // offer, a 200 settles the start so its dependents replay in this pass, and
+            // anything else leaves the group gated for a later recheck (issue #6).
+            await verifyUnverifiedConsumedStarts(session: session)
             // An offline start must bind the plan's execution id before any set references it.
             guard try await replayPendingStart(
                 session: session, blockedWorkoutIDs: blockedWorkoutIDs
@@ -190,6 +225,13 @@ final class OfflineDrainCoordinator: ObservableObject {
             // that land after it become a new operation instead of changing a sent body.
             let replaySnapshot = offline.pendingOperations
             let snapshotIds = Set(replaySnapshot.map(\.operationId))
+            // Dependents of a group whose start was definitively refused stay pending and
+            // pristine until the athlete confirms or declines the manual save; replaying
+            // them into a workout the server never bound would only conflict them one by
+            // one. The manual-completion operation itself always drains.
+            let gatedWorkoutIDs = ManualRecoveryPolicy.gatedWorkoutIds(
+                in: offline.pendingOperations
+            )
             var settledSatisfiedAbandon = false
             var stoppedByFailure = false
             for (position, snapshotOperation) in replaySnapshot.enumerated() {
@@ -202,6 +244,8 @@ final class OfflineDrainCoordinator: ObservableObject {
                 // it: journaled plan/session writes precede the sets logged against them. Paired
                 // work for another workout is independent and continues.
                 if blockedWorkoutIDs.contains(operation.workoutId) { continue }
+                if gatedWorkoutIDs.contains(operation.workoutId),
+                   operation.kind != .manualCompletion { continue }
                 // Only pending entries replay. A failed or conflicting entry is surfaced for the
                 // athlete to retry or discard; a legacy non-pending state is skipped, never allowed
                 // to stall the entries behind it.
@@ -270,6 +314,13 @@ final class OfflineDrainCoordinator: ObservableObject {
                 do {
                     if try await replay.applyOfflineOperation(claimedOperation, session: session) {
                         requestFollowUpDrain(since: snapshotIds)
+                        if claimedOperation.kind == .manualCompletion,
+                           offline.pendingOperations.contains(where: { $0.state == .pending }) {
+                            // The manual save settled ahead of other queued work; one more
+                            // pass drains what was behind it instead of stranding it until
+                            // the next trigger.
+                            offlineSyncRequested = true
+                        }
                         await host.drainHostRefresh()
                         await host.drainHostLoadHistory()
                         return
@@ -342,7 +393,7 @@ final class OfflineDrainCoordinator: ObservableObject {
         switch kind {
         case .startWorkout, .addSet, .removeSet, .updateSet, .rateForm,
              .executionEvents, .executionChange, .completeWorkout, .reconciliation,
-             .abandonWorkout:
+             .abandonWorkout, .manualRecovery:
             return true
         case .healthkitBodyweight, .healthkitActivity, .prescription, .illness, .explain:
             return false
@@ -373,9 +424,13 @@ final class OfflineDrainCoordinator: ObservableObject {
             assertionFailure("OfflineDrainCoordinator must be wired to its host.")
             return false
         }
+        let gatedWorkoutIDs = ManualRecoveryPolicy.gatedWorkoutIds(
+            in: offline.pendingOperations
+        )
         guard let queuedStart = offline.pendingOperations.first(where: {
             $0.kind == .start && $0.isReplayable
                 && !blockedWorkoutIDs.contains($0.workoutId)
+                && !gatedWorkoutIDs.contains($0.workoutId)
         }) else { return true }
         let claimed = try offline.claimForSend(queuedStart.operationId)
         let start = claimed.operation
@@ -392,8 +447,23 @@ final class OfflineDrainCoordinator: ObservableObject {
                 preservedPairingDeviceId: host.drainHostPreservedCapturePairingID
             )
         } catch {
+            if let api = error as? APIError,
+               api.statusCode == 408 || api.statusCode == 429 {
+                // A retryable refusal keeps the start pending with its status and code
+                // recorded; it is never a conflict and never a manual-save offer.
+                _ = try? offline.updateState(
+                    operationId: start.operationId,
+                    state: .pending,
+                    error: message(for: error),
+                    status: api.statusCode,
+                    code: api.code
+                )
+                offline.refreshCaptureFromStore()
+                scheduleOfflineRetry()
+                throw error
+            }
             if error is APIError, !OfflineReplayCoordinator.shouldQueueOffline(error) {
-                await handleStartRejection(start, error: error)
+                await handleStartRejection(start, error: error, session: session)
                 return false
             }
             throw error
@@ -441,54 +511,141 @@ final class OfflineDrainCoordinator: ObservableObject {
 
     /// Applies the start refusal policy to a queued start the server rejected.
     ///
-    /// The entry stays in the ledger as a conflict with the server's message; an unusable plan
-    /// is retired and the local session is cleared so a phantom workout is not shown. Later
-    /// queued operations stay durable and visible in the outbox.
+    /// The refusal's status and code are persisted on the entry in every branch, so the
+    /// conflict and any manual-save offer survive a relaunch. A definitive refusal that
+    /// says the plan can no longer bind (issue #6) preserves the whole group as a gated
+    /// conflict and derives the manual-save offer; its dependents stay pending and
+    /// pristine until the athlete confirms or declines. A `plan_consumed` refusal naming
+    /// this execution settles the start instead, and one naming no workout is verified
+    /// against the execution read before anything is offered. Authentication and
+    /// permission refusals keep the start pending. An unusable plan is retired and the
+    /// local session cleared so a phantom workout is not shown.
     private func handleStartRejection(
         _ start: OfflineOperation,
-        error: Error
+        error: Error,
+        session: IOSSession
     ) async {
         guard let host else {
             assertionFailure("OfflineDrainCoordinator must be wired to its host.")
             return
         }
         let reason = message(for: error)
-        if let api = error as? APIError, api.isAuthenticationFailure {
+        let api = error as? APIError
+        guard case .start(let body) = start.body else { return }
+        let executionId = body.executionId ?? start.workoutId
+        let disposition = ManualRecoveryPolicy.disposition(
+            for: error, executionId: executionId
+        )
+        switch disposition {
+        case .authentication:
             // The start belongs to captured work, not a conflict: keep it pending for the
             // preserved replay after re-pairing and hand the credential failure to the app.
             _ = try? offline.updateState(
                 operationId: start.operationId,
                 state: .pending,
-                error: api.errorDescription ?? reason
+                error: api?.errorDescription ?? reason,
+                status: api?.statusCode,
+                code: api?.code
             )
             offline.refreshCaptureFromStore()
-            offline.setSyncError(api.errorDescription ?? reason)
+            offline.setSyncError(api?.errorDescription ?? reason)
             host.drainHostHandle(error)
             return
+        case .keepPending, .notDefinitive:
+            // A permission refusal (or a failure that was not a server answer) says
+            // nothing about the plan: the start stays pending and no offer is derived.
+            _ = try? offline.updateState(
+                operationId: start.operationId,
+                state: .pending,
+                error: reason,
+                status: api?.statusCode,
+                code: api?.code
+            )
+            offline.refreshCaptureFromStore()
+            offline.setSyncError(reason)
+            return
+        case .consumedByThisExecution:
+            settleConsumedStart(start)
+            host.drainHostPrescriptionState = .idle
+            host.drainHostClearCachedPlan()
+            await host.drainHostRefresh()
+            scheduleOfflineDrain()
+            return
+        case .offer, .consumedByOtherWorkout, .consumedUnverified, .conflictNoOffer:
+            break
         }
-        _ = try? offline.updateState(
-            operationId: start.operationId, state: .conflict, error: reason
-        )
+        // Preserve the plan's session type and date on the start before the refusal
+        // retires the cached plan and active workout they came from, so the manual-save
+        // request and summary still carry them.
+        let cachedPlan = offline.capture?.cachedPlan.flatMap {
+            $0.issuedPlanId == body.issuedPlanId ? $0 : nil
+        }
+        let activeWorkout = offline.capture?.activeWorkout.flatMap {
+            $0.workoutId == start.workoutId ? $0 : nil
+        }
+        _ = try? offline.perform { capture in
+            guard let index = capture.operations.firstIndex(where: {
+                $0.operationId == start.operationId
+            }) else { return }
+            capture.operations[index].state = .conflict
+            capture.operations[index].ackState = .conflict
+            capture.operations[index].lastError = reason
+            capture.operations[index].lastErrorStatus = api?.statusCode
+            capture.operations[index].lastErrorCode = api?.code
+            if disposition == .consumedByOtherWorkout {
+                capture.operations[index].manualRecoveryVerified = true
+            }
+            capture.operations[index].manualRecoverySessionType =
+                cachedPlan?.sessionType ?? activeWorkout?.sessionType
+                ?? capture.operations[index].manualRecoverySessionType
+            capture.operations[index].manualRecoveryForDate =
+                cachedPlan?.forDate ?? activeWorkout?.forDate
+                ?? capture.operations[index].manualRecoveryForDate
+        }
         offline.refreshCaptureFromStore()
-        if let api = error as? APIError {
-            let code = api.code ?? ""
-            if code == "plan_not_bindable" {
+        if disposition == .consumedUnverified {
+            // Verify now; an inconclusive read leaves the group gated and unverified for
+            // the next drain pass to recheck, and offers nothing meanwhile.
+            if await verifyConsumedStart(start, session: session) {
                 host.drainHostPrescriptionState = .idle
                 host.drainHostClearCachedPlan()
+                await host.drainHostRefresh()
+                scheduleOfflineDrain()
+                return
+            }
+        }
+        let code = api?.code ?? ""
+        let planRefusal = disposition == .offer
+            || disposition == .consumedByOtherWorkout
+            || disposition == .consumedUnverified
+        if planRefusal {
+            host.drainHostPrescriptionState = .idle
+            host.drainHostClearCachedPlan()
+            refreshManualSaveOffer()
+            if manualSaveOffer?.startOperationId == start.operationId {
+                // The offer section explains the refusal and the choice; the duplicate
+                // prescription-unavailable recovery section is suppressed for it.
+                if case .prescriptionUnavailable = host.drainHostRecoveryIssue {
+                    host.drainHostRecoveryIssue = nil
+                }
+            } else if code == "plan_not_bindable" {
                 host.drainHostRecoveryIssue = .prescriptionUnavailable(
                     reason: "This plan has no execution id. Request a fresh workout."
                 )
-            } else if ["plan_consumed", "plan_expired", "plan_superseded"].contains(code) {
-                host.drainHostPrescriptionState = .idle
-                host.drainHostClearCachedPlan()
+            } else {
                 host.drainHostRecoveryIssue = .prescriptionUnavailable(
                     reason: "This prescription is no longer available. Refresh to load the current server state."
                 )
-                await host.drainHostRefresh()
-            } else if code == "workout_active" {
-                host.drainHostPrescriptionState = .idle
-                await host.drainHostRefresh()
             }
+            await host.drainHostRefresh()
+            refreshManualSaveOffer()
+            if manualSaveOffer?.startOperationId == start.operationId,
+               case .prescriptionUnavailable = host.drainHostRecoveryIssue {
+                host.drainHostRecoveryIssue = nil
+            }
+        } else if code == "workout_active" {
+            host.drainHostPrescriptionState = .idle
+            await host.drainHostRefresh()
         }
         if host.drainHostActiveWorkout?.workoutId == start.workoutId {
             _ = try? offline.setActiveWorkout(nil)
@@ -496,6 +653,183 @@ final class OfflineDrainCoordinator: ObservableObject {
         }
         offline.setSyncError(reason)
         mutations.setMutationError(reason)
+        refreshManualSaveOffer()
+    }
+
+    /// Settles a start the server says was consumed by this very execution: the workout
+    /// exists, so the start entry goes and its dependents replay normally. No offer.
+    private func settleConsumedStart(_ start: OfflineOperation) {
+        _ = try? offline.perform { capture in
+            capture.operations.removeAll { $0.operationId == start.operationId }
+        }
+        offline.refreshCaptureFromStore()
+        refreshManualSaveOffer()
+    }
+
+    /// Verifies every unverified `plan_consumed` start against the execution read.
+    private func verifyUnverifiedConsumedStarts(session: IOSSession) async {
+        let unverified = offline.pendingOperations.filter {
+            ManualRecoveryPolicy.isUnverifiedConsumedStart($0)
+        }
+        for start in unverified {
+            _ = await verifyConsumedStart(start, session: session)
+        }
+    }
+
+    /// Verifies one unverified `plan_consumed` start with `GET .../execution`.
+    ///
+    /// A 404 proves no workout holds this execution, so the group becomes eligible for
+    /// the manual-save offer. A 200 proves the workout exists, so the start settles and
+    /// its dependents replay. Anything else — transport, auth, 5xx, an unreadable body —
+    /// offers nothing and leaves the start unverified for a later recheck. Returns true
+    /// when the start settled.
+    @discardableResult
+    private func verifyConsumedStart(
+        _ start: OfflineOperation,
+        session: IOSSession
+    ) async -> Bool {
+        guard case .start(let body) = start.body else { return false }
+        let executionId = body.executionId ?? start.workoutId
+        do {
+            _ = try await client.executionAnalytics(
+                workoutId: executionId, session: session
+            )
+            settleConsumedStart(start)
+            return true
+        } catch let api as APIError where api.isNotFound {
+            let stored = offline.pendingOperations.first(where: {
+                $0.operationId == start.operationId
+            }) ?? start
+            _ = try? offline.updateState(
+                operationId: start.operationId,
+                state: .conflict,
+                error: stored.lastError,
+                status: stored.lastErrorStatus,
+                code: stored.lastErrorCode,
+                manualRecoveryVerified: true
+            )
+            offline.refreshCaptureFromStore()
+            refreshManualSaveOffer()
+            return false
+        } catch {
+            return false
+        }
+    }
+
+    /// Confirms the manual save: atomically transforms the refused group into one pending
+    /// manual-completion operation and schedules the drain.
+    ///
+    /// The transform is one capture write, so a termination cannot leave half the group
+    /// beside the manual operation. The operation id is derived deterministically from
+    /// the refused start, making it the idempotency key a retry replays. Nothing was sent
+    /// before this confirmation; the drain sends the manual operation like any other, and
+    /// a transient or authentication failure keeps it pending while a definitive refusal
+    /// surfaces as a visible conflict with the ordinary retry and discard.
+    @discardableResult
+    func confirmManualSave() async -> Bool {
+        guard let host else {
+            assertionFailure("OfflineDrainCoordinator must be wired to its host.")
+            return false
+        }
+        refreshManualSaveOffer()
+        guard let offer = manualSaveOffer else { return false }
+        let groupIds = Set(offer.groupOperationIds)
+        do {
+            _ = try offline.perform { capture in
+                guard let start = capture.operations.first(where: {
+                    $0.operationId == offer.startOperationId
+                }), ManualRecoveryPolicy.isEligibleStart(start),
+                      groupIds.isSubset(of: Set(capture.operations.map(\.operationId))),
+                      !capture.operations.contains(where: {
+                          $0.operationId == offer.manualOperationId
+                      }) else {
+                    throw OfflineCaptureStoreError.invalidOperation(
+                        "This workout can no longer be saved as a manual workout."
+                    )
+                }
+                let insertIndex = capture.operations.firstIndex(where: {
+                    groupIds.contains($0.operationId)
+                }) ?? capture.operations.count
+                capture.operations.removeAll { groupIds.contains($0.operationId) }
+                let manual = OfflineOperation(
+                    operationId: offer.manualOperationId,
+                    workoutId: offer.workoutId,
+                    body: .manualCompletion(offer.request),
+                    createdAt: Date(),
+                    deviceId: host.drainHostSession?.deviceID ?? capture.pairingDeviceId,
+                    deviceSeq: (capture.operations.compactMap(\.deviceSeq).max() ?? -1) + 1
+                )
+                capture.operations.insert(
+                    manual, at: min(insertIndex, capture.operations.count)
+                )
+                if capture.activeWorkout?.workoutId == offer.workoutId {
+                    capture.activeWorkout = nil
+                    capture.removedServerSetIds = nil
+                    capture.localSetMappings = nil
+                }
+                if capture.cachedPlan?.issuedPlanId == offer.request.issuedPlanId {
+                    capture.cachedPlan = nil
+                }
+                if var changes = capture.localExecutionChanges {
+                    changes.removeAll {
+                        $0.localOperationId.map(groupIds.contains) ?? false
+                    }
+                    capture.localExecutionChanges = changes.isEmpty ? nil : changes
+                }
+            }
+        } catch {
+            mutations.setMutationError(message(for: error))
+            return false
+        }
+        if host.drainHostActiveWorkout?.workoutId == offer.workoutId {
+            host.drainHostActiveWorkout = nil
+        }
+        if case .prescriptionUnavailable = host.drainHostRecoveryIssue {
+            host.drainHostRecoveryIssue = nil
+        }
+        offline.setSyncError(nil)
+        mutations.setMutationError(nil)
+        refreshManualSaveOffer()
+        scheduleOfflineDrain()
+        return true
+    }
+
+    /// Declines the manual save: discards exactly the refused group, in reverse ledger
+    /// order through the ordinary per-operation discard. Other queued work is untouched;
+    /// this is never the discard-all path.
+    @discardableResult
+    func declineManualSave() async -> Bool {
+        guard let host else {
+            assertionFailure("OfflineDrainCoordinator must be wired to its host.")
+            return false
+        }
+        refreshManualSaveOffer()
+        guard let offer = manualSaveOffer else { return false }
+        // Discarding the workout as a whole takes its local snapshot with it; without
+        // this the live-workout guard would refuse each operation in the group.
+        if offline.capture?.activeWorkout?.workoutId == offer.workoutId {
+            _ = try? offline.perform { capture in
+                if capture.activeWorkout?.workoutId == offer.workoutId {
+                    capture.activeWorkout = nil
+                    capture.removedServerSetIds = nil
+                    capture.localSetMappings = nil
+                }
+            }
+        }
+        if host.drainHostActiveWorkout?.workoutId == offer.workoutId {
+            host.drainHostActiveWorkout = nil
+        }
+        var discardedAll = true
+        for operationId in offer.groupOperationIds.reversed() {
+            if !(await discardOfflineOperation(operationId)) {
+                discardedAll = false
+            }
+        }
+        if case .prescriptionUnavailable = host.drainHostRecoveryIssue {
+            host.drainHostRecoveryIssue = nil
+        }
+        refreshManualSaveOffer()
+        return discardedAll
     }
 
     /// Settle the published offline flags after a replay pass that made no terminal move.

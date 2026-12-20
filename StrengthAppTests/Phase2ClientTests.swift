@@ -3685,9 +3685,11 @@ final class Phase2AppModelTests: XCTestCase {
         let started = await model.startWorkout(idempotencyKey: "start-consumed")
         XCTAssertTrue(started, "the start is durable before the drain reads the server's refusal")
         await model.syncOfflineCapture()
-        guard case .prescriptionUnavailable = model.recoveryIssue else {
-            return XCTFail("expected a prescription recovery state")
-        }
+        // Issue #6: `plan_consumed` without details verifies against the execution read;
+        // the stub answers 404 there, so the manual-save offer replaces the duplicate
+        // prescription-unavailable recovery state.
+        XCTAssertEqual(model.drain.manualSaveOffer?.refusalCode, "plan_consumed")
+        XCTAssertNil(model.recoveryIssue)
         guard case .idle = model.prescriptionState else {
             return XCTFail("the unusable prescription should be cleared")
         }
@@ -3719,9 +3721,10 @@ final class Phase2AppModelTests: XCTestCase {
         let started = await model.startWorkout(idempotencyKey: "start-unbindable")
         XCTAssertTrue(started, "the start is durable before the drain reads the server's refusal")
         await model.syncOfflineCapture()
-        guard case .prescriptionUnavailable = model.recoveryIssue else {
-            return XCTFail("expected a prescription recovery state")
-        }
+        // Issue #6: the eligible refusal derives the manual-save offer instead of the
+        // duplicate prescription-unavailable recovery state.
+        XCTAssertEqual(model.drain.manualSaveOffer?.refusalCode, "plan_not_bindable")
+        XCTAssertNil(model.recoveryIssue)
         guard case .idle = model.prescriptionState else {
             return XCTFail("the unusable prescription should be cleared")
         }
@@ -4181,5 +4184,155 @@ final class Phase2AppModelTests: XCTestCase {
         )
         XCTAssertTrue(model.offlineSyncError?.contains("removal") == true)
         XCTAssertTrue(model.mutationError?.contains("removal") == true)
+    }
+
+    /// The manual-recovery save (issue #6) posts the snake_case contract body to the
+    /// phone-only route with the derived idempotency key and the preserved-pairing
+    /// header, is not journaled, and decodes the detail-plus-provenance response
+    /// tolerantly in either envelope shape.
+    func testManualRecoveryBodyHeadersAndResponse() async throws {
+        let session = IOSSession(
+            baseURL: URL(string: "http://127.0.0.1:8000")!,
+            token: "token",
+            deviceID: "device-1"
+        )
+        let journalURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("manual-recovery-journal-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        let journal = MutationJournal(fileURL: journalURL)
+        let transport = StubTransport { _ in
+            (200, Data("""
+            {"workout_id":"workout-1","status":"completed","sets":[],"forms":[],
+             "provenance":"manual_recovery","recovered_from":"plan-1",
+             "already_recovered":true}
+            """.utf8))
+        }
+        let client = IOSAPIClient(transport: transport, journal: journal)
+        let request = ManualRecoveryRequest(
+            issuedPlanId: "plan-1",
+            executionId: "workout-1",
+            refusalCode: "plan_expired",
+            startedAt: "2026-11-07T16:00:00.000Z",
+            endedAt: "2026-11-07T17:00:00.000Z",
+            sessionType: "squat",
+            forDate: "2026-11-07",
+            durationMin: 55,
+            sessionRpe: 8,
+            notRecorded: false,
+            notes: nil,
+            productivity: nil,
+            pendingDevices: ["watch-1"],
+            sourceOperationIds: ["op-start", "op-add"],
+            sets: [ManualRecoverySet(
+                exerciseId: "competition_squat",
+                loadKg: 140,
+                reps: 3,
+                rir: 2,
+                velocityMps: 0.62,
+                setIndex: 1,
+                performedAt: "2026-11-07T16:10:00.000Z",
+                originDeviceId: "watch-1",
+                sourceOperationId: "op-add",
+                repVelocities: [RepVelocity(repIndex: 1, velocityMps: 0.65)],
+                planItemIndex: 0
+            )],
+            formRatings: [ManualRecoveryFormRating(
+                exerciseId: "competition_squat",
+                rating: 4,
+                note: "solid",
+                originDeviceId: "phone-1",
+                sourceOperationId: "op-form"
+            )],
+            executionEvents: [ExecutionEvent(
+                eventId: "event-1",
+                eventType: .setCompleted,
+                occurredAt: "2026-11-07T16:10:30.000Z"
+            )],
+            executionChanges: []
+        )
+        let response = try await client.manualRecovery(
+            body: request,
+            session: session,
+            idempotencyKey: "manual-key",
+            preservedPairingDeviceId: "old-phone-1"
+        )
+        XCTAssertEqual(response.workout.workoutId, "workout-1")
+        XCTAssertEqual(response.workout.status, "completed")
+        XCTAssertTrue(response.alreadyRecovered)
+        XCTAssertEqual(response.provenance?.stringValue, "manual_recovery")
+        XCTAssertEqual(response.recoveredFrom?.stringValue, "plan-1")
+
+        let sent = try XCTUnwrap(transport.requests.first)
+        XCTAssertEqual(sent.url?.path, "/api/ios/v1/workouts/manual-recovery")
+        XCTAssertEqual(sent.httpMethod, "POST")
+        XCTAssertEqual(sent.value(forHTTPHeaderField: "Idempotency-Key"), "manual-key")
+        XCTAssertEqual(
+            sent.value(forHTTPHeaderField: "X-Preserved-Pairing"), "old-phone-1"
+        )
+        let json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: XCTUnwrap(sent.httpBody))
+                as? [String: Any]
+        )
+        XCTAssertEqual(json["issued_plan_id"] as? String, "plan-1")
+        XCTAssertEqual(json["execution_id"] as? String, "workout-1")
+        XCTAssertEqual(json["refusal_code"] as? String, "plan_expired")
+        XCTAssertEqual(json["started_at"] as? String, "2026-11-07T16:00:00.000Z")
+        XCTAssertEqual(json["ended_at"] as? String, "2026-11-07T17:00:00.000Z")
+        XCTAssertEqual(json["session_type"] as? String, "squat")
+        XCTAssertEqual(json["for_date"] as? String, "2026-11-07")
+        XCTAssertEqual(json["duration_min"] as? Double, 55)
+        XCTAssertEqual(json["session_rpe"] as? Double, 8)
+        XCTAssertEqual(json["not_recorded"] as? Bool, false)
+        XCTAssertEqual(json["pending_devices"] as? [String], ["watch-1"])
+        XCTAssertEqual(
+            json["source_operation_ids"] as? [String], ["op-start", "op-add"]
+        )
+        let sets = try XCTUnwrap(json["sets"] as? [[String: Any]])
+        XCTAssertEqual(sets.first?["exercise_id"] as? String, "competition_squat")
+        XCTAssertEqual(sets.first?["load_kg"] as? Double, 140)
+        XCTAssertEqual(sets.first?["velocity_mps"] as? Double, 0.62)
+        XCTAssertEqual(sets.first?["set_index"] as? Int, 1)
+        XCTAssertEqual(sets.first?["origin_device_id"] as? String, "watch-1")
+        XCTAssertEqual(sets.first?["source_operation_id"] as? String, "op-add")
+        XCTAssertEqual(sets.first?["plan_item_index"] as? Int, 0)
+        let forms = try XCTUnwrap(json["form_ratings"] as? [[String: Any]])
+        XCTAssertEqual(forms.first?["rating"] as? Int, 4)
+        XCTAssertEqual(forms.first?["source_operation_id"] as? String, "op-form")
+        let events = try XCTUnwrap(json["execution_events"] as? [[String: Any]])
+        XCTAssertEqual(events.first?["event_id"] as? String, "event-1")
+        XCTAssertEqual(events.first?["event_type"] as? String, "set_completed")
+        XCTAssertNotNil(json["execution_changes"])
+        // Journaling is off, like start replay: the outbox operation is the record.
+        XCTAssertTrue(
+            journal.all(for: nil, serverURL: "http://127.0.0.1:8000").isEmpty
+        )
+        XCTAssertTrue(MutationKind.manualRecovery.honoursPreservedPairing)
+
+        // The nested envelope shape decodes too, with provenance absent.
+        let nestedTransport = StubTransport { _ in
+            (200, Data("""
+            {"workout":{"workout_id":"workout-1","status":"completed",
+             "sets":[],"forms":[]}}
+            """.utf8))
+        }
+        let nested = try await IOSAPIClient(transport: nestedTransport).manualRecovery(
+            body: request, session: session, idempotencyKey: "manual-key-2"
+        )
+        XCTAssertEqual(nested.workout.workoutId, "workout-1")
+        XCTAssertFalse(nested.alreadyRecovered)
+        XCTAssertNil(nested.provenance)
+
+        // Phone-only: a watch client refuses locally and sends nothing.
+        let watchClient = IOSAPIClient(transport: nestedTransport)
+        watchClient.requiresPhoneRelay = true
+        do {
+            _ = try await watchClient.manualRecovery(
+                body: request, session: session, idempotencyKey: "manual-key-3"
+            )
+            XCTFail("expected the watch client to refuse the manual save")
+        } catch let error as APIError {
+            XCTAssertTrue(error.isTransport)
+        }
+        XCTAssertEqual(nestedTransport.requests.count, 1)
     }
 }

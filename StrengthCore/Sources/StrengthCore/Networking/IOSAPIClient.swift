@@ -1382,6 +1382,33 @@ public final class IOSAPIClient {
         }
     }
 
+    /// Saves a captured group whose start the server definitively refused as a manual
+    /// workout (issue #6). Phone-only: there is no relay operation for it, so a watch
+    /// client (`requiresPhoneRelay`) refuses locally instead of sending a request the
+    /// server would reject as not-phone. Journaling is off, like start replay: the
+    /// outbox manual-completion operation is the durable record, and its deterministic
+    /// operation id is the idempotency key.
+    public func manualRecovery(
+        body: ManualRecoveryRequest,
+        session: IOSSession,
+        idempotencyKey: String,
+        preservedPairingDeviceId: String? = nil
+    ) async throws -> ManualRecoveryResponse {
+        guard !requiresPhoneRelay else {
+            throw APIError.transport("Manual workout recovery is saved from the iPhone.")
+        }
+        return try await post(
+            path: "api/ios/v1/workouts/manual-recovery",
+            body: body,
+            kind: .manualRecovery,
+            targetId: body.executionId,
+            session: session,
+            idempotencyKey: idempotencyKey,
+            journaling: false,
+            preservedPairingDeviceId: preservedPairingDeviceId
+        )
+    }
+
     public func progress(
         weeks: Int = 8,
         date: String? = nil,

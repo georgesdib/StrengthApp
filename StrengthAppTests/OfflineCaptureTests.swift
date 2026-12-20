@@ -436,4 +436,95 @@ final class OfflineCaptureTests: XCTestCase {
             "a failed replacement leaves the original operation exactly where it was"
         )
     }
+
+    /// A manual-completion operation and a refused start's manual-recovery fields
+    /// round-trip through the capture file (issue #6).
+    func testManualCompletionOperationRoundTrips() throws {
+        let request = ManualRecoveryRequest(
+            issuedPlanId: "plan-1",
+            executionId: "workout-1",
+            refusalCode: "plan_expired",
+            startedAt: "2026-11-07T16:00:00.000Z",
+            endedAt: "2026-11-07T17:00:00.000Z",
+            sessionType: "squat",
+            forDate: "2026-11-07",
+            notRecorded: true,
+            sourceOperationIds: ["op-start", "op-add"],
+            sets: [ManualRecoverySet(
+                exerciseId: "competition_squat",
+                loadKg: 140,
+                reps: 3,
+                rir: 2,
+                setIndex: 1,
+                originDeviceId: "watch-1",
+                sourceOperationId: "op-add"
+            )],
+            formRatings: [],
+            executionEvents: [],
+            executionChanges: []
+        )
+        let manual = OfflineOperation(
+            operationId: "op-manual",
+            workoutId: "workout-1",
+            body: .manualCompletion(request),
+            createdAt: clock,
+            deviceId: "phone-1"
+        )
+        let refusedStart = OfflineOperation(
+            operationId: "op-start",
+            workoutId: "workout-1",
+            body: .start(StartWorkoutRequest(
+                issuedPlanId: "plan-1",
+                executionId: "workout-1",
+                startedAt: "2026-11-07T16:00:00.000Z"
+            )),
+            createdAt: clock,
+            state: .conflict,
+            lastError: "expired",
+            lastErrorStatus: 410,
+            lastErrorCode: "plan_expired",
+            deviceId: "phone-1",
+            manualRecoveryVerified: true,
+            manualRecoverySessionType: "squat",
+            manualRecoveryForDate: "2026-11-07"
+        )
+        try store.save(OfflineCapture(
+            operations: [refusedStart, manual], updatedAt: clock
+        ))
+
+        let loaded = try store.load()
+        XCTAssertEqual(loaded.operations, [refusedStart, manual])
+        XCTAssertEqual(loaded.operations.last?.kind, .manualCompletion)
+        XCTAssertEqual(loaded.operations.first?.manualRecoveryVerified, true)
+        XCTAssertEqual(loaded.operations.first?.manualRecoverySessionType, "squat")
+    }
+
+    /// A capture written before manual recovery existed — no manual-completion body, no
+    /// refusal or verification fields on its operations — still decodes, with the new
+    /// fields nil.
+    func testCaptureWrittenBeforeManualRecoveryStillDecodes() throws {
+        let legacy = """
+        {"version":3,"operations":[
+          {"operationId":"op-start","workoutId":"workout-1",
+           "body":{"start":{"_0":{"issuedPlanId":"plan-1","executionId":"workout-1",
+             "startedAt":"2026-11-07T16:00:00.000Z"}}},
+           "createdAt":"2026-11-07T16:00:00Z","state":"conflict",
+           "lastError":"expired"},
+          {"operationId":"op-add","workoutId":"workout-1",
+           "body":{"addSet":{"_0":{"exerciseId":"competition_squat","loadKg":140,
+             "reps":3,"rir":2,"setIndex":1,"planItemIndex":0}}},
+           "createdAt":"2026-11-07T16:10:00Z","localSetId":-1,"state":"pending"}
+        ],"updatedAt":"2026-11-07T16:10:00Z"}
+        """
+        try Data(legacy.utf8).write(to: fileURL)
+
+        let loaded = try store.load()
+        XCTAssertEqual(loaded.operations.map(\.operationId), ["op-start", "op-add"])
+        XCTAssertEqual(loaded.operations.first?.state, .conflict)
+        XCTAssertNil(loaded.operations.first?.lastErrorCode)
+        XCTAssertNil(loaded.operations.first?.lastErrorStatus)
+        XCTAssertNil(loaded.operations.first?.manualRecoveryVerified)
+        XCTAssertNil(loaded.operations.first?.manualRecoverySessionType)
+        XCTAssertNil(loaded.operations.first?.manualRecoveryForDate)
+    }
 }

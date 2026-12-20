@@ -24,6 +24,11 @@ watch relay error-fidelity/conflict and live-relay gating/revocation fixes (auto
 verification, 2026-12-19). See the [offline execution guide](docs/technical/OFFLINE-EXECUTION.md)
 and the [device acceptance records](DEVICE-ACCEPTANCE.md).
 
+Manual-workout recovery for a definitively refused offline start (umbrella issue #6) is
+implemented on the iOS side: Today offers to save the captured group as a manual workout
+or discard exactly that group, and nothing is sent until the save is confirmed. See the
+[offline execution guide](docs/technical/OFFLINE-EXECUTION.md).
+
 The A1c `AppModel` offline/sync coordinator decomposition (#22, #25–#31) is complete
 (2026-12-19); `AppModel` remains the `ObservableObject` facade and state host, and the
 structural budget guard runs in `scripts/ci.sh`.

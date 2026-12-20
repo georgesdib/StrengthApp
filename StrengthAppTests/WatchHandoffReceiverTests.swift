@@ -325,7 +325,7 @@ final class WatchHandoffReceiverTests: XCTestCase {
         let harness = HandoffCoordinatorHarness(server: server)
         defer { harness.cleanUp() }
         var holdCalls = 0
-        harness.coordinator.holdHandoffOperation = { _, _ in
+        harness.coordinator.holdHandoffOperation = { _, _, _ in
             holdCalls += 1
             return .declined
         }
@@ -375,7 +375,7 @@ final class WatchHandoffReceiverTests: XCTestCase {
         let harness = HandoffCoordinatorHarness(server: server)
         defer { harness.cleanUp() }
         var holdCalls = 0
-        harness.coordinator.holdHandoffOperation = { _, _ in
+        harness.coordinator.holdHandoffOperation = { _, _, _ in
             holdCalls += 1
             return .declined
         }

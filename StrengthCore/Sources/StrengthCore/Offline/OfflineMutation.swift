@@ -134,7 +134,8 @@ public enum OfflineWorkoutProjection {
             var forms = (workout.forms ?? []).filter { $0.exerciseId != body.exerciseId }
             forms.append(form)
             return workout.replacingPreservingProvenance(forms: forms)
-        case .start, .executionChange, .executionEvents, .completeWorkout, .abandon:
+        case .start, .executionChange, .executionEvents, .completeWorkout, .abandon,
+             .manualCompletion:
             return workout
         }
     }

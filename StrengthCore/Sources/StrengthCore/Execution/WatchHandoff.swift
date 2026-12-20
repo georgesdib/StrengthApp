@@ -142,7 +142,9 @@ public extension WatchHandoffOperation {
         case .abandon:
             relayOperation = .abandon
             payload = nil
-        case .executionChange:
+        case .executionChange, .manualCompletion:
+            // Phone-authored work has no handoff representation: a plan change is the
+            // phone's, and a manual save is confirmed and sent by the phone alone.
             return nil
         }
         return WatchHandoffOperation(

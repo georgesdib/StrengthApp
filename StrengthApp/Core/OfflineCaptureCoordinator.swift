@@ -272,7 +272,8 @@ final class OfflineCaptureCoordinator: ObservableObject, CredentialCaptureBridgi
         error: String? = nil,
         status: Int? = nil,
         code: String? = nil,
-        attemptedAt: Date? = nil
+        attemptedAt: Date? = nil,
+        manualRecoveryVerified: Bool? = nil
     ) throws -> OfflineCapture {
         try publish(offlineStore.updateState(
             operationId: operationId,
@@ -280,7 +281,8 @@ final class OfflineCaptureCoordinator: ObservableObject, CredentialCaptureBridgi
             error: error,
             status: status,
             code: code,
-            attemptedAt: attemptedAt
+            attemptedAt: attemptedAt,
+            manualRecoveryVerified: manualRecoveryVerified
         ))
     }
 

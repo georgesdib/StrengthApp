@@ -7,6 +7,9 @@ struct TodayView: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var offline: OfflineCaptureCoordinator
     @ObservedObject private var mutations: PendingMutationCoordinator
+    /// The manual-save offer for a definitively refused start group (issue #6); the drain
+    /// coordinator owns it so `AppModel` does not grow.
+    @ObservedObject private var drain: OfflineDrainCoordinator
     @State private var lastIssueKey: String?
     @State private var lastIssueIllnessRecovery: Bool?
     @State private var lastIssueIllnessAck: Bool?
@@ -23,6 +26,7 @@ struct TodayView: View {
     @State private var showingReview = false
     @State private var startAfterReview = false
     @State private var confirmingDiscardOffline = false
+    @State private var confirmingDiscardManualSave = false
     @State private var showingActiveWorkoutFromIntent = false
     /// Starting an episode changes the plan flow until the athlete ends it, so a stray tap must
     /// not do it. The confirmation lives on the button, next to the action it guards.
@@ -32,6 +36,7 @@ struct TodayView: View {
         _model = ObservedObject(wrappedValue: model)
         _offline = ObservedObject(wrappedValue: model.offline)
         _mutations = ObservedObject(wrappedValue: model.mutations)
+        _drain = ObservedObject(wrappedValue: model.drain)
     }
 
     var body: some View {
@@ -252,16 +257,21 @@ struct TodayView: View {
                             }
 
                         case .prescriptionUnavailable(let reason):
-                            Text(reason)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Button("Refresh server state") {
-                                Task {
-                                    await model.refresh()
-                                    model.clearRecoveryIssue()
+                            // The manual-save section below explains an eligible refusal
+                            // and the choice; this duplicate recovery section is suppressed
+                            // while that offer is derived (issue #6).
+                            if drain.manualSaveOffer == nil || offline.isQuarantined {
+                                Text(reason)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                Button("Refresh server state") {
+                                    Task {
+                                        await model.refresh()
+                                        model.clearRecoveryIssue()
+                                    }
                                 }
+                                Button("Dismiss") { model.clearRecoveryIssue() }
                             }
-                            Button("Dismiss") { model.clearRecoveryIssue() }
                         }
                     }
                 }
@@ -317,6 +327,12 @@ struct TodayView: View {
                 }
 
                 referenceSection(model)
+
+                if let offer = drain.manualSaveOffer, !offline.isQuarantined {
+                    Section("Save this workout?") {
+                        manualSaveContent(offer)
+                    }
+                }
 
                 if offline.hasPendingCapture {
                     Section("Offline capture") {
@@ -461,6 +477,9 @@ struct TodayView: View {
                 }
             }
             .refreshable { await model.manualRefresh() }
+            .onAppear {
+                drain.refreshManualSaveOffer()
+            }
             .task {
                 if model.today == nil {
                     await model.refresh()
@@ -490,6 +509,14 @@ struct TodayView: View {
                     startAfterReview = true
                     showingReview = false
                 }
+            }
+            .alert("Discard this workout?", isPresented: $confirmingDiscardManualSave) {
+                Button("Discard workout", role: .destructive) {
+                    Task { _ = await drain.declineManualSave() }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Only this workout's captured work will be removed. Nothing unsent will reach the server, and other queued work is untouched.")
             }
             .alert("Discard all offline capture?", isPresented: $confirmingDiscardOffline) {
                 Button("Discard", role: .destructive) {
@@ -575,6 +602,102 @@ struct TodayView: View {
                 }
             }
         }
+    }
+
+    /// The manual-save offer for a workout whose start the server definitively refused
+    /// (issue #6): why it could not start, exactly what confirming would save, and the
+    /// choice. Nothing is sent until Save is tapped. Rows are leading-aligned text that
+    /// wraps, so the section reads the same in portrait and landscape.
+    @ViewBuilder
+    private func manualSaveContent(_ offer: ManualSaveOffer) -> some View {
+        let summary = offer.summary
+        VStack(alignment: .leading, spacing: 6) {
+            Label(
+                "This workout could not be started on the server.",
+                systemImage: "exclamationmark.triangle"
+            )
+            .foregroundStyle(.orange)
+            Text(summary.refusalReason)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Text(
+                "The work you recorded is saved on this iPhone. You can save it as a "
+                    + "manual workout, or discard just this workout."
+            )
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+        VStack(alignment: .leading, spacing: 4) {
+            if let dateLabel = summary.dateLabel {
+                LabeledContent("Date", value: dateLabel)
+            }
+            if let startedAt = summary.startedAt {
+                LabeledContent(
+                    "Started",
+                    value: startedAt.formatted(date: .omitted, time: .shortened)
+                )
+            }
+            if let endedAt = summary.endedAt {
+                LabeledContent(
+                    summary.endIsDerived ? "Last activity" : "Finished",
+                    value: endedAt.formatted(date: .omitted, time: .shortened)
+                )
+            }
+            if let duration = summary.durationMinutes {
+                LabeledContent("Duration", value: "\(Int(duration.rounded())) min")
+            }
+            if let sessionRpe = summary.sessionRpe {
+                LabeledContent(
+                    "Session RPE",
+                    value: sessionRpe.formatted(.number.precision(.fractionLength(0...1)))
+                )
+            }
+            if !summary.originLabels.isEmpty {
+                LabeledContent(
+                    "Recorded on", value: summary.originLabels.joined(separator: " and ")
+                )
+            }
+        }
+        .font(.subheadline)
+        ForEach(summary.exercises) { exercise in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(exercise.displayName)
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                ForEach(Array(exercise.setLines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        ForEach(summary.formLines, id: \.self) { line in
+            Text(line)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        ForEach(summary.warnings, id: \.self) { warning in
+            Label(warning, systemImage: "exclamationmark.circle")
+                .font(.footnote)
+                .foregroundStyle(.orange)
+        }
+        Button {
+            Task { _ = await drain.confirmManualSave() }
+        } label: {
+            Text("Save as manual workout")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(model.isSaving || offline.isSyncing)
+        .accessibilityIdentifier("manual-save-confirm")
+        Button("Discard workout", role: .destructive) {
+            confirmingDiscardManualSave = true
+        }
+        .disabled(model.isSaving)
+        .accessibilityIdentifier("manual-save-discard")
+        Text("Nothing is sent to the server until you tap Save as manual workout.")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
     }
 
     @ViewBuilder

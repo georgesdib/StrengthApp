@@ -16,6 +16,9 @@ public enum OfflineOperationKind: String, Codable, CaseIterable, Sendable {
     case rateForm
     case completeWorkout
     case abandon
+    /// The confirmed manual save of a group whose start the server definitively refused
+    /// (issue #6). Phone-only: the watch never authors it and the handoff never carries it.
+    case manualCompletion
 
     public var label: String {
         switch self {
@@ -28,6 +31,7 @@ public enum OfflineOperationKind: String, Codable, CaseIterable, Sendable {
         case .rateForm: return "Form rating"
         case .completeWorkout: return "Finish workout"
         case .abandon: return "Discard workout"
+        case .manualCompletion: return "Save as manual workout"
         }
     }
 }
@@ -52,6 +56,7 @@ public enum OfflineOperationBody: Codable, Equatable, Sendable {
     case rateForm(FormRatingRequest)
     case completeWorkout(CompleteWorkoutRequest)
     case abandon
+    case manualCompletion(ManualRecoveryRequest)
 
     public var kind: OfflineOperationKind {
         switch self {
@@ -64,6 +69,7 @@ public enum OfflineOperationBody: Codable, Equatable, Sendable {
         case .rateForm: return .rateForm
         case .completeWorkout: return .completeWorkout
         case .abandon: return .abandon
+        case .manualCompletion: return .manualCompletion
         }
     }
 }
@@ -104,6 +110,16 @@ public struct OfflineOperation: Codable, Equatable, Identifiable, Sendable {
     /// recreate the session the refusal cleared, so queued sets and Health are not stranded.
     /// Optional so older captures keep decoding.
     public var retryAdoptsStartReceipt: Bool?
+    /// Set on a conflicted `plan_consumed` start once verification proved the consuming
+    /// workout is not this execution, so the manual-save offer may be derived (issue #6).
+    /// Optional so older captures keep decoding; cleared whenever the entry leaves the
+    /// conflict state, so a retried start is verified afresh.
+    public var manualRecoveryVerified: Bool?
+    /// The refused plan's session type and date, preserved on the start when its refusal
+    /// retired the cached plan and active workout they came from (issue #6), so the
+    /// manual-save request and summary still carry them after a relaunch.
+    public var manualRecoverySessionType: String?
+    public var manualRecoveryForDate: String?
 
     public var id: String { operationId }
     public var entryId: String { operationId }
@@ -135,7 +151,10 @@ public struct OfflineOperation: Codable, Equatable, Identifiable, Sendable {
         clockOffsetSeconds: Double? = nil,
         planWatermark: Int? = nil,
         ackState: LedgerAckState? = nil,
-        retryAdoptsStartReceipt: Bool? = nil
+        retryAdoptsStartReceipt: Bool? = nil,
+        manualRecoveryVerified: Bool? = nil,
+        manualRecoverySessionType: String? = nil,
+        manualRecoveryForDate: String? = nil
     ) {
         self.operationId = operationId
         self.workoutId = workoutId
@@ -155,6 +174,9 @@ public struct OfflineOperation: Codable, Equatable, Identifiable, Sendable {
         self.planWatermark = planWatermark
         self.ackState = ackState ?? Self.ackState(for: state)
         self.retryAdoptsStartReceipt = retryAdoptsStartReceipt
+        self.manualRecoveryVerified = manualRecoveryVerified
+        self.manualRecoverySessionType = manualRecoverySessionType
+        self.manualRecoveryForDate = manualRecoveryForDate
     }
 
     public static func ackState(for state: OfflineOperationState) -> LedgerAckState {
@@ -788,6 +810,13 @@ public final class OfflineCaptureStore {
         case .completeWorkout:
             let operation = try Self.makeOperation(mutation, body: mutation.body)
             try Self.append(operation, to: &capture)
+        case .manualCompletion:
+            // The confirmed manual save replaces its refused group atomically in the
+            // drain coordinator; it is never recorded as a standalone mutation, because
+            // appending it beside the group would save the same work twice.
+            throw OfflineCaptureStoreError.invalidOperation(
+                "A manual save is queued by confirming the manual-save offer, not recorded directly."
+            )
         case .abandon:
             let operation = try Self.makeOperation(mutation, body: mutation.body)
             try Self.append(operation, to: &capture)
@@ -1143,7 +1172,8 @@ public final class OfflineCaptureStore {
         status: Int? = nil,
         code: String? = nil,
         attemptedAt: Date? = nil,
-        retryAdoptsStartReceipt: Bool? = nil
+        retryAdoptsStartReceipt: Bool? = nil,
+        manualRecoveryVerified: Bool? = nil
     ) throws -> OfflineCapture {
         lock.lock()
         defer { lock.unlock() }
@@ -1163,6 +1193,13 @@ public final class OfflineCaptureStore {
         }
         if let retryAdoptsStartReceipt {
             capture.operations[index].retryAdoptsStartReceipt = retryAdoptsStartReceipt
+        }
+        if let manualRecoveryVerified {
+            capture.operations[index].manualRecoveryVerified = manualRecoveryVerified
+        } else if state != .conflict {
+            // Leaving the conflict state (a retry, a settle) voids the verification: a
+            // later refusal must be verified again before any offer is derived.
+            capture.operations[index].manualRecoveryVerified = nil
         }
         try saveUnlocked(capture)
         return try loadUnlocked()

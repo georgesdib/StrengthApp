@@ -427,7 +427,7 @@ final class WatchHandoffInbox {
         case .rateForm:
             localFormId = nextLocalFormId(in: capture)
         case .start, .updateSet, .removeSet, .executionEvents, .completeWorkout, .abandon,
-             .executionChange:
+             .executionChange, .manualCompletion:
             break
         }
         guard var entry = operation.outboxOperation(

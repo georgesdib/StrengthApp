@@ -1207,6 +1207,28 @@ public final class IOSAPIClient {
         )
     }
 
+    /// Store or clear one exercise's persistent setup note. The write is journaled with its
+    /// idempotency key so an offline save replays without changing its body or identity.
+    public func updateExerciseNote(
+        exerciseId: String,
+        note: String,
+        session: IOSSession,
+        idempotencyKey: String = UUID().uuidString.lowercased(),
+        journaling: Bool = true,
+        preservedPairingDeviceId: String? = nil
+    ) async throws -> ExerciseNoteResponse {
+        try await post(
+            path: "api/ios/v1/exercises/\(exerciseId)/note",
+            body: ExerciseNoteRequest(note: note),
+            kind: .exerciseNote,
+            targetId: exerciseId,
+            session: session,
+            idempotencyKey: idempotencyKey,
+            journaling: journaling,
+            preservedPairingDeviceId: preservedPairingDeviceId
+        )
+    }
+
     public func exerciseHistory(
         exerciseId: String,
         limit: Int,

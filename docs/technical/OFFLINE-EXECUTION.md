@@ -51,6 +51,8 @@ retried after the next unlock.
 The phone also has display caches that keep pickers usable offline:
 `StrengthApp/exercise-catalogue.json` (the exercise picker list) and
 `StrengthApp/exercise-references.json` (the exercise library/reference bundle).
+`StrengthApp/exercise-notes.json` holds acknowledged exercise setup notes keyed by server
+identity, so a saved note remains visible even when the reference bundle has no entry yet.
 They are display and selection aids, not training authority, and are scoped to one
 server identity. A plan's load catalogue comes from the issued plan itself and is
 stored in the capture.
@@ -148,6 +150,10 @@ while a pass is running, the loop takes one more pass after the current one.
 1. If the legacy `pending-mutations.json` journal has entries (older requests
    whose outcome was not acknowledged), replay those first, before the execution
    ledger.
+   Exercise setup-note writes use that same journal with kind `exerciseNote`;
+   they are replayed through `POST /api/ios/v1/exercises/<id>/note` and are not
+   tied to an active workout, so finishing or discarding the workout does not
+   discard them.
 2. Re-read `offline-capture.json`. A background watch-handoff receiver can append
    to the same file while no `AppModel` exists; the drain must not decide from a
    stale in-memory copy.
@@ -469,6 +475,7 @@ if one ever arrives. Instead:
 | `StrengthApp/Core/CredentialCoordinator.swift` | Credential revocation, explicit/401 forget/restore ordering and journal preservation; its capture bridge is wired to `OfflineCaptureCoordinator`. |
 | `StrengthApp/Core/WatchHandoffCoordinator.swift` | Durable watch handoff receiver and outbox ownership, revoked-watch quarantine, attempt marking, watch status reconciliation, pending-device reporting and execution push; it holds no store and publishes no state. |
 | `StrengthApp/Core/ExerciseCatalogueCache.swift`, `ExerciseReferenceCache.swift` | Offline picker/source caches keyed by server identity. |
+| `StrengthApp/Core/ExerciseNoteCache.swift` | Acknowledged exercise setup-note cache keyed by server identity; pending note saves stay in the mutation journal. |
 
 ### Coordinator ownership after A1c #31
 

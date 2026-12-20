@@ -65,6 +65,14 @@ and the drain scheduling, and supplies `PendingMutationCoordinatorHosting`. `Tod
 `ActiveWorkoutView`, `ExerciseWorkoutView` and `PrescriptionPreviewView` observe `model.mutations`
 directly; intents and tests use the read-only AppModel facades.
 
+**Exercise setup notes (2026-12-20).** `PendingMutationCoordinator` also owns the published
+`exerciseNotes` map, the `exerciseNote(for:)` / `refreshExerciseNotes()` readers and the
+`saveExerciseNote(exerciseId:note:)` local-first action. Views that show notes observe
+`model.mutations` directly; `AppModel` gains no note state or methods, preserving the facade
+budget. Acknowledged notes are cached by `ExerciseNoteCache` beside the reference bundle, while
+pending writes use the mutation journal's `exerciseNote` kind and are independent of the workout
+capture store.
+
 **As landed in #30:** `WatchHandoffCoordinator` owns the durable watch handoff receiver and
 per-kind hold paths, outbox provenance/attempt marking, revoked-watch quarantine, watch status
 reconciliation, pending-device reporting and execution push. It holds no `OfflineCaptureStore`,

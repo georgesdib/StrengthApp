@@ -3799,6 +3799,77 @@ final class Phase2AppModelTests: XCTestCase {
         XCTAssertNil(trainingBody?["illness_recovery"])
     }
 
+    /// A blackholed setup-note save stays visible locally, journals its exact body, and replays
+    /// to the server once the connection returns without touching the workout outbox.
+    func testQueuedExerciseNoteSavesOptimisticallyAndReplays() async throws {
+        let journalURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("note-journal-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        let journal = MutationJournal(fileURL: journalURL)
+        let cacheDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("note-cache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheDirectory) }
+        let referenceCache = ExerciseReferenceCache(
+            fileURL: cacheDirectory.appendingPathComponent("exercise-references.json")
+        )
+        var offline = true
+        var requestBodies: [[String: Any]] = []
+        var requestKeys: [String] = []
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/exercises/competition_squat/note":
+                if offline { throw URLError(.notConnectedToInternet) }
+                requestKeys.append(
+                    request.value(forHTTPHeaderField: "Idempotency-Key") ?? ""
+                )
+                requestBodies.append(
+                    request.httpBody.flatMap {
+                        try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+                    } ?? [:]
+                )
+                return (200, Data("""
+                {"exercise_id":"competition_squat","note":"rack pin 7",
+                 "updated_at":"2026-12-20T12:00:00.000+00:00"}
+                """.utf8))
+            case "/api/ios/v1/bootstrap":
+                return (200, Data(Fixtures.bootstrapPhase2.utf8))
+            case "/api/ios/v1/today":
+                return (200, Data(Fixtures.today.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let (model, defaults, suite, _) = pairedModel(
+            transport: transport,
+            journal: journal,
+            exerciseReferenceCache: referenceCache
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await model.onLaunch()
+
+        let outcome = await model.mutations.saveExerciseNote(
+            exerciseId: "competition_squat", note: "  rack pin 7  "
+        )
+        XCTAssertEqual(outcome, .queued)
+        XCTAssertEqual(
+            model.mutations.exerciseNote(for: "competition_squat"), "rack pin 7"
+        )
+        XCTAssertEqual(model.pendingMutations.map(\.kind), [.exerciseNote])
+        XCTAssertTrue(model.pendingOfflineOperations.isEmpty)
+
+        offline = false
+        await model.recoverPendingMutations()
+
+        XCTAssertEqual(requestBodies.count, 1)
+        XCTAssertEqual(requestBodies.first?["note"] as? String, "rack pin 7")
+        XCTAssertEqual(requestKeys.count, 1)
+        XCTAssertFalse(requestKeys.first?.isEmpty ?? true)
+        XCTAssertTrue(model.pendingMutations.isEmpty)
+        XCTAssertEqual(
+            model.mutations.exerciseNote(for: "competition_squat"), "rack pin 7"
+        )
+    }
+
     /// A queued illness write is replayed like any other mutation. It used to have no replay
     /// case, which both broke the build's exhaustive switch and would have stranded the entry,
     /// blocking every later write.

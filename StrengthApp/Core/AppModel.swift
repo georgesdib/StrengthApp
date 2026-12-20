@@ -516,7 +516,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             client: apiClient,
             pairedStore: store,
             offline: offlineCoordinator,
-            watchPairing: watchPairing
+            watchPairing: watchPairing, referenceCache: exerciseReferenceCache
         )
         let handoffCoordinator = WatchHandoffCoordinator(
             client: apiClient,
@@ -4253,8 +4253,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         history: ExerciseHistoryResponse? = nil
     ) {
         guard let serverId = referenceServerId else { return }
-        guard var bundle = referenceBundle
-            ?? exerciseReferenceCache.load(serverId: serverId)?.bundle,
+        // Read the disk copy first: the pending-mutation coordinator writes acknowledged setup
+        // notes into that same cache, and a stale in-memory bundle must not overwrite them.
+        guard var bundle = exerciseReferenceCache.load(serverId: serverId)?.bundle
+            ?? referenceBundle,
             let existing = bundle.entries[exerciseId] else { return }
         bundle.entries[exerciseId] = ReferenceBundleEntry(
             detail: detail ?? existing.detail,

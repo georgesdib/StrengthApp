@@ -32,6 +32,8 @@ struct ExerciseWorkoutView: View {
     @State private var activeLocalSetID: String?
     @State private var showingEndExercise = false
     @State private var endError: String?
+    @State private var showingNoteEditor = false
+    @State private var noteSaveStatus: String?
     /// The instant the log sheet's first edit marked the end of this set. The rest starts there
     /// (so the entry itself is rest) and is finalised by the save.
     @State private var provisionalRestAnchor: Date?
@@ -55,6 +57,8 @@ struct ExerciseWorkoutView: View {
     }
 
     private var workout: WorkoutDetail? { model.activeWorkout }
+
+    private var setupNote: String { mutations.exerciseNote(for: exerciseId) }
 
     private var item: PrescriptionItem? {
         guard let workout, let planIndex,
@@ -182,6 +186,27 @@ struct ExerciseWorkoutView: View {
 
             Section("Exercise") {
                 LabeledContent("Exercise", value: Self.label(exerciseId))
+                if !setupNote.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Setup note")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(setupNote)
+                            .font(.subheadline)
+                    }
+                    .accessibilityIdentifier("exercise-note")
+                }
+                Button(setupNote.isEmpty ? "Add setup note" : "Edit setup note") {
+                    noteSaveStatus = nil
+                    showingNoteEditor = true
+                }
+                .accessibilityIdentifier("exercise-note-edit")
+                if let noteSaveStatus {
+                    Text(noteSaveStatus)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("exercise-note-status")
+                }
                 if let item {
                     LabeledContent("Target", value: String(plannedSets) + " × " + targetRepsLabel + " · " + targetLoadLabel + " · " + targetEffortLabel + (isChangedRow ? "" : (item.velocityTargetLabel.map { " · target " + $0 } ?? "")))
                         .accessibilityIdentifier("exercise-target")
@@ -371,9 +396,14 @@ struct ExerciseWorkoutView: View {
                 drafts.drafts[draftKey] = initialDraft
             }
         }
+        .onChange(of: model.referenceCapture) { _, _ in
+            // A background reference download can bring a newer note for this exercise.
+            mutations.refreshExerciseNotes()
+        }
         .task(id: exerciseId) {
             // The history is read-only context for the set about to be logged; it is not plan
             // content and the server remains authoritative for it.
+            mutations.refreshExerciseNotes()
             await model.loadExerciseHistory(exerciseId: exerciseId, reset: true)
         }
         .sheet(isPresented: $showingEndExercise) {
@@ -406,6 +436,14 @@ struct ExerciseWorkoutView: View {
                 }
             ) { anchor in
                 Task { await saveSet(performedAt: anchor) }
+            }
+        }
+        .sheet(isPresented: $showingNoteEditor) {
+            ExerciseNoteEditorSheet(
+                exerciseLabel: Self.label(exerciseId),
+                initialNote: setupNote
+            ) { note in
+                await saveNote(note)
             }
         }
         .sheet(item: $editingSet) { set in
@@ -450,6 +488,22 @@ struct ExerciseWorkoutView: View {
                 secondaryButton: .cancel()
             )
         }
+    }
+
+    /// Save one setup note and keep the athlete informed when the phone queues it for sync.
+    private func saveNote(_ note: String) async -> ExerciseNoteSaveOutcome {
+        let outcome = await mutations.saveExerciseNote(
+            exerciseId: exerciseId, note: note
+        )
+        switch outcome {
+        case .saved:
+            noteSaveStatus = nil
+        case .queued:
+            noteSaveStatus = "Saved on this phone; it will sync when the server is reachable."
+        case .failed:
+            break
+        }
+        return outcome
     }
 
     /// The athlete's completed working sets for this exercise, newest first, so the target can be
@@ -1110,6 +1164,70 @@ private struct EndExerciseSheet: View {
                 }
             }
             .disabled(isSaving)
+        }
+    }
+}
+
+/// Edit one exercise's persistent setup note during a workout.
+private struct ExerciseNoteEditorSheet: View {
+    let exerciseLabel: String
+    let initialNote: String
+    let onSave: (String) async -> ExerciseNoteSaveOutcome
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var note: String = ""
+    @State private var error: String?
+    @State private var isSaving = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Note") {
+                    TextEditor(text: $note)
+                        .frame(minHeight: 120)
+                        .accessibilityIdentifier("exercise-note-editor")
+                        .disabled(isSaving)
+                }
+                if let error {
+                    Section {
+                        Text(error)
+                            .foregroundStyle(.red)
+                            .accessibilityIdentifier("exercise-note-error")
+                    }
+                }
+                Section {
+                    Text("This note is saved for every workout of \(exerciseLabel), for example a rack pin or seat height. Leave it blank to remove it.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Setup note")
+            .onAppear { note = initialNote }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        Task { await save() }
+                    }
+                    .accessibilityIdentifier("exercise-note-save")
+                    .disabled(isSaving)
+                }
+            }
+        }
+    }
+
+    private func save() async {
+        isSaving = true
+        defer { isSaving = false }
+        error = nil
+        switch await onSave(note) {
+        case .saved, .queued:
+            dismiss()
+        case .failed(let message):
+            error = message
         }
     }
 }

@@ -47,6 +47,24 @@ final class ExerciseReferenceCacheTests: XCTestCase {
 
         XCTAssertNil(cache.load(serverId: "server-a"))
     }
+
+    func testExerciseNoteCacheRoundTripsAndIsScopedToItsServer() throws {
+        let noteURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("exercise-notes-\(UUID().uuidString).json")
+        let noteCache = ExerciseNoteCache(fileURL: noteURL)
+        defer { noteCache.clear() }
+
+        try noteCache.save(
+            serverId: "server-a",
+            notes: ["competition_squat": "rack pin 7"]
+        )
+
+        XCTAssertEqual(
+            noteCache.load(serverId: "server-a"),
+            ["competition_squat": "rack pin 7"]
+        )
+        XCTAssertEqual(noteCache.load(serverId: "server-b"), [:])
+    }
 }
 
 /// The JSON the app decodes for these endpoints, built once here so the cache tests and the

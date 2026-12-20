@@ -137,6 +137,77 @@ final class OfflineCaptureTests: XCTestCase {
         XCTAssertEqual(finishBody.endedAt, "2026-11-08T10:42:00Z")
     }
 
+    /// #42 item 6: draining an old held finish must not clear a newer active workout.
+    func testAcknowledgeCompletionForOlderWorkoutKeepsNewerActiveWorkout() throws {
+        let newer = WorkoutDetail(
+            workoutId: "workout-2",
+            prescriptionId: nil,
+            forDate: "2026-11-09",
+            sessionType: "bench",
+            status: "in_progress",
+            plan: nil,
+            sets: [],
+            forms: [],
+            elapsedSeconds: 0,
+            sessionRpe: nil,
+            startedAt: "2026-11-09T10:00:00Z"
+        )
+        let staleFinish = OfflineOperation(
+            operationId: "op-stale-finish",
+            workoutId: "workout-1",
+            body: .completeWorkout(
+                CompleteWorkoutRequest(
+                    sessionRpe: 7, notRecorded: false, durationMin: 42, notes: nil
+                )
+            ),
+            createdAt: clock
+        )
+        try store.save(OfflineCapture(
+            activeWorkout: newer,
+            operations: [staleFinish],
+            updatedAt: clock,
+            removedServerSetIds: [9],
+            localSetMappings: ["-1": 9]
+        ))
+
+        let loaded = try store.acknowledgeCompletion("op-stale-finish")
+
+        XCTAssertTrue(loaded.operations.isEmpty, "the acknowledged finish is removed")
+        XCTAssertEqual(
+            loaded.activeWorkout?.workoutId, "workout-2",
+            "the newer active workout snapshot survives the stale finish drain"
+        )
+        XCTAssertEqual(loaded.removedServerSetIds, [9])
+        XCTAssertEqual(loaded.localSetMappings, ["-1": 9])
+    }
+
+    func testAcknowledgeCompletionForActiveWorkoutStillClearsIt() throws {
+        let finish = OfflineOperation(
+            operationId: "op-finish",
+            workoutId: "workout-1",
+            body: .completeWorkout(
+                CompleteWorkoutRequest(
+                    sessionRpe: 7, notRecorded: false, durationMin: 42, notes: nil
+                )
+            ),
+            createdAt: clock
+        )
+        try store.save(OfflineCapture(
+            activeWorkout: workout(),
+            operations: [finish],
+            updatedAt: clock,
+            removedServerSetIds: [9],
+            localSetMappings: ["-1": 9]
+        ))
+
+        let loaded = try store.acknowledgeCompletion("op-finish")
+
+        XCTAssertTrue(loaded.operations.isEmpty)
+        XCTAssertNil(loaded.activeWorkout)
+        XCTAssertNil(loaded.removedServerSetIds)
+        XCTAssertNil(loaded.localSetMappings)
+    }
+
     func testCannotSwitchActiveWorkoutWithQueuedOperations() throws {
         _ = try store.setActiveWorkout(workout())
         _ = try store.record(addOperation(id: "op-queued"))

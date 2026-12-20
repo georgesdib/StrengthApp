@@ -1660,7 +1660,7 @@ final class WatchPairingCoordinator: ObservableObject {
               ) else {
             return operation
         }
-        body = body.withOriginDeviceId(deviceID)
+        body = body.withOriginDeviceId(body.originDeviceId ?? deviceID)
         if let originalIndex = body.setIndex {
             if let remembered = rememberedHandoffAddSetIndex(
                 operationId: operation.operationId,
@@ -2033,7 +2033,8 @@ final class WatchPairingCoordinator: ObservableObject {
         return relaySuccess(request, payload: coders.encode(value))
     }
 
-    /// Relays a set the watch captured. The phone commits it, stamps the origin device, and
+    /// Relays a set the watch captured. The phone commits it, fills in the origin device only
+    /// when the body does not already carry one, and
     /// merges the requested index against the phone's known sets before sending; the relayed
     /// response then seeds the local-to-server set id map for the execution events that follow.
     private func relayAddSet(
@@ -2046,8 +2047,13 @@ final class WatchPairingCoordinator: ObservableObject {
             throw APIError.http(status: 400, message: "set relay is incomplete", fields: [:])
         }
         var body = try coders.payload(AddSetRequest.self, from: request)
-        // The watch captured it; the phone remains the authenticated committer.
-        body = body.withOriginDeviceId(request.deviceID)
+        // The watch captured it; the phone remains the authenticated committer. A body that
+        // already names its origin keeps it: request.deviceID is the current session's device,
+        // so re-stamping a set captured before a re-pair would resend the same idempotency key
+        // with a different body and earn an idempotency_conflict instead of the stored receipt
+        // (#42 item 5). Only fill the origin in when the body omitted it.
+        let originDeviceId = body.originDeviceId ?? request.deviceID
+        body = body.withOriginDeviceId(originDeviceId)
         if let remembered = rememberedHandoffAddSetIndex(
                operationId: key, workoutId: workoutId
            ),
@@ -2061,7 +2067,7 @@ final class WatchPairingCoordinator: ObservableObject {
                 return (set.exerciseId, value)
             }
             let provisional = ProvisionalSet(
-                deviceId: request.deviceID ?? "watch",
+                deviceId: originDeviceId ?? "watch",
                 localSetId: key,
                 exerciseId: body.exerciseId,
                 setIndex: index,
@@ -2102,12 +2108,12 @@ final class WatchPairingCoordinator: ObservableObject {
         }
         if let setId = AddSetTargetResolver.serverSetID(
             for: body,
-            originDeviceId: request.deviceID,
+            originDeviceId: originDeviceId,
             in: value,
             knownServerSetIDs: knownServerSetIDs,
             mappedSetIDs: localSetMap.serverSetIDs
         ) {
-            recordSetID(deviceId: request.deviceID, localSetId: key, setId: setId)
+            recordSetID(deviceId: originDeviceId, localSetId: key, setId: setId)
         }
         if handoff == nil || shouldAdoptRelayedWorkout(value, operation: .addSet) {
             onRelayedWorkout?(value)

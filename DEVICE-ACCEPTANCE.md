@@ -11,7 +11,7 @@ Split on 2026-11-21; no record content was changed.
 | Record | Status | File |
 |---|---|---|
 | Phase 1 | Completed 2026-11-07 | [01-phase-1.md](docs/acceptance/device/01-phase-1.md) |
-| Phase 2 | Completed 2026-11-07 | [02-phase-2.md](docs/acceptance/device/02-phase-2.md) |
+| Phase 2 | Completed 2026-11-07; remaining prescription-gate sign-off owner-confirmed 2026-12-20 | [02-phase-2.md](docs/acceptance/device/02-phase-2.md) |
 | Phase 3A | Complete | [03-phase-3a.md](docs/acceptance/device/03-phase-3a.md) |
 | Phase 4 offline | Complete | [04-phase-4-offline.md](docs/acceptance/device/04-phase-4-offline.md) |
 | INT-7 Siri and App Intents | Complete, owner-confirmed 2026-11-15 | [05-int-7-siri.md](docs/acceptance/device/05-int-7-siri.md) |
@@ -28,8 +28,8 @@ Split on 2026-11-21; no record content was changed.
 | Readiness registry | **Historical** — feature removed from the client; owner waived physical acceptance 2026-11-25 | [15-readiness-registry.md](docs/acceptance/device/15-readiness-registry.md) |
 | INT-14 model estimates | **Closed 2026-12-01 by owner decision** — no device run; automated and simulator coverage only; no further acceptance planned | [16-int-14-model-estimates.md](docs/acceptance/device/16-int-14-model-estimates.md) |
 | INT-9 Siri AI | **Closed 2026-12-05.** Manual and Siri-spoken cases owner-confirmed 2026-12-05; merge to `development` approved 2026-12-05; physical automated run passed (canonical gate 6/6); clean-checkout build verified; watchOS 27.3 uplift applied, CI green on the 27.3 watch simulator, installed on the phone and the 27.3 watch, and watch Siri phrases re-verified | [17-int-9-siri-ai.md](docs/acceptance/device/17-int-9-siri-ai.md) |
-| Watch adoption, entry-time rest, exercise history and device-owned HealthKit write | Implemented 2026-12-07; focused tests and both builds pass; physical iPhone + Apple Watch acceptance pending | [18-watch-adoption-rest-healthkit.md](docs/acceptance/device/18-watch-adoption-rest-healthkit.md) |
+| Watch adoption, entry-time rest, exercise history and device-owned HealthKit write | Implemented 2026-12-07; focused tests and both builds pass; physical iPhone + Apple Watch acceptance owner-confirmed 2026-12-20 (including the HomeKit scene) | [18-watch-adoption-rest-healthkit.md](docs/acceptance/device/18-watch-adoption-rest-healthkit.md) |
 | Scheduled deload standing indicator, decisions and postponement | Owner-confirmed 2026-12-12; device/build identifiers not recorded | [19-scheduled-deload.md](docs/acceptance/device/19-scheduled-deload.md) |
-| Watch set sync, workout-card diagnosis, rest alert and finish questions | Owner-confirmed 2026-12-13 after the visit and form-rating build; device/build identifiers not recorded; two edge cases not separately exercised | [20-watch-set-sync-and-finish-questions.md](docs/acceptance/device/20-watch-set-sync-and-finish-questions.md) |
-| Offline execution reliability (WP6) | Closed by owner decision 2026-12-18; connected mixed iPhone + Apple Watch scenario physically validated 2026-12-20; other §7 scenarios not itemised | [21-offline-execution-reliability.md](docs/acceptance/device/21-offline-execution-reliability.md) |
+| Watch set sync, workout-card diagnosis, rest alert and finish questions | Owner-confirmed 2026-12-13 after the visit and form-rating build; all remaining physical checklist items owner-confirmed 2026-12-20; device/build identifiers not recorded | [20-watch-set-sync-and-finish-questions.md](docs/acceptance/device/20-watch-set-sync-and-finish-questions.md) |
+| Offline execution reliability (WP6) | Closed by owner decision 2026-12-18; full physical-device acceptance owner-confirmed 2026-12-20; no itemised per-scenario results recorded | [21-offline-execution-reliability.md](docs/acceptance/device/21-offline-execution-reliability.md) |
 | Credential wipe, offline preservation and preserved replay | Automated simulator verification 2026-12-19; physical-device pass owner-confirmed 2026-12-19; no itemised scenario results recorded | [22-credential-wipe-offline-work.md](docs/acceptance/device/22-credential-wipe-offline-work.md) |

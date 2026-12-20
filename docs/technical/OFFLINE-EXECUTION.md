@@ -440,8 +440,8 @@ if one ever arrives. Instead:
 - Watch-authored new exercise additions are phone-only.
 - Durable handoff delivery timing is controlled by WatchConnectivity/the OS and
   does not require the phone to be reachable at capture time. Physical-device
-  acceptance of the handoff scenarios is still tracked separately from the green
-  automated matrix.
+  acceptance of the handoff scenarios was owner-confirmed 2026-12-20
+  ([record 21](../acceptance/device/21-offline-execution-reliability.md)).
 - A queued operation is never aged out; only an acknowledgement or deliberate
   discard removes it. A full queue (256) refuses a new write after one flush
   attempt.
@@ -542,7 +542,8 @@ the reviews/tests behind it. The automated coverage lives mainly in
 `OfflineRecoveryTests`, `WatchOfflineDetailTests`, `WatchExecutionCoreTests`,
 `Phase2ClientTests` and the `OfflineFaultMatrix*Tests` suites;
 physical-device acceptance is tracked in
-[`docs/acceptance/device/14-offline-execution.md`](../acceptance/device/14-offline-execution.md).
+[`docs/acceptance/device/14-offline-execution.md`](../acceptance/device/14-offline-execution.md)
+and [`docs/acceptance/device/21-offline-execution-reliability.md`](../acceptance/device/21-offline-execution-reliability.md).
 
 ## C1 — S0 client
 
@@ -994,8 +995,9 @@ and set identity are unchanged; the phone remains the only server committer.
   operation set; an older phone keeps the baseline set, so corrections/removals stay unsent rather
   than lost and abandon falls back to the live relay. The capture schema is version 3 with an
   in-place migration.
-- **Not yet covered.** Physical-device acceptance is WP6; the fault-injection harness and automated
-  matrix are recorded under WP5 below. On a mixed pair whose phone
+- **Physical-device acceptance.** The WP6 scenarios were owner-confirmed on 2026-12-20
+  ([record 21](../acceptance/device/21-offline-execution-reliability.md)); the fault-injection
+  harness and automated matrix are recorded under WP5 below. On a mixed pair whose phone
   predates WP4, corrections and removals remain queued until the phone is updated; a rejected
   correction/removal keeps its optimistic row until a later authoritative snapshot; a later server
   refusal of a held write remains the phone's to surface; and a late add-set for a completed
@@ -1403,30 +1405,32 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed
 2026-11-25 ([record](../acceptance/device/14-offline-execution.md)). The 2026-12-13 follow-up
-(P6 above, and the packages after it) is not covered by that closure.
+(P6 above, and the packages after it) is not covered by that closure; the offline execution
+reliability follow-up's WP6 physical-device acceptance was owner-confirmed on 2026-12-20
+([record 21](../acceptance/device/21-offline-execution-reliability.md)), while the separate §22
+checklist remains unrun and waived.
 The server is deployed at `34e7f29` and the app build is installed and user-tested (owner-confirmed 2026-11-25). Keep old app installs short-lived: they cannot request a new plan or substitute.
 
 **WP1/WP2 of the offline execution reliability follow-up (2026-12-17).** The durable handoff and
 phone receiver above are implemented in `StrengthApp` `818c9b4` and pass the MacBook client gate:
 both schemes built with zero compiler warnings, `scripts/ci.sh` ran 850 tests (4 known simulator
-skips, 0 failures). That is automated evidence only: the physical-device scenarios in the shared
-plan (§7/WP6) and the outstanding §22 device acceptance are not closed by it.
+skips, 0 failures). That was automated evidence only; the shared plan's §7/WP6 physical-device
+acceptance was later owner-confirmed on 2026-12-20.
 
 **WP4 full watch ledger coverage (2026-12-17, D-R8).** Corrections, removals, online start and
 abandon are ledger-first in `StrengthApp` `442ea59`; the MacBook client gate is green there at 914
-tests (4 known simulator skips, 0 failures) with zero compiler warnings. Automated evidence only:
-the physical-device scenarios and the outstanding §22 device acceptance remain WP6.
+tests (4 known simulator skips, 0 failures) with zero compiler warnings. Automated evidence only;
+the WP6 physical-device scenarios were later owner-confirmed 2026-12-20.
 
 **WP3 phone local-first write path (2026-12-17).** Every phone execution mutation above is
 ledger-first through one store entry point; the MacBook client gate is green at 918 tests (4 known
 simulator skips, 0 failures) with zero compiler warnings and both schemes built. Automated evidence
-only: the physical-device scenarios and the outstanding §22 device acceptance remain WP6.
+only; the WP6 physical-device scenarios were later owner-confirmed 2026-12-20.
 
 **WP5 fault-injection harness and automated matrix (2026-12-17).** The shared seams and the §7
 matrix above are implemented in `StrengthApp` `280f3ca`; the MacBook client gate is green there at
 939 tests (4 known simulator skips, 0 failures) with zero compiler warnings and both schemes built.
-Automated evidence only: the physical-device scenarios (WP6) and the outstanding §22 device
-acceptance remain open.
+Automated evidence only; the WP6 physical-device scenarios were later owner-confirmed 2026-12-20.
 
 Accepted limitations:
 
@@ -1436,7 +1440,8 @@ Accepted limitations:
   the durable handoff, the watch records first and hands work to the phone through a
   system-queued WatchConnectivity transfer; a queued operation no longer requires the phone to be
   reachable, or the watch app to be awake, at that instant. Delivery timing is controlled by the
-  OS and is not yet physically device-accepted.
+  OS; the physical-device acceptance was owner-confirmed 2026-12-20
+  ([record 21](../acceptance/device/21-offline-execution-reliability.md)).
 - The phone HealthKit save asks for workout write when the grant is undetermined. A denied or
   failed save leaves the server record intact and is shown in the session report and Settings.
 - The live relay still requires both apps active; it remains the fast path and the fallback when

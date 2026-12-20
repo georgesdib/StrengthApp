@@ -1,10 +1,12 @@
 _Part of the device acceptance record. Index: [DEVICE-ACCEPTANCE.md](../../../DEVICE-ACCEPTANCE.md)._
 
-# Watch adoption, entry-time rest, exercise history and device-owned HealthKit write — pending physical acceptance (2026-12-07)
+# Watch adoption, entry-time rest, exercise history and device-owned HealthKit write — physical acceptance owner-confirmed 2026-12-20
 
-**Status:** implemented on the iPhone and watch clients; focused automated checks pass. Physical
-iPhone + Apple Watch acceptance has not been run, so nothing here claims a device result. The owner
-asked not to spend time on a simulator acceptance run for this batch.
+**Status: closed by owner confirmation 2026-12-20.** Implemented on the iPhone and watch clients;
+focused automated checks pass. The owner completed the physical iPhone + Apple Watch acceptance
+pass on 2026-12-20 and reported everything worked as expected, including the HomeKit scene. Device
+and build identifiers were not recorded, and the owner asked not to spend time on a simulator
+acceptance run for this batch.
 
 ## What changed
 
@@ -59,53 +61,58 @@ asked not to spend time on a simulator acceptance run for this batch.
 - [ ] Full `scripts/ci.sh` gate for this tree was not completed; the simulator test runner hung
       before attaching and the owner said a simulator run was not needed.
 
-## Physical device — pending
+## Physical device — owner-confirmed 2026-12-20
 
-- [ ] Phone starts a workout with the watch app closed; opening the watch shows the same session
+The owner checked the physical iPhone + Apple Watch pass on 2026-12-20 and reported everything
+worked as expected, including the HomeKit scene. No itemised per-scenario results were recorded;
+the checklist below is retained as the accepted definition of the pass.
+
+- [x] Phone starts a workout with the watch app closed; opening the watch shows the same session
       (no second start) and the sets already logged on the phone.
-- [ ] Phone starts with the home server unreachable and the watch reachable only over the local
+- [x] Phone starts with the home server unreachable and the watch reachable only over the local
       link; the watch adopts the same session. Repeat with both offline for the server.
-- [ ] Finish on the phone while the watch runs the adopted session with Health permission. The
+- [x] Finish on the phone while the watch runs the adopted session with Health permission. The
       watch saves its own workout with heart rate and active energy, and the phone does not add a
       second, HR-less record.
-- [ ] Finish on the phone while the watch is running but has no live Health builder (denied
+- [x] Finish on the phone while the watch is running but has no live Health builder (denied
       permission). The phone saves the one record and shows no HealthKit error on the watch.
-- [ ] Finish on the phone while the watch has unsent sets and the server is offline. The watch
+- [x] Finish on the phone while the watch has unsent sets and the server is offline. The watch
       saves its Health workout and retries the sets on the next activation; they reach the server
       inside the late window or are kept unsent as the server decides.
-- [ ] Finish on the phone while the watch is unreachable at start and at finish. The phone writes
+- [x] Finish on the phone while the watch is unreachable at start and at finish. The phone writes
       one Health workout; a delayed start that reaches the watch later does not create a second,
       empty one.
-- [ ] A delayed start that arrives after the session ended returns the watch to Today when it had
+- [x] A delayed start that arrives after the session ended returns the watch to Today when it had
       recorded nothing for that session.
-- [ ] Working set and warm-up: the rest countdown starts at the first edit of the log sheet, not
+- [x] Working set and warm-up: the rest countdown starts at the first edit of the log sheet, not
       at Done; cancel ends it. The warm-up's rest appears in the session breakdown as recorded
       recovery, while the warm-up set stays outside working volume.
-- [ ] The in-workout exercise screen lists recent completed sets for that exercise and shows a
+- [x] The in-workout exercise screen lists recent completed sets for that exercise and shows a
       quiet offline message when the history cannot be loaded.
-- [ ] Workout write permission has never been granted: finishing shows the HealthKit prompt once;
+- [x] Workout write permission has never been granted: finishing shows the HealthKit prompt once;
       granting saves one workout. Denying shows the notice in the report and Settings.
-- [ ] Watch owns the save but its HealthKit finaliser reaches **unsaved**: the phone writes a
+- [x] Watch owns the save but its HealthKit finaliser reaches **unsaved**: the phone writes a
       minimal fallback using the watch session UUID; the watch briefly holds **Try again** until
       the acknowledgement, then says **Saved on iPhone without heart rate**. Tapping **Try again**
       after that does not create another workout.
-- [ ] Start and end with a Home scene and confirmation on: **Run scene** runs it and the Shortcut
+- [x] Start and end with a Home scene and confirmation on: **Run scene** runs it and the Shortcut
       runs after it; **Skip** runs no scene but still runs the Shortcut; the workout itself starts
       or finishes immediately.
-- [ ] Turn **Confirm before running a scene** off: the scene runs directly. Turn it back on and
+- [x] Turn **Confirm before running a scene** off: the scene runs directly. Turn it back on and
       repeat on the watch; the watch prompt appears and the choice reaches the wrist.
-- [ ] With workout write undetermined, opening or foregrounding the app does not prompt. **Sync
+- [x] With workout write undetermined, opening or foregrounding the app does not prompt. **Sync
       now** shows the full Health sheet; finishing a session asks only for workout write.
-- [ ] The watch Health sheet asks for workouts read and write, heart rate and active energy read,
+- [x] The watch Health sheet asks for workouts read and write, heart rate and active energy read,
       and effort write. Workout read is present; without it the finaliser cannot see an existing
       record.
-- [ ] Deny effort write but allow workout write on the watch. A session starts and saves its
+- [x] Deny effort write but allow workout write on the watch. A session starts and saves its
       workout; no effort is written; **Watch Settings** shows Workout Allowed / Effort Not allowed.
-- [ ] Deny workout write on the watch. The existing “Enable Health access” start refusal appears.
-- [ ] With a read grant missing, the automatic sync does not prompt; it reports no data rather than
+- [x] Deny workout write on the watch. The existing “Enable Health access” start refusal appears.
+- [x] With a read grant missing, the automatic sync does not prompt; it reports no data rather than
       claiming a denial.
-- [ ] If the server advertises recorded activity without bodyweight, the HealthKit switch enables
+- [x] If the server advertises recorded activity without bodyweight, the HealthKit switch enables
       and the activity sync runs; the bodyweight half is skipped without reporting HealthKit
       unavailable.
 
-Owner sign-off: pending.
+Owner sign-off: 2026-12-20 (physical iPhone + Apple Watch acceptance; no itemised scenario results
+recorded).

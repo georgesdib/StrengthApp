@@ -552,8 +552,8 @@ final class OfflineDrainCoordinator: ObservableObject {
             host.drainHostHandle(error)
             return
         case .keepPending, .notDefinitive:
-            // A permission refusal (or a failure that was not a server answer) says
-            // nothing about the plan: the start stays pending and no offer is derived.
+            // A transient refusal (or a failure that was not a server answer) says nothing
+            // about the plan: the start stays pending and no offer is derived.
             _ = try? offline.updateState(
                 operationId: start.operationId,
                 state: .pending,
@@ -637,7 +637,14 @@ final class OfflineDrainCoordinator: ObservableObject {
                     reason: "This prescription is no longer available. Refresh to load the current server state."
                 )
             }
-            await host.drainHostRefresh()
+            // Refresh the authoritative plan area only for the refusals that can change
+            // the server's current plan. The other eligible refusals already cleared the
+            // local plan, and refreshing there could re-issue a plan the server still
+            // reports ready after refusing to bind it.
+            if code == "plan_consumed" || code == "plan_expired"
+                || code == "plan_superseded" {
+                await host.drainHostRefresh()
+            }
             refreshManualSaveOffer()
             if manualSaveOffer?.startOperationId == start.operationId,
                case .prescriptionUnavailable = host.drainHostRecoveryIssue {

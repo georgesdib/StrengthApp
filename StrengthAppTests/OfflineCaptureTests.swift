@@ -455,6 +455,7 @@ final class OfflineCaptureTests: XCTestCase {
                 loadKg: 140,
                 reps: 3,
                 rir: 2,
+                velocityMps: nil,
                 setIndex: 1,
                 originDeviceId: "watch-1",
                 sourceOperationId: "op-add"

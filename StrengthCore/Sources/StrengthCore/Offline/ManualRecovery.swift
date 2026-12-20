@@ -297,8 +297,9 @@ public struct ManualRecoveryResponse: Decodable, Sendable {
 ///
 /// Only a definitive refusal that says the issued plan itself can no longer be started may
 /// offer a manual save. Authentication and permission refusals, transport and decoding
-/// failures, 5xx, 408 and 429, and every other code never offer: the work stays queued for
-/// its ordinary replay instead of being reclassified on a guess.
+/// failures, 5xx, 408 and 429, and every other code never offer: authentication and
+/// retryable refusals stay queued for their ordinary replay, and permission or other
+/// definitive refusals stay visible conflicts instead of being reclassified on a guess.
 public enum ManualRecoveryStartDisposition: Equatable, Sendable {
     /// The plan can never bind this start; offer the manual save.
     case offer
@@ -311,7 +312,7 @@ public enum ManualRecoveryStartDisposition: Equatable, Sendable {
     /// `GET` of the execution: 404 offers, 200 settles, anything else offers nothing and
     /// is rechecked on a later drain.
     case consumedUnverified
-    /// A transient or permission refusal (408, 429, 403): keep the start pending.
+    /// A transient refusal (408, 429): keep the start pending for a later retry.
     case keepPending
     /// Credential death; the ordinary authentication handling owns it.
     case authentication
@@ -373,7 +374,7 @@ public enum ManualRecoveryPolicy {
     ) -> ManualRecoveryStartDisposition {
         guard let api = error as? APIError else { return .notDefinitive }
         if api.isAuthenticationFailure { return .authentication }
-        if api.isPermissionFailure { return .keepPending }
+        if api.isPermissionFailure { return .conflictNoOffer }
         switch api {
         case .transport, .decoding, .journal, .invalidBaseURL, .invalidPairingCode,
              .invalidLabel:
@@ -381,7 +382,7 @@ public enum ManualRecoveryPolicy {
         case .unauthorized:
             return .authentication
         case .forbidden:
-            return .keepPending
+            return .conflictNoOffer
         case .http(let status, _, _):
             return disposition(status: status, code: nil, details: [:], executionId: executionId)
         case .server(let status, let code, _, _, let details):
@@ -400,7 +401,10 @@ public enum ManualRecoveryPolicy {
         executionId: String
     ) -> ManualRecoveryStartDisposition {
         if status == 401 { return .authentication }
-        if status == 403 || status == 408 || status == 429 { return .keepPending }
+        // A permission refusal is permanent: surface it as a conflict the athlete can act
+        // on, never as a manual-save offer and never as an endless pending retry.
+        if status == 403 { return .conflictNoOffer }
+        if status == 408 || status == 429 { return .keepPending }
         // A 5xx, or anything outside the definitive 4xx range, says nothing about whether
         // the plan can still bind; it must never produce an offer.
         guard (400..<500).contains(status), let code else {

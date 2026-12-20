@@ -424,12 +424,12 @@ final class ManualSaveOfferTests: XCTestCase {
             )),
             .authentication
         )
-        XCTAssertEqual(disposition(.forbidden), .keepPending)
+        XCTAssertEqual(disposition(.forbidden), .conflictNoOffer)
         XCTAssertEqual(
             disposition(.server(
                 status: 403, code: "not_phone", message: "no", fields: [:], details: [:]
             )),
-            .keepPending
+            .conflictNoOffer
         )
         XCTAssertEqual(
             disposition(.http(status: 408, message: "timeout", fields: [:])),
@@ -467,7 +467,7 @@ final class ManualSaveOfferTests: XCTestCase {
                 status: 403, code: "plan_expired", message: "no",
                 fields: [:], details: [:]
             )),
-            .keepPending
+            .conflictNoOffer
         )
     }
 

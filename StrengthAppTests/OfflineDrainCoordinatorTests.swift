@@ -826,13 +826,11 @@ final class OfflineDrainCoordinatorTests: XCTestCase {
         )
     }
 
-    /// A 408/429 or permission refusal keeps the start pending with its status and code,
-    /// and never offers.
-    func testRetryableAndPermissionStartRefusalsKeepStartPending() async throws {
+    /// A 408/429 refusal keeps the start pending with its status and code, and never offers.
+    func testRetryableStartRefusalsKeepStartPending() async throws {
         let cases: [(Int, String)] = [
             (408, #"{"error":"timeout","code":"request_timeout"}"#),
             (429, #"{"error":"slow down","code":"rate_limited"}"#),
-            (403, #"{"error":"not phone","code":"not_phone"}"#),
         ]
         for (status, body) in cases {
             let harness = try Harness(
@@ -850,6 +848,27 @@ final class OfflineDrainCoordinatorTests: XCTestCase {
             XCTAssertNotNil(stored.lastErrorCode, "\(status)")
             XCTAssertNil(harness.coordinator.manualSaveOffer, "\(status)")
         }
+    }
+
+    /// A permission refusal (403) keeps the start as a visible conflict with its status and
+    /// code and never offers a manual save.
+    func testPermissionStartRefusalConflictsWithoutOffer() async throws {
+        let harness = try Harness(
+            activeWorkout: workout(),
+            operations: [startOperation(), addSetOperation()],
+            handler: startRefusalHandler(
+                status: 403, body: #"{"error":"not phone","code":"not_phone"}"#
+            )
+        )
+        defer { harness.cleanUp() }
+
+        await harness.coordinator.syncOfflineCapture()
+
+        let stored = try XCTUnwrap(harness.offline.pendingOperations.first)
+        XCTAssertEqual(stored.state, .conflict)
+        XCTAssertEqual(stored.lastErrorStatus, 403)
+        XCTAssertEqual(stored.lastErrorCode, "not_phone")
+        XCTAssertNil(harness.coordinator.manualSaveOffer)
     }
 
     /// `plan_consumed` naming this execution settles the start; dependents replay

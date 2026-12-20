@@ -1885,10 +1885,11 @@ final class WatchPairingCoordinator: ObservableObject {
                         )
                     }
                 case .keepPending:
-                    // A 408/429 or permission refusal keeps the start pending on the
-                    // phone instead of conflicting it on the watch.
+                    // A 408/429 refusal keeps the start pending on the phone instead of
+                    // conflicting it on the watch.
                     refusal = nil
-                case .authentication, .conflictNoOffer, .notDefinitive:
+                case .authentication, .consumedByThisExecution, .conflictNoOffer,
+                     .notDefinitive:
                     refusal = nil
                 }
                 if disposition == .offer || disposition == .consumedByOtherWorkout

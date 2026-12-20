@@ -1412,8 +1412,9 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   with `GET .../execution` (404 offers, 200 settles, anything else offers nothing and is
   rechecked on a later drain). Authentication and permission refusals, transport and
   decoding failures, 5xx, 408 and 429, codeless refusals and every other code never
-  offer; 408/429 and permission refusals keep the start pending instead of conflicting
-  it. No offer is derived for a group holding an abandon or for a quarantined capture.
+  offer; 408/429 keep the start pending instead of conflicting it, while a permission
+  refusal remains a visible conflict with its status and code. No offer is derived for a
+  group holding an abandon or for a quarantined capture.
 - **The group is gated.** Dependent operations of an eligible (or still-unverified
   consumed) group stay pending and pristine — the drain skips them — until the athlete
   confirms or declines, instead of replaying into a workout the server never bound and

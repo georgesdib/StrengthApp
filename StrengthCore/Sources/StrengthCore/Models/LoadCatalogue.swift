@@ -376,8 +376,12 @@ public struct CachedIssuedPlan: Codable, Sendable {
         )
     }
 
+    /// Expiry is the server's `plan_expires_at` exactly as stamped — no local TTL is
+    /// added, and the stamp may fall past midnight for a late-evening plan. Parsed with
+    /// the fractional-second-tolerant server parser so the cache, the countdown and the
+    /// watch start gate all read the same instant.
     public var isExpired: Bool {
-        guard let date = ISO8601DateFormatter().date(from: expiresAt) else { return false }
+        guard let date = PlanExpiry.date(from: expiresAt) else { return false }
         return date < Date()
     }
 }
@@ -438,8 +442,12 @@ public struct WatchPlanCache: Codable, Sendable {
         WatchPlanMapper.summary(from: self)
     }
 
+    /// Expiry is the server's `plan_expires_at` exactly as stamped — no local TTL is
+    /// added, and the stamp may fall past midnight for a late-evening plan. Parsed with
+    /// the fractional-second-tolerant server parser so the cache, the countdown and the
+    /// watch start gate all read the same instant.
     public var isExpired: Bool {
-        guard let date = ISO8601DateFormatter().date(from: expiresAt) else { return false }
+        guard let date = PlanExpiry.date(from: expiresAt) else { return false }
         return date < Date()
     }
 }

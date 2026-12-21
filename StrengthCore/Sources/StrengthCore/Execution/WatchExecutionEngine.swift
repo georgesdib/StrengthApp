@@ -2711,6 +2711,9 @@ public final class WatchExecutionEngine {
             }
             clearConfirmedSetMapping(body.setId, from: &record)
         }
+        if detail?.attributionDropped != nil {
+            lastError = "The set was saved as extra work: the plan slot it named no longer matches."
+        }
         let isFinish = operation.kind == .completeWorkout
         if isFinish, var current = record, var finish = current.finish {
             let next = finishDeliveryState(for: ack)
@@ -3328,6 +3331,9 @@ public final class WatchExecutionEngine {
         }
         handedOffOperations.removeValue(forKey: claimedOperation.operationId)
         if let detail {
+            if detail.attributionDropped != nil {
+                lastError = "The set was saved as extra work: the plan slot it named no longer matches."
+            }
             switch claimedOperation.body {
             case .updateSet, .removeSet:
                 // A correction or removal reply is folded into the live view like a durable

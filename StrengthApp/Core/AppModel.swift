@@ -1396,11 +1396,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         watchPairing.onRelayedWorkout = { [weak self] workout in
             self?.adoptRelayedWorkout(workout)
         }
-        watchPairing.onAttributionDropped = { [weak self] in
-            self?.mutations.setMutationError(
-                "The set was saved as extra work: the plan slot it named no longer matches."
-            )
-        }
         watchPairing.onAuthenticationFailure = { [weak self] message in
             self?.credentials.forgetLocally(message: message)
         }

@@ -351,9 +351,10 @@ struct SettingsView: View {
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }
-                            Text("Only Chat uses this model. Weekly and overview explanations stay on-device. "
-                                 + "DeepSeek receives your question and training facts; the key never leaves "
-                                 + "the Keychain.")
+                            Text("The selected model can write Chat replies, the Today summary, "
+                                 + "workout critiques and Siri estimates. Weekly review and explanations "
+                                 + "stay on-device. DeepSeek receives your question and training facts; "
+                                 + "the key never leaves the Keychain.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         } else {

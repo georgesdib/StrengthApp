@@ -729,7 +729,13 @@ public final class IOSAPIClient {
     }
 
     public func today(session: IOSSession) async throws -> TodayResponse {
-        try await get(path: "api/ios/v1/today", query: [], session: session)
+        do {
+            return try await get(path: "api/ios/v1/today", query: [], session: session)
+        } catch let error as APIError
+            where error.isTransport || (requiresPhoneRelay && error.isAuthenticationFailure) {
+            guard requiresPhoneRelay, relay != nil else { throw error }
+            return try await relayed(.today, session: session)
+        }
     }
 
     /// Every AFC-4 review nudge for today; empty when all are suppressed or absent.

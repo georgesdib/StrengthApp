@@ -880,11 +880,25 @@ final class WatchPairingCoordinator: ObservableObject {
     /// instead of revoking it and minting a replacement. The key persists until the credential
     /// is adopted or the pairing is forgotten.
     private func mintIdempotencyKey() -> String {
+        let retentionDays = max(
+            1, cachedBootstrap?()?.capabilities.receiptRetentionDays ?? 28
+        )
         if let existing = store.watchMintIdempotencyKey, !existing.isEmpty {
-            return existing
+            if let createdAt = store.watchMintIdempotencyKeyCreatedAt {
+                if Date().timeIntervalSince(createdAt)
+                    <= TimeInterval(retentionDays) * 24 * 60 * 60 {
+                    return existing
+                }
+            } else {
+                // A key written by an older build has no age metadata. Give it one full receipt
+                // window from upgrade before rotating it, preserving a potentially lost 201.
+                store.watchMintIdempotencyKeyCreatedAt = Date()
+                return existing
+            }
         }
         let key = UUID().uuidString.lowercased()
         store.watchMintIdempotencyKey = key
+        store.watchMintIdempotencyKeyCreatedAt = Date()
         return key
     }
 

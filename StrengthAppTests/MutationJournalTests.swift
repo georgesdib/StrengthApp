@@ -132,6 +132,55 @@ final class MutationJournalTests: XCTestCase {
         XCTAssertEqual(conflicted.first?.state, .conflict)
     }
 
+    func testServerCapabilitiesBoundEventReplayMoreTightlyThanOrdinaryMutations() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let journal = MutationJournal(fileURL: url)
+        try journal.record(entry(
+            operation: "old-set", kind: .addSet, age: 10 * 24 * 60 * 60
+        ))
+        try journal.record(entry(
+            operation: "old-events", kind: .executionEvents, age: 10 * 24 * 60 * 60
+        ))
+        journal.configure(capabilities: Capabilities(
+            prescription: true,
+            workoutWrite: true,
+            healthkit: false,
+            offline: true,
+            receiptRetentionDays: 30,
+            reconciliationWindowDays: 7
+        ))
+
+        let entries = journal.all(
+            for: "device-1", serverURL: "http://127.0.0.1:8000"
+        )
+        XCTAssertEqual(entries.first(where: { $0.operationId == "old-set" })?.isReplayable, true)
+        XCTAssertEqual(entries.first(where: { $0.operationId == "old-set" })?.replayWindowDays, 30)
+        XCTAssertEqual(entries.first(where: { $0.operationId == "old-events" })?.isReplayable, false)
+        XCTAssertEqual(entries.first(where: { $0.operationId == "old-events" })?.replayWindowDays, 7)
+    }
+
+    func testServerReceiptRetentionControlsJournalPruning() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let journal = MutationJournal(fileURL: url)
+        try journal.record(entry(operation: "forty-day-old", age: 40 * 24 * 60 * 60))
+        journal.configure(capabilities: Capabilities(
+            prescription: true,
+            workoutWrite: true,
+            healthkit: false,
+            offline: true,
+            receiptRetentionDays: 60,
+            reconciliationWindowDays: 14
+        ))
+        try journal.record(entry(operation: "new"))
+        XCTAssertEqual(
+            journal.all(for: "device-1", serverURL: "http://127.0.0.1:8000")
+                .map(\\.operationId),
+            ["forty-day-old", "new"]
+        )
+    }
+
     func testPreservedPairingCoversEveryPreservedWorkMutationKind() {
         let exempt: [MutationKind] = [.explain]
         for kind in MutationKind.allCases {

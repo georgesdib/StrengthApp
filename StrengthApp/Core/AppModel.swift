@@ -516,7 +516,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             client: apiClient,
             pairedStore: store,
             offline: offlineCoordinator,
-            watchPairing: watchPairing
+            watchPairing: watchPairing, referenceCache: exerciseReferenceCache
         )
         let handoffCoordinator = WatchHandoffCoordinator(
             client: apiClient,
@@ -883,10 +883,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         activitySyncMessage = nil
         defer { isSyncingHealthKit = false }
 
+        discardSupersededHealthKitWrites(session: session)
         var complete = await importHealthKit()
         if canSyncActivity {
-            let activityComplete = await runRecordedActivitySync(session: session)
-            complete = complete && activityComplete
+            complete = await runRecordedActivitySync(session: session) && complete
         }
         if complete {
             healthKitDefaults.set(stamp, forKey: Self.healthKitSyncStampKey)
@@ -3380,14 +3380,13 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         return completed
     }
 
-    /// A queued HealthKit import is always superseded by the next one: its body may carry a date
-    /// the server no longer accepts, so it can never replay, and leaving it in place blocks every
-    /// later import behind a write that cannot succeed. The new import is idempotent and carries
-    /// today's values, so dropping the old one loses nothing.
+    /// Queued HealthKit writes are superseded by the next sync: bodyweight may carry a date the
+    /// server no longer accepts, and recorded-activity uploads are cursor-driven and idempotent on
+    /// the HealthKit UUID. Keeping either would consume a bounded journal slot for no benefit.
     private func discardSupersededHealthKitWrites(session: IOSSession) {
         let pending = client.pendingMutations(for: session)
-        guard pending.contains(where: { $0.kind == .healthkitBodyweight }) else { return }
-        for entry in pending where entry.kind == .healthkitBodyweight {
+        guard pending.contains(where: { $0.kind == .healthkitBodyweight || $0.kind == .healthkitActivity }) else { return }
+        for entry in pending where entry.kind == .healthkitBodyweight || entry.kind == .healthkitActivity {
             client.discard(entry)
         }
         mutations.refreshPendingMutations()
@@ -4253,8 +4252,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         history: ExerciseHistoryResponse? = nil
     ) {
         guard let serverId = referenceServerId else { return }
-        guard var bundle = referenceBundle
-            ?? exerciseReferenceCache.load(serverId: serverId)?.bundle,
+        // Read the disk copy first: the pending-mutation coordinator writes acknowledged setup
+        // notes into that same cache, and a stale in-memory bundle must not overwrite them.
+        guard var bundle = exerciseReferenceCache.load(serverId: serverId)?.bundle
+            ?? referenceBundle,
             let existing = bundle.entries[exerciseId] else { return }
         bundle.entries[exerciseId] = ReferenceBundleEntry(
             detail: detail ?? existing.detail,

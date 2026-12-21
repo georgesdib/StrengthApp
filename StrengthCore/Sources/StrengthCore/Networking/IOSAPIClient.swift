@@ -785,7 +785,10 @@ public final class IOSAPIClient {
 // MARK: - HealthKit activity (C2)
 
     /// Uploads in two calls by design: a sample cannot be attached before its workout exists on the
-    /// server. Each call is idempotent on the HealthKit UUID, so a retry costs nothing.
+    /// server. Each call is idempotent on the HealthKit UUID, so a retry costs nothing. These
+    /// uploads are cursor-driven and therefore bypass the bounded mutation journal: a failed
+    /// attempt is retried from the saved cursor, and journaling every attempt would fill the
+    /// journal and block unrelated writes.
     public func uploadActivity(
         _ body: HealthKitActivityWorkoutsBody,
         session: IOSSession,
@@ -797,7 +800,8 @@ public final class IOSAPIClient {
             kind: .healthkitActivity,
             targetId: nil,
             session: session,
-            idempotencyKey: idempotencyKey
+            idempotencyKey: idempotencyKey,
+            journaling: false
         )
     }
 
@@ -812,7 +816,8 @@ public final class IOSAPIClient {
             kind: .healthkitActivity,
             targetId: nil,
             session: session,
-            idempotencyKey: idempotencyKey
+            idempotencyKey: idempotencyKey,
+            journaling: false
         )
     }
 
@@ -1204,6 +1209,28 @@ public final class IOSAPIClient {
             path: "api/ios/v1/exercises/\(exerciseId)",
             query: [],
             session: session
+        )
+    }
+
+    /// Store or clear one exercise's persistent setup note. The write is journaled with its
+    /// idempotency key so an offline save replays without changing its body or identity.
+    public func updateExerciseNote(
+        exerciseId: String,
+        note: String,
+        session: IOSSession,
+        idempotencyKey: String = UUID().uuidString.lowercased(),
+        journaling: Bool = true,
+        preservedPairingDeviceId: String? = nil
+    ) async throws -> ExerciseNoteResponse {
+        try await post(
+            path: "api/ios/v1/exercises/\(exerciseId)/note",
+            body: ExerciseNoteRequest(note: note),
+            kind: .exerciseNote,
+            targetId: exerciseId,
+            session: session,
+            idempotencyKey: idempotencyKey,
+            journaling: journaling,
+            preservedPairingDeviceId: preservedPairingDeviceId
         )
     }
 

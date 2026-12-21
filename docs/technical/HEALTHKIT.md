@@ -147,6 +147,11 @@ without it HealthKit fails the request instead of showing the sheet.
   because metrics are re-read on every sync. The Cardio and Settings screens show the partial counts
   and quarantined keys with a warning; the last partial sync and the quarantine survive relaunches.
   "Dismiss warning" clears the local skip list only — it does not restore the missing records.
+  Recorded-activity uploads are cursor-driven and therefore bypass the bounded pending-mutation
+  journal: a failed attempt is retried from the saved cursor, and the server deduplicates the
+  re-sent items by HealthKit UUID. A legacy `healthkitActivity` journal entry cannot add safety and
+  is discarded on recovery; the health sync also clears superseded activity (and bodyweight) journal
+  entries before starting, so the 16-entry journal cap cannot block HealthKit sync.
 
 The **Cardio overview** (`CardioOverviewView`, Progress → Cardio activity) reads
 `GET api/ios/v1/healthkit/activity/summary`: last 7 days, last 28 days, twelve weeks, recent

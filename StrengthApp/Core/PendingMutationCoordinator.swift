@@ -40,6 +40,13 @@ protocol PendingMutationCoordinatorHosting: AnyObject {
     func pendingHostRemoveLocalExecutionChange(operationId: String)
 }
 
+/// The local outcome of saving an exercise setup note.
+enum ExerciseNoteSaveOutcome: Equatable {
+    case saved
+    case queued
+    case failed(String)
+}
+
 /// Pending-mutation journal, local-first queue and recovery coordinator (A1c #29); `AppModel`
 /// remains the facade and state host, and views rendering this state observe it directly.
 @MainActor
@@ -56,10 +63,14 @@ final class PendingMutationCoordinator: ObservableObject {
     @Published private(set) var recoveryMessage: String?
     /// Whether the journal replay loop is running.
     @Published private(set) var isRecovering = false
+    /// Setup notes by exercise, including saves still waiting in the mutation journal.
+    @Published private(set) var exerciseNotes: [String: String] = [:]
     private let client: IOSAPIClient
     private let pairedStore: PairedStore
     private let offline: OfflineCaptureCoordinator
     private let watchPairing: WatchPairingCoordinator
+    private let referenceCache: ExerciseReferenceCache
+    private let noteCache: ExerciseNoteCache
     /// AppModel-owned state and action hooks.
     weak var host: (any PendingMutationCoordinatorHosting)?
     private var mutationRetryTask: Task<Void, Never>?
@@ -70,12 +81,20 @@ final class PendingMutationCoordinator: ObservableObject {
         pairedStore: PairedStore,
         offline: OfflineCaptureCoordinator,
         watchPairing: WatchPairingCoordinator,
+        referenceCache: ExerciseReferenceCache? = nil,
         host: (any PendingMutationCoordinatorHosting)? = nil
     ) {
+        let resolvedReferenceCache = referenceCache ?? ExerciseReferenceCache()
         self.client = client
         self.pairedStore = pairedStore
         self.offline = offline
         self.watchPairing = watchPairing
+        self.referenceCache = resolvedReferenceCache
+        self.noteCache = ExerciseNoteCache(
+            fileURL: resolvedReferenceCache.fileURL
+                .deletingLastPathComponent()
+                .appendingPathComponent("exercise-notes.json")
+        )
         self.host = host
     }
 
@@ -93,6 +112,7 @@ final class PendingMutationCoordinator: ObservableObject {
         mutationError = nil
         mutationFailureAmbiguous = false
         pendingMutations = []
+        exerciseNotes = [:]
         recoveryMessage = nil
         isRecovering = false
     }
@@ -113,6 +133,124 @@ final class PendingMutationCoordinator: ObservableObject {
     }
     /// Clears the visible execution-change rejection.
     func dismissExecutionChangeRejection() { executionChangeRejection = nil }
+
+    // MARK: Exercise setup notes
+
+    /// The athlete's setup note for one exercise, or the empty string when it has none.
+    func exerciseNote(for exerciseId: String) -> String {
+        exerciseNotes[exerciseId] ?? ""
+    }
+
+    /// Reload notes from the cached reference bundle, then overlay unsynced journal saves.
+    ///
+    /// The bundle cache is written by the app's reference download; a pending journal entry is
+    /// newer than that cache and must stay visible until its replay is acknowledged.
+    func refreshExerciseNotes() {
+        var notes: [String: String] = pairedStore.serverId.map {
+            noteCache.load(serverId: $0)
+        } ?? [:]
+        if let serverId = pairedStore.serverId,
+           let cached = referenceCache.load(serverId: serverId)?.bundle {
+            for (exerciseId, entry) in cached.entries {
+                if let note = entry.detail.note, !note.isEmpty {
+                    notes[exerciseId] = note
+                } else {
+                    notes.removeValue(forKey: exerciseId)
+                }
+            }
+        }
+        if let session = host?.pendingHostSession {
+            let decoder = JSONDecoder()
+            for entry in client.pendingMutations(
+                for: session, preservedServerId: pairedStore.serverId
+            ) where entry.kind == .exerciseNote && entry.state == .pending {
+                guard let exerciseId = entry.targetId,
+                      let body = try? decoder.decode(
+                        ExerciseNoteRequest.self, from: entry.bodyData
+                      ) else { continue }
+                let note = body.note.trimmingCharacters(in: .whitespacesAndNewlines)
+                if note.isEmpty {
+                    notes.removeValue(forKey: exerciseId)
+                } else {
+                    notes[exerciseId] = note
+                }
+            }
+        }
+        exerciseNotes = notes
+    }
+
+    /// Persist one exercise's setup note, journaling it when the server is unreachable.
+    ///
+    /// A transport failure, ambiguous 5xx or credential/permission refusal leaves the journal
+    /// entry pending and the optimistic note visible. A definitive rejection reverts the local
+    /// note and returns the server's message.
+    func saveExerciseNote(
+        exerciseId: String, note: String
+    ) async -> ExerciseNoteSaveOutcome {
+        guard let session = host?.pendingHostSession else {
+            return .failed("Pair this phone with the server first.")
+        }
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.unicodeScalars.count <= 2000 else {
+            return .failed("The note must be at most 2000 characters.")
+        }
+        let previous = exerciseNote(for: exerciseId)
+        applyLocalExerciseNote(exerciseId: exerciseId, note: trimmed)
+        do {
+            let response = try await client.updateExerciseNote(
+                exerciseId: exerciseId, note: trimmed, session: session
+            )
+            applyLocalExerciseNote(exerciseId: exerciseId, note: response.note)
+            persistExerciseNoteToCache(exerciseId: exerciseId, note: response.note)
+            refreshPendingMutations()
+            return .saved
+        } catch {
+            let retainLocal = (error as? APIError).map { api in
+                Self.isAmbiguous(api)
+                    || api.isAuthenticationFailure
+                    || api.isPermissionFailure
+            } ?? false
+            if retainLocal {
+                refreshPendingMutations()
+                scheduleMutationRetry()
+                return .queued
+            }
+            applyLocalExerciseNote(exerciseId: exerciseId, note: previous)
+            refreshPendingMutations()
+            return .failed(message(for: error))
+        }
+    }
+
+    /// Apply a note to the published map before or after the server answers.
+    private func applyLocalExerciseNote(exerciseId: String, note: String) {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            exerciseNotes.removeValue(forKey: exerciseId)
+        } else {
+            exerciseNotes[exerciseId] = trimmed
+        }
+    }
+
+    /// Persist an acknowledged note into the cached reference bundle entry.
+    private func persistExerciseNoteToCache(exerciseId: String, note: String) {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let serverId = pairedStore.serverId else { return }
+        var stored = noteCache.load(serverId: serverId)
+        if trimmed.isEmpty {
+            stored.removeValue(forKey: exerciseId)
+        } else {
+            stored[exerciseId] = trimmed
+        }
+        try? noteCache.save(serverId: serverId, notes: stored)
+        guard let cached = referenceCache.load(serverId: serverId),
+              let existing = cached.bundle.entries[exerciseId] else { return }
+        var bundle = cached.bundle
+        bundle.entries[exerciseId] = ReferenceBundleEntry(
+            detail: existing.detail.withNote(trimmed),
+            history: existing.history
+        )
+        try? referenceCache.save(bundle, fetchedAt: cached.fetchedAt)
+    }
 
     // MARK: Durable pending operations
     /// Accepts any JSON object; the replayed upload's payload is not needed here.
@@ -143,6 +281,13 @@ final class PendingMutationCoordinator: ObservableObject {
         var message: String?
         var pendingWatchPush = false
         for entry in entries {
+            // Recorded-activity sync is cursor-driven and each upload is idempotent on the
+            // HealthKit UUID. A legacy journal entry cannot add safety, and keeping it would
+            // consume a bounded journal slot; the next sync re-sends from the saved cursor.
+            if entry.kind == .healthkitActivity {
+                client.discard(entry)
+                continue
+            }
             // A queued HealthKit import is superseded: its body may be stale and block writes.
             if entry.kind == .healthkitBodyweight {
                 client.discard(entry)
@@ -182,6 +327,7 @@ final class PendingMutationCoordinator: ObservableObject {
         } else {
             resetMutationRetry()
         }
+        refreshExerciseNotes()
         // Retry the watch nudge once the authoritative read has restored the workout.
         if pendingWatchPush {
             _ = host.pendingHostPushExecutionToWatch()
@@ -240,6 +386,19 @@ final class PendingMutationCoordinator: ObservableObject {
             // Decode the acknowledgement; the authoritative read refreshes the episode.
             let _: IllnessResponse = try await client.replay(entry, session: session, preservedServerId: pairedStore.serverId)
             return nil
+        case .exerciseNote:
+            // The note is display state, not a workout snapshot. Keep the optimistic local
+            // note and persist the acknowledged value into the cached reference bundle.
+            let response: ExerciseNoteResponse = try await client.replay(
+                entry, session: session, preservedServerId: pairedStore.serverId
+            )
+            applyLocalExerciseNote(
+                exerciseId: response.exerciseId, note: response.note
+            )
+            persistExerciseNoteToCache(
+                exerciseId: response.exerciseId, note: response.note
+            )
+            return nil
         case .executionEvents, .healthkitActivity:
             // Idempotent batch uploads; replay resolves the entry or removes a rejected batch.
             let _: JournalReplayAck = try await client.replay(entry, session: session, preservedServerId: pairedStore.serverId)
@@ -293,6 +452,7 @@ final class PendingMutationCoordinator: ObservableObject {
         client.discardAllPreserved(serverId: nil)
         pendingMutations = []
         discardLocalExecutionChanges(for: discarded)
+        refreshExerciseNotes()
         resetMutationRetry()
         recoveryMessage = nil
         mutationError = nil
@@ -304,6 +464,7 @@ final class PendingMutationCoordinator: ObservableObject {
         client.discard(entry)
         discardLocalExecutionChanges(for: [entry.operationId])
         refreshPendingMutations()
+        refreshExerciseNotes()
         host?.pendingHostScheduleOfflineDrain()
     }
     /// Removes every optimistic change the server refused and restores its execution view.

@@ -13,6 +13,7 @@ final class ExerciseLibraryTests: XCTestCase {
     func testExerciseDetailDecodesConfigurationAndE1RM() throws {
         let json = #"""
         {
+          "note": "rack pin 7",
           "exercise": {
             "id": "competition_squat",
             "display": "Competition Squat",
@@ -54,9 +55,20 @@ final class ExerciseLibraryTests: XCTestCase {
             ExerciseDetailResponse.self, from: Data(json.utf8)
         )
         XCTAssertEqual(detail.exercise.id, "competition_squat")
+        XCTAssertEqual(detail.note, "rack pin 7")
         XCTAssertEqual(detail.properties["loadable"], .bool(true))
         XCTAssertEqual(detail.e1rm?.summary.latest?.kg, 163.3)
         XCTAssertEqual(detail.e1rm?.points.first?.nWindow, 1)
+    }
+
+    func testExerciseDetailWithoutANoteAndLocalNoteUpdate() throws {
+        let json = #"{"exercise":{"id":"competition_squat","display":"Competition Squat"},"properties":{},"e1rm_applicable":false,"e1rm":null,"e1rm_reason":"not marked e1RM-applicable"}"#
+        let detail = try decoder.decode(
+            ExerciseDetailResponse.self, from: Data(json.utf8)
+        )
+        XCTAssertNil(detail.note)
+        XCTAssertEqual(detail.withNote("  pin 7  ").note, "pin 7")
+        XCTAssertNil(detail.withNote("   ").note)
     }
 
     func testExerciseHistoryDecodesSetsAndEquivalents() throws {

@@ -140,6 +140,56 @@ final class HealthKitActivitySyncTests: XCTestCase {
         XCTAssertEqual(activity.preparedIdentities, ["device:device-1"])
     }
 
+    /// HealthKit activity is retried from its saved cursor and is idempotent on HealthKit UUIDs, so
+    /// a full pending-mutation journal from other writes must not stop it or grow further.
+    func testActivitySyncDoesNotUseAFullMutationJournal() async throws {
+        let journalURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("activity-journal-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: journalURL) }
+        let journal = MutationJournal(fileURL: journalURL)
+        for index in 0..<MutationJournal.maxEntries {
+            try journal.record(PendingMutation(
+                operationId: "filler-\(index)",
+                deviceId: "device-1",
+                serverURL: "http://127.0.0.1:8000",
+                kind: .prescription,
+                targetId: nil,
+                path: "api/ios/v1/prescriptions",
+                bodyData: Data("{}".utf8),
+                createdAt: Date()
+            ))
+        }
+        let now = Date()
+        let workout = workout(start: now.addingTimeInterval(-3600), end: now)
+        let sample = sample(workoutKey: workout.key, at: now.addingTimeInterval(-1800))
+        let activity = StubActivity(
+            batch: HealthKitActivityBatch(workouts: [workout], samples: [sample]),
+            now: now
+        )
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/healthkit/workouts":
+                return (200, Data(#"{"workouts":1,"created":1,"existing":0,"rejected":0}"#.utf8))
+            case "/api/ios/v1/healthkit/samples":
+                return (200, Data(#"{"samples":1,"created":1,"existing":0,"rejected":0}"#.utf8))
+            default:
+                return (404, Data())
+            }
+        }
+        let client = IOSAPIClient(transport: transport, journal: journal)
+
+        let report = try await HealthKitActivitySync(client: client, activity: activity)
+            .run(session: session(), at: now)
+
+        XCTAssertEqual(report.workoutsCreated, 1)
+        XCTAssertEqual(report.samplesCreated, 1)
+        XCTAssertEqual(transport.requests.count, 2)
+        XCTAssertEqual(
+            journal.all(for: "device-1", serverURL: "http://127.0.0.1:8000").count,
+            MutationJournal.maxEntries
+        )
+    }
+
     func testRejectedWorkoutHoldsWorkoutCursorAndDefersSamples() async throws {
         let now = Date()
         let workout = workout(start: now.addingTimeInterval(-3600), end: now)

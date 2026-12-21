@@ -395,7 +395,8 @@ final class OfflineDrainCoordinator: ObservableObject {
              .executionEvents, .executionChange, .completeWorkout, .reconciliation,
              .abandonWorkout, .manualRecovery:
             return true
-        case .healthkitBodyweight, .healthkitActivity, .prescription, .illness, .explain:
+        case .healthkitBodyweight, .healthkitActivity, .prescription, .illness,
+             .exerciseNote, .explain:
             return false
         }
     }

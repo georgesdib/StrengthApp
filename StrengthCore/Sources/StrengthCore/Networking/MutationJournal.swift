@@ -90,6 +90,7 @@ public enum MutationKind: String, Codable, CaseIterable {
     /// preserved-pairing behaviour is named in one place.
     case manualRecovery
     case illness
+    case exerciseNote
     case explain
 
     /// Whether the server route for this mutation honours `X-Preserved-Pairing`.
@@ -103,7 +104,7 @@ public enum MutationKind: String, Codable, CaseIterable {
         case .startWorkout, .addSet, .removeSet, .updateSet, .executionEvents,
              .rateForm, .executionChange, .completeWorkout, .reconciliation,
              .abandonWorkout, .manualRecovery, .healthkitBodyweight,
-             .healthkitActivity, .prescription, .illness:
+             .healthkitActivity, .prescription, .illness, .exerciseNote:
             return true
         case .explain:
             return false
@@ -127,6 +128,7 @@ public enum MutationKind: String, Codable, CaseIterable {
         case .abandonWorkout: return "Abandon workout"
         case .manualRecovery: return "Manual workout recovery"
         case .illness: return "Illness"
+        case .exerciseNote: return "Exercise note"
         case .explain: return "Explanation"
         }
     }

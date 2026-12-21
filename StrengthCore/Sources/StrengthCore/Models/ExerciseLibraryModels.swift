@@ -4,10 +4,48 @@ import Foundation
 /// it does. `e1rmReason` explains an inapplicable or unavailable estimate.
 public struct ExerciseDetailResponse: Codable {
     public let exercise: ExerciseDetailSummary
+    /// The athlete's persistent setup note for this exercise, when the server has one. Older
+    /// servers omit the field; an empty or nil value means no note.
+    public let note: String?
     public let properties: [String: JSONValue]
     public let e1rmApplicable: Bool
     public let e1rm: ExerciseE1RMResponse?
     public let e1rmReason: String?
+
+    /// A copy carrying a locally saved note while the server acknowledges it.
+    public func withNote(_ note: String?) -> ExerciseDetailResponse {
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return ExerciseDetailResponse(
+            exercise: exercise,
+            note: trimmed.isEmpty ? nil : trimmed,
+            properties: properties,
+            e1rmApplicable: e1rmApplicable,
+            e1rm: e1rm,
+            e1rmReason: e1rmReason
+        )
+    }
+}
+
+/// A phone-authored setup note update for one exercise.
+public struct ExerciseNoteRequest: Codable, Equatable, Sendable {
+    public let note: String
+
+    public init(note: String) {
+        self.note = note
+    }
+}
+
+/// The server's answer after storing or clearing one setup note.
+public struct ExerciseNoteResponse: Codable, Equatable, Sendable {
+    public let exerciseId: String
+    public let note: String
+    public let updatedAt: String?
+
+    public init(exerciseId: String, note: String, updatedAt: String?) {
+        self.exerciseId = exerciseId
+        self.note = note
+        self.updatedAt = updatedAt
+    }
 }
 
 /// The exercise identity carried by a detail response.

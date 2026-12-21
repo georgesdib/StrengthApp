@@ -12,6 +12,13 @@ struct ExerciseDetailView: View {
         return model.exerciseDetail
     }
 
+    /// Prefer the coordinator's local/pending note; fall back to the detail response when the
+    /// cached bundle has no entry for this exercise yet.
+    private var note: String {
+        let local = model.mutations.exerciseNote(for: exerciseId)
+        return local.isEmpty ? (detail?.note ?? "") : local
+    }
+
     var body: some View {
         List {
             if model.isLoadingExerciseDetail, detail == nil {
@@ -30,6 +37,12 @@ struct ExerciseDetailView: View {
             }
 
             if let detail {
+                if !note.isEmpty {
+                    Section("Setup note") {
+                        Text(note)
+                            .accessibilityIdentifier("exercise-detail-note")
+                    }
+                }
                 overview(detail)
                 e1rmSection(detail)
                 historySection
@@ -54,6 +67,7 @@ struct ExerciseDetailView: View {
     }
 
     private func reload() async {
+        model.mutations.refreshExerciseNotes()
         await model.loadExerciseDetail(exerciseId: exerciseId)
         await model.loadExerciseHistory(exerciseId: exerciseId, reset: true)
     }

@@ -2,8 +2,9 @@ _Part of the device acceptance record. Index: [DEVICE-ACCEPTANCE.md](../../../DE
 
 # Watch set sync, workout-card diagnosis, rest alert and finish questions — implemented (2026-12-12)
 
-**Status:** implemented and unit-tested on 2026-12-12. **Physical iPhone + Apple Watch acceptance has
-not been re-run**, so this record claims no device result. The owner reported the four observations
+**Status:** implemented and unit-tested on 2026-12-12. **Physical iPhone + Apple Watch acceptance
+was owner-confirmed 2026-12-13; all remaining physical checklist items were owner-confirmed
+2026-12-20.** No physical-device acceptance remains open. The owner reported the four observations
 below from a real training session on build 1.209 (commit `2e9de28`, installed 2026-12-09).
 
 ## What the owner reported
@@ -56,22 +57,23 @@ below from a real training session on build 1.209 (commit `2e9de28`, installed 2
 - [x] `scripts/ci.sh` for this tree: 2 builds succeeded, 698 tests with 4 skipped and 0 failures.
       The only warning is the known AppIntents metadata notice for the UI-test bundle.
 
-## Physical device — not run
+## Physical device — owner-confirmed 2026-12-20
 
-Run these on the phone and watch after installing the same build on both:
+The owner confirmed these checks on the iPhone and Apple Watch on 2026-12-20 and reported
+everything worked as expected. Device and build identifiers were not recorded.
 
-- [ ] Start on the phone, log a set on the phone: the watch shows the same completed count within a
+- [x] Start on the phone, log a set on the phone: the watch shows the same completed count within a
       few seconds, and its plan row still shows the plan.
-- [ ] Start on the watch, log a set on the watch while the iPhone app is reachable: the phone shows
+- [x] Start on the watch, log a set on the watch while the iPhone app is reachable: the phone shows
       the set. Lock the phone and log a set: the phone shows it when the app next becomes reachable.
-- [ ] Open the watch app mid-session (after two phone sets): it starts with those two sets visible.
-- [ ] Start a workout: the card appears. If it does not, the workout screen names the reason and
+- [x] Open the watch app mid-session (after two phone sets): it starts with those two sets visible.
+- [x] Start a workout: the card appears. If it does not, the workout screen names the reason and
       **Check again** starts it; **Copy diagnostics** in Settings carries a `workout card:` line
       (running/absent plus the recorded reason) for the report. With a card already listed, tapping
       the Control Center **Workout card** control re-publishes it instead of doing nothing.
-- [ ] Let a rest end with the app open: one chime, a **Rest complete** banner that stays in
+- [x] Let a rest end with the app open: one chime, a **Rest complete** banner that stays in
       Notification Center, and no flash. Tap **Done**: the app clears it.
-- [ ] Tap **Finish workout**: the **Finish session** sheet asks RPE and productivity; the report
+- [x] Tap **Finish workout**: the **Finish session** sheet asks RPE and productivity; the report
       opens after the sheet closes, and the report shows the chosen values.
 
 ## Limits
@@ -105,16 +107,16 @@ Automated:
 - [x] Full `scripts/ci.sh` gate: 720 tests, 4 skipped, 0 failures; both schemes build with zero
       compiler warnings.
 
-Physical device — not run:
+Physical device — owner-confirmed 2026-12-20:
 
-- [ ] Open and end the same exercise on both devices: the report shows one exercise window.
-- [ ] End on the phone, then log a set on the watch: the report shows a second, later window.
+- [x] Open and end the same exercise on both devices: the report shows one exercise window.
+- [x] End on the phone, then log a set on the watch: the report shows a second, later window.
 Form ratings implemented the same day: the first rating of an exercise wins, the other device shows
 the value instead of asking again, and only the recorder can revise it. One device's rating means
 one row; a deliberate same-device revision still appends.
 
 - [x] `ExerciseFormRatingTests` (5 cases), engine suppression and phone suppression/send tests.
-- [ ] Physical: rate 5 on the watch at **End exercise**, then end on the phone — the phone shows
+- [x] Physical: rate 5 on the watch at **End exercise**, then end on the phone — the phone shows
       "Rated 5 / 5 on Apple Watch" and the server gains one `workout_form_rating` row.
 ## Owner confirmation (2026-12-13)
 
@@ -133,3 +135,10 @@ Device and build identifiers were not recorded, per the record's convention.
 Not separately exercised, covered by the same ledger rules and unit tests: opening the watch app
 mid-session on a fresh session, and ending on the phone before logging a later set on the watch (the
 second-visit case).
+
+## Owner confirmation update (2026-12-20)
+
+The owner confirmed all remaining physical-device checklist items in this record, including the two
+cases previously noted as not separately exercised, and reported everything worked as expected.
+Device and build identifiers were not recorded; no itemised per-scenario results were recorded for
+this update.

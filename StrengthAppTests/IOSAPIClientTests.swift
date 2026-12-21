@@ -334,6 +334,46 @@ final class IOSAPIClientTests: XCTestCase {
 
     // MARK: Decoding
 
+    func testExerciseNotePostsTheNoteAndReturnsTheAcknowledgement() async throws {
+        let (client, transport) = makeClient { request in
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(
+                request.url?.path,
+                "/api/ios/v1/exercises/competition_squat/note"
+            )
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Authorization"),
+                "Bearer token-abc"
+            )
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Idempotency-Key"),
+                "note-1"
+            )
+            let object = request.httpBody.flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            }
+            XCTAssertEqual(object?.count, 1)
+            XCTAssertEqual(object?["note"] as? String, "rack pin 7")
+            return (200, Data("""
+            {"exercise_id":"competition_squat","note":"rack pin 7",
+             "updated_at":"2026-12-20T12:00:00.000+00:00"}
+            """.utf8))
+        }
+
+        let result = try await client.updateExerciseNote(
+            exerciseId: "competition_squat",
+            note: "rack pin 7",
+            session: session,
+            idempotencyKey: "note-1",
+            journaling: false
+        )
+
+        XCTAssertEqual(result.exerciseId, "competition_squat")
+        XCTAssertEqual(result.note, "rack pin 7")
+        XCTAssertNotNil(result.updatedAt)
+        XCTAssertEqual(transport.requests.count, 1)
+    }
+
     func testBootstrapDecodesAndSendsTheBearerToken() async throws {
         let (client, transport) = makeClient { _ in (200, Data(Fixtures.bootstrap.utf8)) }
         let bootstrap = try await client.bootstrap(session: session)

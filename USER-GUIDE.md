@@ -122,7 +122,11 @@ the public Internet.
 4. Open an exercise and tap **Start set** before the set. The first set starts the exercise;
    the exercise stays open until you end it, and starting a set in another exercise leaves the
    first one open, which is how a superset is recorded. The exercise screen shows this exercise's
-   recent completed sets, so the next load and reps can be judged against real history.
+   recent completed sets, so the next load and reps can be judged against real history. It also
+   shows the exercise's **Setup note** when one is saved. Use **Add setup note** / **Edit setup
+   note** to record persistent practical settings such as a rack pin or seat height; the same
+   note is available in the web exercise editor. A note saved while offline stays on the phone
+   and syncs when the server is reachable.
 5. Enter load, reps and RIR. Values the server would reject are refused on the phone before
    the set is queued: reps and load cannot be negative, RIR must be 0–6 when recorded, and an
    unrecorded RIR is left empty. An unsubmitted entry is kept on the phone and restored if the app
@@ -288,6 +292,10 @@ rest-completion event is fabricated.
 The app keeps the active workout and pending operations on the phone before acknowledging them.
 
 - Sets, form ratings, finish operations and execution events can be queued.
+- Exercise setup-note edits are journaled separately from the workout: they stay visible
+  offline, survive finishing or discarding the workout, and replay when the server is reachable.
+- Recorded-activity HealthKit uploads retry from their saved cursor rather than filling the
+  bounded pending-mutation journal; a pending entry from an older build is cleared on sync.
 - The exercise catalogue is cached on the phone: the library and exercise pickers remain usable
   offline. Substitutions and additions are applied locally and queued; other plan edits still
   require the server.
@@ -366,7 +374,8 @@ is session-only: closing the sheet, or asking for a new critique, discards it.
 - Catalogue/configuration is cached for the app session; entering an exercise fetches e1RM and
   history, and explicit refresh controls are available.
 
-Exercise information is read-only. The training rules and prescription engine are unchanged.
+Exercise configuration is read-only from Settings; setup notes are edited from the workout
+screen and the web exercise editor. The training rules and prescription engine are unchanged.
 
 ### Siri and Shortcuts
 

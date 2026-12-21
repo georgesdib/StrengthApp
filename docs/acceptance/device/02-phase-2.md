@@ -148,7 +148,7 @@ record of what was exercised.
 | Check | Result | Notes |
 |---|---|---|
 | Readiness entry and validation | pass | owner-confirmed 2026-11-07 |
-| Prescription gate/confirmation/Workout ready | pending | revised 2026-11-08 |
+| Prescription gate/confirmation/Workout ready | pass | revised 2026-11-08; owner-confirmed 2026-12-20 |
 | Start, resume and single-use plan | pass | owner-confirmed 2026-11-07 |
 | Add set incl. manual velocity | pass | owner-confirmed 2026-11-07 |
 | Form rating | pass | owner-confirmed 2026-11-07 |
@@ -161,4 +161,9 @@ record of what was exercised.
 
 Owner confirmation: 2026-11-07  ·  Build: Phase 2  ·  Device: iPhone 16 Pro Max (iPhone17,2),
 iOS 27.2  ·  Simulator: iPhone 18 Pro, iOS 27.2
+
+## Update 2026-12-20
+
+The remaining sign-off item, Prescription gate/confirmation/Workout ready, was owner-confirmed on
+2026-12-20; the owner reported everything worked as expected during the day's workout.
 ---

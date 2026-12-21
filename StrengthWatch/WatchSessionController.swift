@@ -284,19 +284,23 @@ final class WatchSessionController: NSObject, ObservableObject {
         }
         let requestID = UUID().uuidString.lowercased()
         let started = Date()
+        // WatchConnectivity invokes these completions on a background queue. A closure created
+        // in this @MainActor context would otherwise inherit actor isolation and trap on entry;
+        // @Sendable keeps the callback nonisolated, and only Sendable values cross into the Task.
         session.sendMessage(
             ["kind": "spike", "request_id": requestID],
-            replyHandler: { [weak self] reply in
+            replyHandler: { @Sendable [weak self] reply in
+                let echoed = reply["request_id"] as? String
                 Task { @MainActor in
                     let elapsed = Int(Date().timeIntervalSince(started) * 1000)
-                    let echoed = reply["request_id"] as? String
                     self?.spikeStatus = echoed == requestID
                         ? "iPhone replied in \(elapsed) ms."
                         : "iPhone replied with the wrong request id."
                 }
             },
-            errorHandler: { [weak self] error in
-                Task { @MainActor in self?.spikeStatus = error.localizedDescription }
+            errorHandler: { @Sendable [weak self] error in
+                let message = error.localizedDescription
+                Task { @MainActor in self?.spikeStatus = message }
             }
         )
     }
@@ -611,13 +615,17 @@ private final class RelayCall {
                         APIError.transport("The iPhone did not answer the relay in time.")
                     ))
                 }
+                // See testConnectivity: WCSession completion handlers must be nonisolated and
+                // must extract Sendable values before hopping to the main actor.
                 session.sendMessage(
                     message,
-                    replyHandler: { [weak self] reply in
+                    replyHandler: { @Sendable [weak self] reply in
+                        let kind = reply["kind"] as? String
+                        let value = reply["response"] as? String
                         Task { @MainActor in
                             guard let self else { return }
-                            guard (reply["kind"] as? String) == "relay_reply",
-                                  let value = reply["response"] as? String,
+                            guard kind == "relay_reply",
+                                  let value,
                                   let response = WatchRelayCoding.decodeResponse(value),
                                   response.requestId == request.requestId else {
                                 self.finish(.failure(
@@ -630,9 +638,10 @@ private final class RelayCall {
                             self.finish(.success(response))
                         }
                     },
-                    errorHandler: { [weak self] error in
+                    errorHandler: { @Sendable [weak self] error in
+                        let message = error.localizedDescription
                         Task { @MainActor in
-                            self?.finish(.failure(Self.transportError(error)))
+                            self?.finish(.failure(APIError.transport(message)))
                         }
                     }
                 )

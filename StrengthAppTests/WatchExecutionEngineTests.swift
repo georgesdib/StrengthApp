@@ -193,6 +193,15 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(code, "capture_server_mismatch")
         XCTAssertEqual(try store.load().operations.first?.state, .conflict)
         XCTAssertEqual(try store.load().serverId, "server-a")
+
+        // Re-pairing to the ledger's original server restores only our quarantine conflicts.
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://home.local:8000",
+            deviceID: "watch-3", serverId: "server-a", pairingDeviceId: "phone-c",
+            token: "token-c", issuedAt: "2026-11-07T16:02:00Z"
+        ))
+        XCTAssertNil(engine.refreshCredentialOwnership())
+        XCTAssertEqual(try store.load().operations.first?.state, .pending)
     }
 
     func testSameServerRePairKeepsWatchLedgerReplayable() async throws {

@@ -266,7 +266,7 @@ final class Issue40ContractTests: XCTestCase {
     }
 
     func testRememberedHandoffIndexCacheHasABoundedRecentTail() {
-        let suite = "Issue40ContractTests-handoff-\\(UUID().uuidString)"
+        let suite = "Issue40ContractTests-handoff-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {
             return XCTFail("no defaults suite")
         }
@@ -274,7 +274,7 @@ final class Issue40ContractTests: XCTestCase {
         for index in 0..<700 {
             HandoffAddSetIndexMemory.remember(
                 index,
-                operationId: "op-\\(index)",
+                operationId: "op-\(index)",
                 workoutId: "workout-1",
                 in: defaults
             )

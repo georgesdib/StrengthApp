@@ -2542,6 +2542,14 @@ public final class WatchExecutionEngine {
                 lastError = conflicts.last.map(conflictDisplayError)
                 return .allSent
             }
+            if isUnverifiableConsumedStart(rejectedError, operation: operation) {
+                return settleRejectedStart(
+                    operation,
+                    code: "plan_consumed_details_required",
+                    message: "The server says this plan was already used but did not identify the workout. Update the Home Server before retrying; the start remains saved for review.",
+                    status: ack.errorStatus
+                )
+            }
             if operation.kind == .start {
                 // A refused start must not leave a zombie workout active: preserve the start as a
                 // conflict and clear the optimistic session in the same write.
@@ -3879,6 +3887,14 @@ public final class WatchExecutionEngine {
             if status >= 500 || status == 408 || status == 429 {
                 return transient(error)
             }
+            if isUnverifiableConsumedStart(error, operation: operation) {
+                return settleRejectedStart(
+                    operation,
+                    code: "plan_consumed_details_required",
+                    message: "The server says this plan was already used but did not identify the workout. Update the Home Server before retrying; the start remains saved for review.",
+                    status: status
+                )
+            }
             // A start the server definitively refused must not leave the optimistic session
             // active; settleRejectedStart preserves the operation as a conflict and clears it.
             if operation.kind == .start {
@@ -4103,6 +4119,19 @@ public final class WatchExecutionEngine {
 
     /// True when a start was refused because its issued plan was already consumed by the workout
     /// this start itself owns.
+    /// True when a server reports a consumed plan but omits (or misidentifies) the
+    /// execution id required to prove this exact start was already committed.
+    private func isUnverifiableConsumedStart(
+        _ error: Error,
+        operation: OfflineOperation
+    ) -> Bool {
+        guard operation.kind == .start,
+              let api = error as? APIError,
+              case let .server(status, code, _, _, details) = api,
+              status == 410, code == "plan_consumed" else { return false }
+        return details["workout_id"]?.stringValue != operation.workoutId
+    }
+
     private func isSameWorkoutConsumedStart(
         _ error: Error,
         operation: OfflineOperation

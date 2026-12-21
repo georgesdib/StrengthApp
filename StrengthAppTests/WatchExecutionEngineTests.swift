@@ -99,6 +99,75 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertNotNil(body.startedAt)
     }
 
+    func testWatchLedgerIsQuarantinedWhenRepairedToAnotherServer() async throws {
+        let suite = "WatchExecutionEngineTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let credentials = WatchCredentialStore(
+            defaults: defaults, tokens: InMemoryTokenStore()
+        )
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://home.local:8000",
+            deviceID: "watch-1", serverId: "server-a", pairingDeviceId: "phone-a",
+            token: "token-a", issuedAt: "2026-11-07T16:00:00Z"
+        ))
+        let engine = makeEngine(
+            transport: AsyncStubTransport { _ in throw APIError.transport("offline") },
+            credentialStore: credentials
+        )
+        engine.cachedPlan = cachedPlan()
+        XCTAssertTrue(await engine.start(issuedPlanID: "plan-1", session: session()))
+        XCTAssertEqual(try store.load().serverId, "server-a")
+        XCTAssertEqual(try store.load().pairingDeviceId, "phone-a")
+
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://other.local:8000",
+            deviceID: "watch-2", serverId: "server-b", pairingDeviceId: "phone-b",
+            token: "token-b", issuedAt: "2026-11-07T16:01:00Z"
+        ))
+        let stop = await engine.flush(session: session(deviceID: "watch-2"))
+
+        guard case .conflict(let code, _) = stop else {
+            return XCTFail("a cross-server re-pair must quarantine the old ledger")
+        }
+        XCTAssertEqual(code, "capture_server_mismatch")
+        XCTAssertEqual(try store.load().operations.first?.state, .conflict)
+        XCTAssertEqual(try store.load().serverId, "server-a")
+    }
+
+    func testSameServerRePairKeepsWatchLedgerReplayable() async throws {
+        let suite = "WatchExecutionEngineTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let credentials = WatchCredentialStore(
+            defaults: defaults, tokens: InMemoryTokenStore()
+        )
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://home.local:8000",
+            deviceID: "watch-1", serverId: "server-a", pairingDeviceId: "phone-a",
+            token: "token-a", issuedAt: "2026-11-07T16:00:00Z"
+        ))
+        let engine = makeEngine(
+            transport: AsyncStubTransport { _ in throw APIError.transport("offline") },
+            credentialStore: credentials
+        )
+        engine.cachedPlan = cachedPlan()
+        XCTAssertTrue(await engine.start(issuedPlanID: "plan-1", session: session()))
+
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://home-away.local:8000",
+            deviceID: "watch-2", serverId: "server-a", pairingDeviceId: "phone-2",
+            token: "token-b", issuedAt: "2026-11-07T16:01:00Z"
+        ))
+        let stop = await engine.flush(session: session(deviceID: "watch-2"))
+
+        XCTAssertTrue(stop.isRetryable)
+        XCTAssertEqual(try store.load().operations.first?.state, .pending)
+        XCTAssertEqual(try store.load().operations.first?.deviceId, "watch-2")
+        XCTAssertEqual(try store.load().serverId, "server-a")
+        XCTAssertEqual(try store.load().pairingDeviceId, "phone-a")
+    }
+
     // MARK: - Sets
 
     func testAddSetIsPerformedWhenTheSetStartedNotWhenItWasSaved() async throws {
@@ -1656,10 +1725,14 @@ final class WatchExecutionEngineTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func makeEngine(transport: HTTPTransport) -> WatchExecutionEngine {
+    private func makeEngine(
+        transport: HTTPTransport,
+        credentialStore: WatchCredentialStore? = nil
+    ) -> WatchExecutionEngine {
         WatchExecutionEngine(
             client: IOSAPIClient(transport: transport),
             store: store,
+            credentialStore: credentialStore,
             now: { [unowned self] in self.clock }
         )
     }

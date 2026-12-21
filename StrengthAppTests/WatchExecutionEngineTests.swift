@@ -136,6 +136,28 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertNotNil(body.startedAt)
     }
 
+    func testCredentialArrivalStampsAnEmptyWatchLedgerImmediately() throws {
+        let suite = "WatchExecutionEngineTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let credentials = WatchCredentialStore(
+            defaults: defaults, tokens: InMemoryTokenStore()
+        )
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://home.local:8000",
+            deviceID: "watch-1", serverId: "server-a", pairingDeviceId: "phone-a",
+            token: "token-a", issuedAt: "2026-11-07T16:00:00Z"
+        ))
+        let engine = makeEngine(
+            transport: AsyncStubTransport { _ in throw APIError.transport("offline") },
+            credentialStore: credentials
+        )
+
+        XCTAssertNil(engine.refreshCredentialOwnership())
+        XCTAssertEqual(try store.load().serverId, "server-a")
+        XCTAssertEqual(try store.load().pairingDeviceId, "phone-a")
+    }
+
     func testWatchLedgerIsQuarantinedWhenRepairedToAnotherServer() async throws {
         let suite = "WatchExecutionEngineTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

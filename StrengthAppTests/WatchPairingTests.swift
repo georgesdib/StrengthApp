@@ -150,7 +150,7 @@ final class WatchPairingTests: XCTestCase {
         let (store, defaults, suite) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }
         store.watchMintIdempotencyKey = "expired-mint-key"
-        store.watchMintIdempotencyKeyCreatedAt = Date().addingTimeInterval(-40 * 24 * 60 * 60)
+        store.watchMintIdempotencyKeyCreatedAt = Date().addingTimeInterval(-2 * 60 * 60)
         let connectivity = FakeWatchConnectivity()
         let (coordinator, transport, _) = makeCoordinator(
             store: store, connectivity: connectivity

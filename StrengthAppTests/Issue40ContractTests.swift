@@ -242,12 +242,13 @@ final class Issue40ContractTests: XCTestCase {
     }
 
     func testCapabilitiesDecodeRetentionAndReconciliationWindow() throws {
-        let json = #"{"prescription":true,"workout_write":true,"healthkit":false,"offline":false,"receipt_retention_days":30,"reconciliation_window_days":7}"#
+        let json = #"{"prescription":true,"workout_write":true,"healthkit":false,"offline":false,"receipt_retention_days":30,"reconciliation_window_days":7,"watch_mint_receipt_retention_seconds":3600}"#
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let capabilities = try decoder.decode(Capabilities.self, from: Data(json.utf8))
         XCTAssertEqual(capabilities.receiptRetentionDays, 30)
         XCTAssertEqual(capabilities.reconciliationWindowDays, 7)
+        XCTAssertEqual(capabilities.watchMintReceiptRetentionSeconds, 3600)
     }
 
     func testSharedFixtureContainsPlanConsumedAndDoubleFinishCases() throws {

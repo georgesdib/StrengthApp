@@ -340,7 +340,21 @@ public final class WatchExecutionEngine {
     /// so cross-server work is visibly quarantined before the next flush trigger.
     @discardableResult
     public func refreshCredentialOwnership() -> WatchFlushStop? {
-        quarantineCaptureForDifferentServer()
+        if let credential = credentialStore?.stored,
+           let capture = try? store.load(),
+           capture.serverId == nil, capture.pairingDeviceId == nil,
+           capture.activeWorkout == nil, capture.operations.isEmpty {
+            do {
+                let stamped = try store.perform { capture in
+                    capture.serverId = credential.serverId
+                    capture.pairingDeviceId = credential.pairingDeviceId
+                }
+                apply(stamped)
+            } catch {
+                return .storage(message(for: error))
+            }
+        }
+        return quarantineCaptureForDifferentServer()
     }
 
     public var durableHandoffEnabled: Bool {

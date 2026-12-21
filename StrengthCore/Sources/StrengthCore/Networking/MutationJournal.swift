@@ -283,11 +283,11 @@ public final class MutationJournal {
             throw MutationJournalError.full
         }
         var configured = entry
-        let receiptDays = receiptRetentionDays ?? 30
-        configured.retentionDays = receiptDays
+        let receiptDays = receiptRetentionDays ?? 28
+        configured.retentionDays = receiptRetentionDays ?? 30
         configured.replayWindowDays = entry.kind == .executionEvents
             ? min(receiptDays, reconciliationWindowDays ?? receiptDays)
-            : receiptRetentionDays ?? 28
+            : receiptDays
         entries.append(configured)
         try save(entries)
     }
@@ -451,7 +451,9 @@ public final class MutationJournal {
     private func prune(_ entries: [PendingMutation]) -> [PendingMutation] {
         return entries.filter { entry in
             guard !entry.isPreserved else { return true }
-            let days = entry.retentionDays ?? Int(Self.retention / (24 * 60 * 60))
+            let days = receiptRetentionDays
+                ?? entry.retentionDays
+                ?? Int(Self.retention / (24 * 60 * 60))
             let cutoff = Date().addingTimeInterval(-TimeInterval(days) * 24 * 60 * 60)
             return entry.createdAt >= cutoff
         }

@@ -30,6 +30,33 @@ final class WatchRelayGatewayTests: XCTestCase {
         XCTAssertEqual(bootstrap.apiVersion, "1")
     }
 
+    func testRelayedTodayUsesThePairedPhoneOriginAndCredential() async throws {
+        var captured: URLRequest?
+        let transport = StubTransport { request in
+            captured = request
+            return (200, Data(Fixtures.today.utf8))
+        }
+        let coordinator = makeCoordinator(transport: transport)
+        let request = WatchRelayRequest(
+            operation: .today,
+            baseURL: "http://watch-chosen.local:9000",
+            token: "",
+            deviceID: "watch-1"
+        )
+
+        let value = try await sendRelay(request, coordinator: coordinator)
+
+        XCTAssertTrue(value.ok)
+        XCTAssertEqual(captured?.url?.host, "home.local")
+        XCTAssertEqual(
+            captured?.value(forHTTPHeaderField: "Authorization"), "Bearer phone-token"
+        )
+        let today = try JSONDecoder.withSnakeCase.decode(
+            TodayResponse.self, from: try XCTUnwrap(value.payload)
+        )
+        XCTAssertNotNil(today)
+    }
+
     func testAPhoneThatCannotReachTheServerHoldsTheSet() async throws {
         let transport = StubTransport { _ in (500, Data()) }
         let coordinator = makeCoordinator(transport: transport)

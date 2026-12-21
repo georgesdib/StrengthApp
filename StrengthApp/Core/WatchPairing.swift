@@ -1815,6 +1815,8 @@ final class WatchPairingCoordinator: ObservableObject {
                 return try await relayBootstrap(
                     request, session: commitSession, coders: coders
                 )
+            case .today:
+                return try await relayToday(request, session: commitSession, coders: coders)
             case .start:
                 return try await relayStart(
                     request, session: commitSession, coders: coders, handoff: handoff
@@ -2089,6 +2091,17 @@ final class WatchPairingCoordinator: ObservableObject {
         coders: RelayCoders
     ) async throws -> WatchRelayResponse {
         let value = try await client.bootstrap(session: session)
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays the authoritative Today snapshot using the phone's credential. This is a read-only
+    /// fallback for the watch's set-index collision repair when it has no direct token/path.
+    private func relayToday(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders
+    ) async throws -> WatchRelayResponse {
+        let value = try await client.today(session: session)
         return relaySuccess(request, payload: coders.encode(value))
     }
 

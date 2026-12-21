@@ -690,6 +690,17 @@ final class WatchExecutionController: ObservableObject {
         repVelocities: [RepVelocity]? = nil,
         completedAt: Date? = nil
     ) async {
+        // The same capture-time bounds correctLastSet applies (#42 item 7): an out-of-range or
+        // non-finite value is refused here with the reason shown, never stored to strand at sync.
+        if let violation = SetEntryValidation.validate(
+            reps: reps,
+            rir: rir,
+            loadKg: loadKg,
+            velocityMps: velocityMps
+        ) {
+            setLocalError(violation.message)
+            return
+        }
         // Capture is local-first: the ledger accepts a set with no credential and syncs it after
         // re-pairing. A missing session must never discard the set silently.
         guard let row = selectedRow else { return }

@@ -641,6 +641,39 @@ final class IOSAPIClientTests: XCTestCase {
         }
     }
 
+    /// #42 item 12: pair-route refusals are about the code, not a dead credential, so they
+    /// must not render as "no longer paired"; a spent code names the fresh-code recovery.
+    func testPairRefusalsGiveCodeGuidanceNotCredentialDeath() async throws {
+        let cases: [(status: Int, body: String, guidance: String)] = [
+            (401, #"{"error":"wrong pairing code"}"#, "not accepted"),
+            (410, #"{"error":"pairing code already used"}"#, "mint a new code"),
+            (410, #"{"error":"pairing code expired"}"#, "expired"),
+            (429, #"{"error":"pairing attempts exhausted"}"#, "Too many pairing attempts"),
+        ]
+        for scenario in cases {
+            let (client, _) = makeClient { _ in (scenario.status, Data(scenario.body.utf8)) }
+            do {
+                _ = try await client.pair(
+                    baseURL: try IOSAPIClient.validatedBaseURL("http://127.0.0.1:8000"),
+                    code: "12345678",
+                    label: "iPhone"
+                )
+                XCTFail("expected a pairing refusal for HTTP \(scenario.status)")
+            } catch let error as APIError {
+                XCTAssertNotEqual(error, .unauthorized)
+                XCTAssertEqual(error.statusCode, scenario.status)
+                let description = try XCTUnwrap(error.errorDescription)
+                XCTAssertTrue(
+                    description.contains(scenario.guidance),
+                    "HTTP \(scenario.status) should guide with '\(scenario.guidance)': \(description)"
+                )
+                XCTAssertFalse(description.contains("no longer paired"))
+            } catch {
+                XCTFail("unexpected error: \(error)")
+            }
+        }
+    }
+
     func testWritePreservesStructured400409And410ErrorsWithoutRetry() async throws {
         let cases: [(status: Int, code: String, message: String)] = [
             (400, "validation_error", "RIR is outside the allowed range"),

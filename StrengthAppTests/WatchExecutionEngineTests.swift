@@ -162,6 +162,69 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertNil(engine.lastError)
     }
 
+    /// #42 item 7: recordSet applies the shared capture-time bounds, so a non-finite or
+    /// out-of-range set is refused with the reason and nothing is stored to strand at sync.
+    func testRecordSetRejectsInvalidEntriesAndStoresNothing() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            throw APIError.transport("offline")
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        try engine.selectItem(0)
+
+        let invalid: [(WatchExecutionEngine.SetEntry, SetEntryValidation.Violation)] = [
+            (entry(loadKg: .infinity), .invalidLoad),
+            (entry(loadKg: .nan), .invalidLoad),
+            (entry(loadKg: -1), .invalidLoad),
+            (entry(velocityMps: .infinity), .invalidVelocity),
+            (entry(velocityMps: 0), .invalidVelocity),
+            (entry(reps: -1), .negativeReps),
+            (entry(rir: 7), .rirOutOfRange),
+            (
+                entry(repVelocities: [RepVelocity(repIndex: 1, velocityMps: .infinity)]),
+                .invalidVelocity
+            ),
+        ]
+        for (candidate, violation) in invalid {
+            let result = engine.recordSet(candidate)
+            XCTAssertFalse(result.persisted, "\(violation) must not persist")
+            XCTAssertEqual(
+                result.stop,
+                .conflict(code: "invalid_set", message: violation.message)
+            )
+            XCTAssertEqual(engine.lastError, violation.message)
+        }
+        XCTAssertEqual(engine.pendingCount, 0, "no invalid set may reach the ledger")
+        XCTAssertTrue(try store.load().operations.isEmpty)
+
+        // Zero reps is valid (the server's minimum) and still records.
+        let zeroReps = engine.recordSet(entry(reps: 0))
+        XCTAssertTrue(zeroReps.persisted)
+        XCTAssertEqual(engine.pendingCount, 1)
+    }
+
+    private func entry(
+        loadKg: Double? = 140,
+        reps: Int = 3,
+        rir: Int? = 2,
+        velocityMps: Double? = nil,
+        repVelocities: [RepVelocity]? = nil
+    ) -> WatchExecutionEngine.SetEntry {
+        WatchExecutionEngine.SetEntry(
+            exerciseId: "competition_squat",
+            planItemIndex: 0,
+            setIndex: 1,
+            loadKg: loadKg,
+            reps: reps,
+            rir: rir,
+            velocityMps: velocityMps,
+            repVelocities: repVelocities
+        )
+    }
+
     func testRestIsAnchoredAtTheEndSetStampNotTheSaveTime() async throws {
         let transport = AsyncStubTransport { request in
             if request.url?.path.hasSuffix("/workouts") == true {

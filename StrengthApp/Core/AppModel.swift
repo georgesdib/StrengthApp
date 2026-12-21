@@ -305,6 +305,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private let logger = Logger(subsystem: "StrengthApp", category: "offline-execution")
     private var planPollTask: Task<Void, Never>?
     private var planPollFailures = 0
+    /// The server's latest poll guidance (`retry_after_ms` from the acknowledgement or the
+    /// plan state); honoured as a floor on the poll interval, never as a speedup.
+    private var planRetryAfterMs: Int?
     private static let maxPlanPollFailures = 10
     @Published private(set) var isSaving = false {
         didSet {
@@ -3545,6 +3548,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private func adoptPlanAcknowledgement(
         _ ack: PlanRequestAck, fallbackSettings: PlanSettings
     ) {
+        planRetryAfterMs = ack.retryAfterMs
         planSettings = ack.settings ?? fallbackSettings
         planExecutionID = ack.executionId ?? planExecutionID
         prescriptionState = .generating(
@@ -3600,15 +3604,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     // MARK: Plan request (R7)
 
-    /// Poll cadence for a request in flight. 60 s is a copy threshold, not a timeout, so a slow
-    /// build keeps polling until the server reports a terminal state (contract section 5).
-    static func planPollIntervalMs(elapsedSeconds: Int) -> Int {
-        if elapsedSeconds < 10 { return 1_000 }
-        if elapsedSeconds < 60 { return 2_000 }
-        if elapsedSeconds < 300 { return 5_000 }
-        return 10_000
-    }
-
     private func startPlanPolling() {
         planPollTask?.cancel()
         planPollTask = Task { [weak self] in
@@ -3620,6 +3615,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private func stopPlanPolling() {
         planPollTask?.cancel()
         planPollTask = nil
+        planRetryAfterMs = nil
     }
 
     private var planElapsedSeconds: Int {
@@ -3631,7 +3627,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     private func pollPlanUntilSettled() async {
         while !Task.isCancelled {
-            let interval = Self.planPollIntervalMs(elapsedSeconds: planElapsedSeconds)
+            let interval = PlanPollCadence.intervalMs(
+                elapsedSeconds: planElapsedSeconds, retryAfterMs: planRetryAfterMs
+            )
             try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000)
             if Task.isCancelled { return }
             if await pollPlanOnce() { return }
@@ -3644,6 +3642,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         do {
             let state = try await client.planState(session: session)
             planPollFailures = 0
+            planRetryAfterMs = state.retryAfterMs
             applyPlanState(state)
             switch state.status {
             case "queued", "building":

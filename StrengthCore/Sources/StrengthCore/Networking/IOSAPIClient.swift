@@ -551,8 +551,59 @@ public final class IOSAPIClient {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try encoder.encode(PairRequest(code: cleanCode, label: cleanLabel))
         let (data, response) = try await performNoRetry(request)
+        // Pairing refusals are about the code, not a dead credential (#42 item 12): the generic
+        // validate() maps every 401 to .unauthorized ("no longer paired"), which is wrong here.
+        // Map the pair route's own answers to guidance the athlete can act on.
+        if let failure = Self.pairingFailure(status: response.statusCode, data: data) {
+            throw failure
+        }
         try validate(response, data: data)
         return try decode(PairResponse.self, from: data)
+    }
+
+    /// The pair route's refusal, translated into recovery guidance; nil when the response is a
+    /// success or a failure the generic validation should describe.
+    ///
+    /// The server answers a wrong code with 401 "wrong pairing code", a spent or stale code
+    /// with 410 "pairing code already used"/"pairing code expired", and an exhausted code with
+    /// 429 "pairing attempts exhausted". There is no pairing idempotency on the server, so a
+    /// lost success response cannot be replayed: the minted device's token is unrecoverable
+    /// and the only recovery is a fresh code (the orphaned device can be revoked later).
+    static func pairingFailure(status: Int, data: Data) -> APIError? {
+        guard !(200...299).contains(status) else { return nil }
+        let message = (try? JSONDecoder().decode(ServerErrorBody.self, from: data))?.error
+        switch status {
+        case 401:
+            return .http(
+                status: status,
+                message: "That pairing code was not accepted. Check the 8 digits and try again.",
+                fields: [:]
+            )
+        case 410 where message == "pairing code already used":
+            return .http(
+                status: status,
+                message: "That pairing code has already been used. If you just paired and the "
+                    + "response was lost, this device did not receive its token and cannot "
+                    + "recover it: mint a new code with strength-coach ios pair and pair again.",
+                fields: [:]
+            )
+        case 410 where message == "pairing code expired":
+            return .http(
+                status: status,
+                message: "That pairing code has expired. Mint a new code with "
+                    + "strength-coach ios pair and pair again.",
+                fields: [:]
+            )
+        case 429:
+            return .http(
+                status: status,
+                message: "Too many pairing attempts for that code. Mint a new code with "
+                    + "strength-coach ios pair and pair again.",
+                fields: [:]
+            )
+        default:
+            return nil
+        }
     }
 
     // MARK: Watch devices

@@ -1891,6 +1891,25 @@ public final class WatchExecutionEngine {
     /// starts the rest and flushes in the background, so End set never waits on the phone.
     @discardableResult
     public func recordSet(_ entry: SetEntry) -> CaptureResult {
+        // Capture-time bounds, the same validation the correction path applies (#42 item 7):
+        // text parsing accepts "inf", and a non-finite or out-of-range set stored here would
+        // strand at sync as a conflict. Refuse it now, with the reason, and store nothing.
+        let repVelocityViolation: SetEntryValidation.Violation? =
+            (entry.repVelocities ?? []).contains {
+                !$0.velocityMps.isFinite || $0.velocityMps <= 0
+            } ? .invalidVelocity : nil
+        if let violation = SetEntryValidation.validate(
+            reps: entry.reps,
+            rir: entry.rir,
+            loadKg: entry.loadKg,
+            velocityMps: entry.velocityMps
+        ) ?? repVelocityViolation {
+            lastError = violation.message
+            return CaptureResult(
+                persisted: false,
+                stop: .conflict(code: "invalid_set", message: violation.message)
+            )
+        }
         guard phase == .active else {
             return CaptureResult(
                 persisted: false,

@@ -1285,7 +1285,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             )
         }
         watchPairing.onHandoffOperationAttempted = { [weak self] operationId in
-            self?.watchHandoff.markHandedOffOperationAttempted(operationId)
+            self?.watchHandoff.markHandedOffOperationAttempted(operationId) ?? false
         }
         watchPairing.outboxHoldsOperation = { [weak self] operationId in
             guard let self else { return false }

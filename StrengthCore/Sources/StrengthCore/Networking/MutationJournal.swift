@@ -104,7 +104,7 @@ public enum MutationKind: String, Codable, CaseIterable {
         case .startWorkout, .addSet, .removeSet, .updateSet, .executionEvents,
              .rateForm, .executionChange, .completeWorkout, .reconciliation,
              .abandonWorkout, .manualRecovery, .healthkitBodyweight,
-             .healthkitActivity,.prescription, .illness, .exerciseNote:
+             .healthkitActivity, .prescription, .illness, .exerciseNote:
             return true
         case .explain:
             return false

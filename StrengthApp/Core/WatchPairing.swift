@@ -274,12 +274,12 @@ struct RememberedHandoffAddSet: Codable {
 /// Durable, cross-launch memory of handoff add-set indices shared by the live coordinator and the
 /// background-wake inbox.
 ///
-/// Entries are never evicted by count: a duplicate handoff may arrive after the phone has already
-/// committed and removed the original operation, and losing its remembered index would make the
-/// retry change the body under the same idempotency key (an `idempotency_conflict`). Each entry is
-/// a few bytes keyed by the operation id.
+/// A bounded recent-operation cache. The watch outbox is itself bounded (256 operations); this
+/// keeps a generous retry tail without allowing UserDefaults and every subsequent rewrite to grow
+/// without limit. The server's receipt window remains the ultimate bound on safe idempotent replay.
 enum HandoffAddSetIndexMemory {
     static let defaultsKey = "watch.handoff.addSetIndexes.v1"
+    static let maxEntries = 512
 
     static func entries(in defaults: UserDefaults) -> [RememberedHandoffAddSet] {
         guard let data = defaults.data(forKey: defaultsKey),
@@ -314,6 +314,9 @@ enum HandoffAddSetIndexMemory {
             workoutId: workoutId,
             setIndex: setIndex
         ))
+        if entries.count > maxEntries {
+            entries.removeFirst(entries.count - maxEntries)
+        }
         if let data = try? JSONEncoder().encode(entries) {
             defaults.set(data, forKey: defaultsKey)
         }

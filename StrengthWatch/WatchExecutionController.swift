@@ -703,8 +703,11 @@ final class WatchExecutionController: ObservableObject {
             return
         }
         // Capture is local-first: the ledger accepts a set with no credential and syncs it after
-        // re-pairing. A missing session must never discard the set silently.
-        guard let row = selectedRow else { return }
+        // re-pairing. Authentication gates flushing, never the local capture decision.
+        guard WatchSetCapturePolicy.decision(
+            hasSelectedExercise: selectedRow != nil,
+            hasCredential: currentSession() != nil
+        ) == .captureLocally, let row = selectedRow else { return }
         let itemIndex = row.planItemIndex
         let entry = WatchExecutionEngine.SetEntry(
             exerciseId: row.exerciseId,

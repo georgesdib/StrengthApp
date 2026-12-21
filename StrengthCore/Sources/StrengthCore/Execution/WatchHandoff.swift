@@ -172,7 +172,7 @@ public extension WatchHandoffOperation {
         switch operation {
         case .abandon:
             return .abandon
-        case .bootstrap:
+        case .bootstrap, .today:
             return nil
         default:
             break
@@ -207,7 +207,7 @@ public extension WatchHandoffOperation {
         case .finish:
             return WatchHandoffCoding.decodeSnakeCase(CompleteWorkoutRequest.self, from: payload)
                 .map(OfflineOperationBody.completeWorkout)
-        case .bootstrap, .abandon:
+        case .bootstrap, .today, .abandon:
             return nil
         }
     }

@@ -1523,3 +1523,10 @@ Accepted limitations:
   WP3 ledger path.
 - Phone-recorded sets reach the watch on the push that follows each save; a payload dropped while
   the watch is unreachable costs one stale view until its next foreground refresh.
+
+
+## Telemetry enrichment boundary
+
+Execution-event batches are enriched with the phone's local-to-server set mapping immediately before the batch is claimed for replay. Only an unattempted batch may be rewritten: after an HTTP attempt, its operation id and exact encoded body are immutable because the server may already have committed it and stored an idempotency receipt.
+
+Consequently, if a set mapping arrives after a telemetry batch was attempted, or the phone is offline and cannot establish the mapping before the attempt, the event may be accepted without `set_id`. The set itself remains durable and is not affected; the limitation is loss of the optional event-to-set/heart-rate association. The client deliberately does not rewrite or resend the attempted event body under the same key. A future protocol that needs complete linkage must provide a server-supported event correction/association operation with its own idempotency identity.

@@ -146,6 +146,49 @@ final class WatchPairingTests: XCTestCase {
         )
     }
 
+    func testWatchMintIdempotencyKeyRotatesAfterReceiptWindow() async {
+        let (store, defaults, suite) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        store.watchMintIdempotencyKey = "expired-mint-key"
+        store.watchMintIdempotencyKeyCreatedAt = Date().addingTimeInterval(-2 * 60 * 60)
+        let connectivity = FakeWatchConnectivity()
+        var persistedKeyAtSend: String?
+        var persistedCreatedAtAtSend: Date?
+        let transport = StubTransport { request in
+            guard request.httpMethod == "POST",
+                  request.url?.path == "/api/ios/v1/devices/watch" else {
+                return (404, Data())
+            }
+            persistedKeyAtSend = store.watchMintIdempotencyKey
+            persistedCreatedAtAtSend = store.watchMintIdempotencyKeyCreatedAt
+            return (201, self.mintBody(epoch: 1))
+        }
+        let coordinator = WatchPairingCoordinator(
+            client: IOSAPIClient(transport: transport),
+            store: store,
+            connectivity: connectivity
+        )
+        coordinator.start(session: phoneSession, homeBaseURL: store.homeServerURL)
+
+        await coordinator.pair()
+
+        let request = transport.requests.first {
+            $0.url?.path == "/api/ios/v1/devices/watch"
+        }
+        let key = request?.value(forHTTPHeaderField: "Idempotency-Key")
+        XCTAssertNotNil(key)
+        XCTAssertNotEqual(key, "expired-mint-key")
+        XCTAssertEqual(persistedKeyAtSend, key)
+        XCTAssertEqual(
+            persistedCreatedAtAtSend?.timeIntervalSinceNow ?? 0,
+            0,
+            accuracy: 5
+        )
+        // Adopting the minted credential clears the key for the next deliberate mint.
+        XCTAssertNil(store.watchMintIdempotencyKey)
+        XCTAssertNil(store.watchMintIdempotencyKeyCreatedAt)
+    }
+
     func testPairSendsTokenThenAckMarksPaired() async {
         let (store, defaults, suite) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }

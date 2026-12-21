@@ -143,7 +143,7 @@ enum WatchHandoffAckFactory {
         switch operation {
         case .start, .addSet, .updateSet, .removeSet, .finish, .abandon, .rateForm:
             return true
-        case .bootstrap, .executionEvents:
+        case .bootstrap, .today, .executionEvents:
             return false
         }
     }
@@ -361,7 +361,7 @@ final class WatchHandoffInbox {
                 continue
             }
             guard let entry = outboxEntry(for: operation, senderId: senderId, capture: capture) else {
-                let unsupported = operation.operation == .bootstrap
+                let unsupported = operation.operation == .bootstrap || operation.operation == .today
                 sendAck(
                     WatchHandoffAckFactory.rejected(
                         operation.operationId,

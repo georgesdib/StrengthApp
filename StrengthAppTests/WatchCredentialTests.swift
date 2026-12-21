@@ -10,13 +10,17 @@ final class WatchCredentialTests: XCTestCase {
         token: String? = "watch-token",
         status: WatchCredentialStatus = .ready,
         deviceID: String = "watch-1",
-        home: String = "http://home.local:8000"
+        home: String = "http://home.local:8000",
+        serverId: String? = "server-1",
+        pairingDeviceId: String? = "phone-1"
     ) -> WatchCredentialContext {
         WatchCredentialContext(
             epoch: epoch,
             configVersion: configVersion,
             homeBaseURL: home,
             deviceID: deviceID,
+            serverId: serverId,
+            pairingDeviceId: pairingDeviceId,
             token: token,
             issuedAt: "2026-11-10T20:00:00Z",
             status: status
@@ -28,6 +32,23 @@ final class WatchCredentialTests: XCTestCase {
         let decoded = try WatchCredentialContext(dictionary: original.dictionary)
         XCTAssertEqual(decoded, original)
         XCTAssertEqual(try decoded.validated(), original)
+    }
+
+    func testContextCarriesServerAndParentPairingIdentity() throws {
+        let original = context(serverId: "server-a", pairingDeviceId: "phone-a")
+        let decoded = try WatchCredentialContext(dictionary: original.dictionary)
+        XCTAssertEqual(decoded.serverId, "server-a")
+        XCTAssertEqual(decoded.pairingDeviceId, "phone-a")
+    }
+
+    func testCredentialStorePersistsServerAndParentPairingIdentity() throws {
+        let suite = "WatchCredentialTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = WatchCredentialStore(defaults: defaults, tokens: InMemoryTokenStore())
+        _ = try store.apply(context(serverId: "server-a", pairingDeviceId: "phone-a"))
+        XCTAssertEqual(store.stored?.serverId, "server-a")
+        XCTAssertEqual(store.stored?.pairingDeviceId, "phone-a")
     }
 
     func testContextCarriesTheSceneMapping() throws {

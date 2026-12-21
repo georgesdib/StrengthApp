@@ -149,6 +149,9 @@ final class CredentialCoordinator: ObservableObject {
         watchPairing.reset()
         tokens.delete()
         store.device = nil
+        // Forgetting ends any pairing flow: the next pairing attempt mints a fresh
+        // Idempotency-Key instead of reusing one bound to the forgotten pairing's request.
+        store.pairingIdempotencyKey = nil
         store.clearWatchLink()
         host.credentialDevice = nil
         host.credentialSession = nil

@@ -300,10 +300,12 @@ final class FaultHTTPTransport: HTTPTransport {
 @MainActor
 final class FaultServerTransport: HTTPTransport {
     struct Receipt {
+        let scope: String
         let route: String
         let body: String
         let status: Int
         let data: Data
+        let expiresAt: Date
     }
 
     struct Mutation {
@@ -317,6 +319,8 @@ final class FaultServerTransport: HTTPTransport {
     let now: () -> Date
     /// The server's late-reconciliation window. Tests may shorten it or advance the clock.
     var reconciliationWindow: TimeInterval = 7 * 24 * 60 * 60
+    /// Mirrors the server's idempotency receipt retention capability.
+    var receiptRetention: TimeInterval = 30 * 24 * 60 * 60
     /// The terminal snapshot kept so late work can still be evaluated after a finish.
     private(set) var completedWorkout: WorkoutDetail?
     /// When the session completed in the injected clock's domain, if it has.
@@ -504,8 +508,15 @@ final class FaultServerTransport: HTTPTransport {
                 data: Data(#"{"error":"origin_device_id does not belong to this workout's pairing","code":"origin_not_in_pairing"}"#.utf8)
             )
         }
-        if let existing = receipts[key] {
-            guard existing.route == path, existing.body == canonical else {
+        // Production receipts are scoped to the authenticated device, not globally to the
+        // Idempotency-Key. Expired receipts no longer protect a replay and are removed before
+        // lookup, matching the advertised server retention window.
+        let scope = request.value(forHTTPHeaderField: "Authorization") ?? "anonymous"
+        receipts = receipts.filter { $0.value.expiresAt > now() }
+        let receiptKey = scope + "|" + key
+        if let existing = receipts[receiptKey] {
+            guard existing.scope == scope,
+                  existing.route == path, existing.body == canonical else {
                 let conflict = #"{"error":"Idempotency-Key was already used for a different request","code":"idempotency_conflict"}"#
                 return respond(request, status: 409, data: Data(conflict.utf8))
             }
@@ -515,7 +526,14 @@ final class FaultServerTransport: HTTPTransport {
         // Like the real server, a refused mutation stores no receipt: a retry with the same key
         // and a corrected body is therefore allowed.
         if status < 400 {
-            receipts[key] = Receipt(route: path, body: canonical, status: status, data: data)
+            receipts[receiptKey] = Receipt(
+                scope: scope,
+                route: path,
+                body: canonical,
+                status: status,
+                data: data,
+                expiresAt: now().addingTimeInterval(receiptRetention)
+            )
             committed.append(Mutation(key: key, path: path, body: body))
         }
         return respond(request, status: status, data: data)

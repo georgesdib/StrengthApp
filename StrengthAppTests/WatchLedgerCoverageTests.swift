@@ -725,7 +725,12 @@ final class WatchLedgerCoverageTests: XCTestCase {
 
         XCTAssertEqual(
             stop,
-            .conflict(code: "plan_consumed", message: "This plan was already started.")
+            .conflict(
+                code: "plan_consumed_details_required",
+                message: "The server says this plan was already used but did not identify the "
+                    + "workout. Update the Home Server before retrying; the start remains "
+                    + "saved for review."
+            )
         )
         XCTAssertEqual(engine.phase, .ready)
         XCTAssertNil(engine.workout)
@@ -737,8 +742,17 @@ final class WatchLedgerCoverageTests: XCTestCase {
             capture.operations.first(where: { $0.operationId == start.operationId })
         )
         XCTAssertEqual(stored.state, .conflict)
-        XCTAssertEqual(stored.lastError, "This plan was already started.")
-        XCTAssertEqual(engine.lastError, "This plan was already started. (plan_consumed)")
+        XCTAssertEqual(
+            stored.lastError,
+            "The server says this plan was already used but did not identify the workout. "
+                + "Update the Home Server before retrying; the start remains saved for review."
+        )
+        XCTAssertEqual(
+            engine.lastError,
+            "The server says this plan was already used but did not identify the workout. "
+                + "Update the Home Server before retrying; the start remains saved for review. "
+                + "(plan_consumed_details_required)"
+        )
         engine.handoffPendingOperations(force: true)
         XCTAssertEqual(
             handoff.operations.filter { $0.operationId == start.operationId }.count,
@@ -769,7 +783,12 @@ final class WatchLedgerCoverageTests: XCTestCase {
 
         XCTAssertEqual(
             stop,
-            .conflict(code: "plan_consumed", message: "This plan was already started.")
+            .conflict(
+                code: "plan_consumed_details_required",
+                message: "The server says this plan was already used but did not identify the "
+                    + "workout. Update the Home Server before retrying; the start remains "
+                    + "saved for review."
+            )
         )
         XCTAssertEqual(engine.phase, .active, "the newer session stays live")
         XCTAssertEqual(engine.workout?.workoutId, "workout-2")

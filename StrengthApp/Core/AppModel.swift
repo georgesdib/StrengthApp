@@ -1285,7 +1285,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             )
         }
         watchPairing.onHandoffOperationAttempted = { [weak self] operationId in
-            self?.watchHandoff.markHandedOffOperationAttempted(operationId)
+            self?.watchHandoff.markHandedOffOperationAttempted(operationId) ?? false
         }
         watchPairing.outboxHoldsOperation = { [weak self] operationId in
             guard let self else { return false }
@@ -1454,6 +1454,13 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     /// Inputs are validated before any network call, so a typo never creates a half-pairing.
     /// A successful pairing stores the route, device and token together, then refreshes and
     /// replays the journal before the first Health sync.
+    ///
+    /// The attempt carries the persisted pairing Idempotency-Key for this exact request (see
+    /// `PairedStore.pairingKey`), so retrying after a lost success response — including after
+    /// a relaunch — replays the original device and token instead of stranding them. The key
+    /// is cleared only once the token and device are stored, so a Keychain save failure still
+    /// retries under the same key; a server `idempotency_conflict` clears it so the next
+    /// attempt starts a new flow with a fresh code.
     func pair() async {
         guard !isPairing else { return }
         pairingError = nil
@@ -1479,10 +1486,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             return
         }
 
-        isPairing = true
-        defer { isPairing = false }
+        isPairing = true; defer { isPairing = false }
         do {
-            let response = try await client.pair(baseURL: baseURL, code: code, label: label)
+            let response = try await client.pair(baseURL: baseURL, code: code, label: label,
+                idempotencyKey: store.pairingKey(baseURL: baseURL, code: code, label: label))
             // Cache identity follows the pairing, not the address it was reached through.
             store.serverId = response.serverId
             try tokens.save(response.token)
@@ -1491,12 +1498,11 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                 label: response.device.label
             )
             storeServerRoute(baseURL)
-            store.device = paired
+            store.device = paired; store.pairingIdempotencyKey = nil
             device = paired
             pairedServerURL = baseURL.absoluteString
             serverURLText = baseURL.absoluteString
-            pairingLabelText = response.device.label
-            pairingCodeText = ""
+            pairingLabelText = response.device.label; pairingCodeText = ""
             session = IOSSession(
                 baseURL: baseURL,
                 token: response.token,
@@ -1521,6 +1527,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                 await syncHealthKit()
             }
         } catch {
+            if (error as? APIError)?.code == "idempotency_conflict" { store.pairingIdempotencyKey = nil }
             pairingError = message(for: error)
         }
     }

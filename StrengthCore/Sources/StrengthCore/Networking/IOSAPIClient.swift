@@ -650,12 +650,17 @@ public final class IOSAPIClient {
     }
 
     public func bootstrap(session: IOSSession) async throws -> BootstrapResponse {
+        let response: BootstrapResponse
         do {
-            return try await get(path: "api/ios/v1/bootstrap", query: [], session: session)
+            response = try await get(
+                path: "api/ios/v1/bootstrap", query: [], session: session
+            )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }
-            return try await relayed(.bootstrap, session: session)
+            response = try await relayed(.bootstrap, session: session)
         }
+        journal?.configure(capabilities: response.capabilities)
+        return response
     }
 
 // MARK: - Cardio overview (C6b)

@@ -50,7 +50,7 @@ final class WorkoutDraftStoreTests: XCTestCase {
     }
 
     func testExpiredWorkoutDraftKeysArePrunedOnStoreCreation() throws {
-        let suite = "WorkoutDraftStoreTests-\\(UUID().uuidString)"
+        let suite = "WorkoutDraftStoreTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         struct Persisted: Encodable {
@@ -74,7 +74,7 @@ final class WorkoutDraftStoreTests: XCTestCase {
     }
 
     func testDraftStoreCapsAbandonedWorkoutKeys() throws {
-        let suite = "WorkoutDraftStoreTests-\\(UUID().uuidString)"
+        let suite = "WorkoutDraftStoreTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         struct Persisted: Encodable {
@@ -84,7 +84,7 @@ final class WorkoutDraftStoreTests: XCTestCase {
         }
         let now = Date()
         for index in 0..<40 {
-            let workoutId = "workout-\\(index)"
+            let workoutId = "workout-\(index)"
             let payload = Persisted(
                 workoutId: workoutId,
                 drafts: ["squat|0": sampleDraft()],
@@ -92,7 +92,7 @@ final class WorkoutDraftStoreTests: XCTestCase {
             )
             defaults.set(
                 try JSONEncoder().encode(payload),
-                forKey: "workoutDrafts.\\(workoutId)"
+                forKey: "workoutDrafts.\(workoutId)"
             )
         }
 

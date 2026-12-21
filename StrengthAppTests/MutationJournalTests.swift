@@ -267,7 +267,7 @@ final class MutationJournalTests: XCTestCase {
         try journal.record(entry(operation: "new"))
         XCTAssertEqual(
             journal.all(for: "device-1", serverURL: "http://127.0.0.1:8000")
-                .map(\\.operationId),
+                .map(\.operationId),
             ["forty-day-old", "new"]
         )
     }

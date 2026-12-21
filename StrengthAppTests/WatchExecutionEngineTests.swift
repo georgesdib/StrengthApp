@@ -221,7 +221,11 @@ final class WatchExecutionEngineTests: XCTestCase {
             credentialStore: credentials
         )
         engine.cachedPlan = cachedPlan()
-        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        // Sessionless start queues the work without an immediate network attempt, so the start
+        // stays unattempted and follows the same-server re-pair's new watch identity.
+        let started = await engine.start(
+            issuedPlanID: "plan-1", session: nil, deviceID: "watch-1"
+        )
         XCTAssertTrue(started)
 
         _ = try credentials.apply(WatchCredentialContext(
@@ -254,6 +258,9 @@ final class WatchExecutionEngineTests: XCTestCase {
             }
             if request.url?.path.hasSuffix("/sets") == true {
                 return (200, responseData)
+            }
+            if request.url?.path.hasSuffix("/execution-events") == true {
+                return (200, Data(Self.eventsAccepted.utf8))
             }
             return (404, Data())
         }

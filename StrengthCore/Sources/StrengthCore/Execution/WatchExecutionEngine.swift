@@ -4045,19 +4045,19 @@ public final class WatchExecutionEngine {
         guard let credential = credentialStore?.stored else { return nil }
         guard let capture = try? store.load(), let owner = capture.serverId else { return nil }
         guard owner != credential.serverId else { return nil }
-        let message = "This workout was captured on a different server. Re-pair with its original server to sync it; the work remains saved on this watch."
+        let conflictMessage = "This workout was captured on a different server. Re-pair with its original server to sync it; the work remains saved on this watch."
         do {
             let updated = try store.perform { capture in
                 for index in capture.operations.indices where capture.operations[index].state == .pending {
                     capture.operations[index].state = .conflict
                     capture.operations[index].ackState = .conflict
-                    capture.operations[index].lastError = message
+                    capture.operations[index].lastError = conflictMessage
                     capture.operations[index].lastErrorCode = "capture_server_mismatch"
                 }
             }
             apply(updated)
-            lastError = message
-            return .conflict(code: "capture_server_mismatch", message: message)
+            lastError = conflictMessage
+            return .conflict(code: "capture_server_mismatch", message: conflictMessage)
         } catch {
             return .storage(message(for: error))
         }
@@ -4162,8 +4162,6 @@ public final class WatchExecutionEngine {
         return status == 409 && code == "plan_item_mismatch"
     }
 
-    /// True when a start was refused because its issued plan was already consumed by the workout
-    /// this start itself owns.
     /// True when a server reports a consumed plan but omits (or misidentifies) the
     /// execution id required to prove this exact start was already committed.
     private func isUnverifiableConsumedStart(

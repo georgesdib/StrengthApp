@@ -143,6 +143,7 @@ final class PairingIdempotencyKeyTests: XCTestCase {
             tokens: InMemoryTokenStore(),
             store: store
         )
+        await model.onLaunch()
         preparePairing(model)
         await model.pair()
 
@@ -189,6 +190,7 @@ final class PairingIdempotencyKeyTests: XCTestCase {
             tokens: InMemoryTokenStore(),
             store: store
         )
+        await model.onLaunch()
         preparePairing(model)
 
         await model.pair()
@@ -248,6 +250,7 @@ final class PairingIdempotencyKeyTests: XCTestCase {
             tokens: InMemoryTokenStore(),
             store: store
         )
+        await model.onLaunch()
         preparePairing(model)
         await model.pair()
         XCTAssertEqual(model.phase, .pairing)

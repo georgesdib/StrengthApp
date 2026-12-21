@@ -207,7 +207,7 @@ public extension WatchHandoffOperation {
         case .finish:
             return WatchHandoffCoding.decodeSnakeCase(CompleteWorkoutRequest.self, from: payload)
                 .map(OfflineOperationBody.completeWorkout)
-        case .bootstrap, .abandon:
+        case .bootstrap, .today, .abandon:
             return nil
         }
     }

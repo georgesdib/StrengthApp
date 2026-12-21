@@ -56,3 +56,11 @@ final class FaultServerReceiptTests: XCTestCase {
         return request
     }
 }
+
+private extension JSONDecoder {
+    static var withSnakeCase: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return decoder
+    }
+}

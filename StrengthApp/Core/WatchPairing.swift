@@ -2058,7 +2058,7 @@ final class WatchPairingCoordinator: ObservableObject {
             // The phone cannot build the completed workout — its totals are the server's — so the
             // acknowledgement says "owned" and the watch keeps its local finished state.
             return relayHeld(request, payload: nil)
-        case .start, .abandon, .updateSet, .removeSet:
+        case .start, .abandon, .updateSet, .removeSet, .today:
             // A start binds at first sync through the watch's own queue (D13), an abandon is the
             // safety valve that only means something once the server hears it, and a correction
             // or removal relayed live has no per-kind hold callback: the watch keeps its ledger

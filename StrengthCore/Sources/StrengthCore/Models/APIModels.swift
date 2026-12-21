@@ -103,7 +103,7 @@ public struct Capabilities: Codable, Equatable, Sendable {
 
 /// Read-only programme context for Today (WP4). Every block is optional so an older server
 /// or a profile without an anchor still decodes.
-public struct ProgrammeHeader: Decodable, Equatable, Sendable {
+public struct ProgrammeHeader: Codable, Equatable, Sendable {
     public let trainedWeek: Int?
     public let dup: ProgrammeHeaderDUP?
     public let deload: ProgrammeHeaderDeload?
@@ -112,7 +112,7 @@ public struct ProgrammeHeader: Decodable, Equatable, Sendable {
 
 /// The DUP cycle block on the programme header: whether the cycle is on and which of its weeks the
 /// training week maps to. Nil fields mean the server computed no DUP position.
-public struct ProgrammeHeaderDUP: Decodable, Equatable, Sendable {
+public struct ProgrammeHeaderDUP: Codable, Equatable, Sendable {
     public let enabled: Bool?
     public let cycleWeeks: Int?
     public let cycleWeek: Int?
@@ -123,7 +123,7 @@ public struct ProgrammeHeaderDUP: Decodable, Equatable, Sendable {
 /// The deload block on the programme header: the calendar week, why the deload was triggered, and
 /// the open scheduled event a decision addresses. The nested `scheduled` block is authoritative;
 /// the flat copies exist only for payloads written before it was nested.
-public struct ProgrammeHeaderDeload: Decodable, Equatable, Sendable {
+public struct ProgrammeHeaderDeload: Codable, Equatable, Sendable {
     public let calendarWeek: Int?
     public let status: String?
     public let trigger: String?
@@ -152,7 +152,7 @@ public struct ProgrammeHeaderDeload: Decodable, Equatable, Sendable {
 }
 
 /// The scheduled deload event behind `ProgrammeHeaderDeload.scheduled`.
-public struct ProgrammeHeaderScheduledDeload: Decodable, Equatable, Sendable {
+public struct ProgrammeHeaderScheduledDeload: Codable, Equatable, Sendable {
     public let eventId: String?
     public let windowStartsOn: String?
     public let windowEndsOn: String?
@@ -164,7 +164,7 @@ public struct ProgrammeHeaderScheduledDeload: Decodable, Equatable, Sendable {
 
 /// The next competition on the programme header. Display only: the date and remaining days are
 /// the server's, and nothing here feeds a training decision.
-public struct ProgrammeHeaderCompetition: Decodable, Equatable, Sendable {
+public struct ProgrammeHeaderCompetition: Codable, Equatable, Sendable {
     public let date: String?
     public let daysUntil: Int?
     public let window: String?
@@ -241,7 +241,7 @@ public struct CoachingCue: Codable, Equatable, Sendable {
 /// The Today read for one date: any active workout, the programme header, and the server's
 /// coaching cue and illness episode state. Every block except `date` is optional so that an older
 /// server or an unanchored profile still decodes.
-public struct TodayResponse: Decodable, Sendable {
+public struct TodayResponse: Codable, Sendable {
     public let date: String
     /// The server's illness episode state for the day, when it sends one.
     public let illness: IllnessState?
@@ -280,10 +280,21 @@ public struct TodayResponse: Decodable, Sendable {
             )?.illness
         }
     }
+
+    /// Encodes only the current top-level shape; the legacy `readiness` envelope is accepted on
+    /// decode but never emitted.
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(date, forKey: .date)
+        try container.encodeIfPresent(illness, forKey: .illness)
+        try container.encodeIfPresent(activeWorkout, forKey: .activeWorkout)
+        try container.encodeIfPresent(programmeHeader, forKey: .programmeHeader)
+        try container.encodeIfPresent(coaching, forKey: .coaching)
+    }
 }
 
 /// The server's illness episode state for a date. A start survives days; only "I'm better" ends it.
-public struct IllnessState: Decodable, Equatable, Sendable {
+public struct IllnessState: Codable, Equatable, Sendable {
     public let active: Bool
     public let startedOn: String?
     public let dayCount: Int?

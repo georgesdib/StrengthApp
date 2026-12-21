@@ -186,6 +186,37 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(try store.load().pairingDeviceId, "phone-a")
     }
 
+    func testDirectWatchAddSetSurfacesDroppedPlanAttribution() async throws {
+        var response = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(Self.watchWorkout.utf8)) as? [String: Any]
+        )
+        response["attribution_dropped"] = [
+            "exercise_id": "competition_squat",
+            "plan_item_index": 5,
+            "set_index": 1
+        ]
+        let responseData = try JSONSerialization.data(withJSONObject: response)
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            if request.url?.path.hasSuffix("/sets") == true {
+                return (200, responseData)
+            }
+            return (404, Data())
+        }
+        let engine = makeEngine(transport: transport)
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        let captured = engine.recordSet(entry(setIndex: 1))
+        XCTAssertTrue(captured.persisted)
+
+        let stop = await engine.flush(session: session())
+
+        XCTAssertEqual(stop, .allSent)
+        XCTAssertTrue(engine.lastError?.contains("saved as extra work") == true)
+    }
+
     // MARK: - Sets
 
     func testAddSetIsPerformedWhenTheSetStartedNotWhenItWasSaved() async throws {

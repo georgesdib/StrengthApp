@@ -146,6 +146,33 @@ final class WatchPairingTests: XCTestCase {
         )
     }
 
+    func testWatchMintIdempotencyKeyRotatesAfterReceiptWindow() async {
+        let (store, defaults, suite) = makeStore()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        store.watchMintIdempotencyKey = "expired-mint-key"
+        store.watchMintIdempotencyKeyCreatedAt = Date().addingTimeInterval(-2 * 60 * 60)
+        let connectivity = FakeWatchConnectivity()
+        let (coordinator, transport, _) = makeCoordinator(
+            store: store, connectivity: connectivity
+        )
+        coordinator.start(session: phoneSession, homeBaseURL: store.homeServerURL)
+
+        await coordinator.pair()
+
+        let request = transport.requests.first {
+            $0.url?.path == "/api/ios/v1/devices/watch"
+        }
+        let key = request?.value(forHTTPHeaderField: "Idempotency-Key")
+        XCTAssertNotNil(key)
+        XCTAssertNotEqual(key, "expired-mint-key")
+        XCTAssertEqual(store.watchMintIdempotencyKey, key)
+        XCTAssertEqual(
+            store.watchMintIdempotencyKeyCreatedAt?.timeIntervalSinceNow ?? 0,
+            0,
+            accuracy: 5
+        )
+    }
+
     func testPairSendsTokenThenAckMarksPaired() async {
         let (store, defaults, suite) = makeStore()
         defer { defaults.removePersistentDomain(forName: suite) }

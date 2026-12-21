@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import StrengthCore
 
@@ -49,6 +50,10 @@ final class PairedStore {
     private let deviceKey = "ios.paired.device"
     private let watchConfigVersionKey = "ios.watch.configVersion"
     private let watchMintKeyKey = "ios.watch.mintIdempotencyKey"
+    private let watchMintCreatedAtKey = "ios.watch.mintIdempotencyKey.createdAt"
+    private let pairingIdempotencyKeyKey = "ios.pairing.idempotencyKey"
+    private let pairingIdempotencyKeyCreatedAtKey = "ios.pairing.idempotencyKey.createdAt"
+    private let pairingIdempotencyKeyFingerprintKey = "ios.pairing.idempotencyKey.request"
     private let watchLinkKey = SharedDefaultsKeys.watchLink
 
     init(defaults: UserDefaults = .standard) {
@@ -121,7 +126,105 @@ final class PairedStore {
     /// replacement. Cleared when the minted credential is adopted or the pairing is forgotten.
     var watchMintIdempotencyKey: String? {
         get { defaults.string(forKey: watchMintKeyKey) }
-        set { defaults.setValue(newValue, forKey: watchMintKeyKey) }
+        set {
+            defaults.setValue(newValue, forKey: watchMintKeyKey)
+            if newValue == nil {
+                defaults.removeObject(forKey: watchMintCreatedAtKey)
+            } else if defaults.object(forKey: watchMintCreatedAtKey) == nil {
+                defaults.set(Date(), forKey: watchMintCreatedAtKey)
+            }
+        }
+    }
+
+    var watchMintIdempotencyKeyCreatedAt: Date? {
+        get { defaults.object(forKey: watchMintCreatedAtKey) as? Date }
+        set {
+            if let newValue {
+                defaults.set(newValue, forKey: watchMintCreatedAtKey)
+            } else {
+                defaults.removeObject(forKey: watchMintCreatedAtKey)
+            }
+        }
+    }
+
+    /// How long the server replays a pairing under the same Idempotency-Key and identical
+    /// request (one hour). A stored key older than this can no longer recover a lost success
+    /// response, so the next attempt rotates to a fresh key instead of naming a dead operation.
+    static let pairingKeyReplayWindow: TimeInterval = 60 * 60
+
+    /// The Idempotency-Key for a phone-pairing attempt that has not succeeded yet.
+    ///
+    /// Persisted before the first attempt and kept across retries and relaunches so a lost
+    /// success response can be replayed by the server (same key, identical request) instead of
+    /// stranding the minted device's token. The key is bound to a fingerprint of the exact
+    /// request it first named (see `pairingKey(baseURL:code:label:now:)`): editing the server
+    /// address, code or label is a new pairing flow and rotates to a fresh key at the next
+    /// attempt, while re-entering the identical request after a relaunch reuses it. Cleared on
+    /// successful pairing, on a server `idempotency_conflict`, and when the pairing is forgotten.
+    var pairingIdempotencyKey: String? {
+        get { defaults.string(forKey: pairingIdempotencyKeyKey) }
+        set {
+            defaults.setValue(newValue, forKey: pairingIdempotencyKeyKey)
+            if newValue == nil {
+                defaults.removeObject(forKey: pairingIdempotencyKeyCreatedAtKey)
+                defaults.removeObject(forKey: pairingIdempotencyKeyFingerprintKey)
+            } else if defaults.object(forKey: pairingIdempotencyKeyCreatedAtKey) == nil {
+                defaults.set(Date(), forKey: pairingIdempotencyKeyCreatedAtKey)
+            }
+        }
+    }
+
+    var pairingIdempotencyKeyCreatedAt: Date? {
+        get { defaults.object(forKey: pairingIdempotencyKeyCreatedAtKey) as? Date }
+        set {
+            if let newValue {
+                defaults.set(newValue, forKey: pairingIdempotencyKeyCreatedAtKey)
+            } else {
+                defaults.removeObject(forKey: pairingIdempotencyKeyCreatedAtKey)
+            }
+        }
+    }
+
+    /// The Idempotency-Key to send with one pairing attempt, generating and persisting it
+    /// before the attempt when this request has none yet.
+    ///
+    /// The stored key is reused only while it still names this exact request and is inside the
+    /// server's replay window; a changed address, code or label, or an aged-out key, starts a
+    /// new pairing flow with a fresh key rather than risking a server `idempotency_conflict`.
+    /// `code` and `label` must already be normalized, as the fingerprint binds the key to the
+    /// request as sent.
+    func pairingKey(baseURL: URL, code: String, label: String, now: Date = Date()) -> String {
+        let fingerprint = Self.pairingRequestFingerprint(
+            baseURL: baseURL, code: code, label: label
+        )
+        if let existing = pairingIdempotencyKey, !existing.isEmpty,
+           defaults.string(forKey: pairingIdempotencyKeyFingerprintKey) == fingerprint {
+            if let createdAt = pairingIdempotencyKeyCreatedAt {
+                if now.timeIntervalSince(createdAt) <= Self.pairingKeyReplayWindow {
+                    return existing
+                }
+            } else {
+                // A key without age metadata gets one full replay window from now before
+                // rotating, preserving a potentially lost success response.
+                pairingIdempotencyKeyCreatedAt = now
+                return existing
+            }
+        }
+        let key = UUID().uuidString.lowercased()
+        pairingIdempotencyKey = key
+        pairingIdempotencyKeyCreatedAt = now
+        defaults.set(fingerprint, forKey: pairingIdempotencyKeyFingerprintKey)
+        return key
+    }
+
+    /// A digest of the exact pairing request a key names. The pairing code itself is never
+    /// stored; the digest only answers whether a retry is the identical request.
+    private static func pairingRequestFingerprint(
+        baseURL: URL, code: String, label: String
+    ) -> String {
+        let material = baseURL.absoluteString + "\n" + code + "\n" + label
+        return SHA256.hash(data: Data(material.utf8))
+            .map { String(format: "%02x", $0) }.joined()
     }
 
     @discardableResult

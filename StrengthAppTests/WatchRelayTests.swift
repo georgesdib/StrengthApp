@@ -53,6 +53,35 @@ final class WatchRelayTests: XCTestCase {
         XCTAssertEqual(request.issuedPlanId, "plan-1")
     }
 
+    func testTodayReadFallsBackToPhoneRelayWhenWatchCredentialIsRejected() async throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let today = try decoder.decode(TodayResponse.self, from: Data(Fixtures.today.utf8))
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let relay = RecordingRelay()
+        relay.response = WatchRelayResponse(
+            requestId: "today-request", ok: true, payload: try encoder.encode(today)
+        )
+        let transport = StubTransport { _ in (401, Data(#"{"error":"unauthorized"}"#.utf8)) }
+        let client = IOSAPIClient(transport: transport)
+        client.relay = relay
+        client.requiresPhoneRelay = true
+        let session = IOSSession(
+            baseURL: URL(string: "http://home.local:8000")!,
+            token: "",
+            deviceID: "watch-1"
+        )
+
+        let response = try await client.today(session: session)
+
+        XCTAssertEqual(response.activeWorkout?.workoutId, today.activeWorkout?.workoutId)
+        let request = try XCTUnwrap(relay.requests.first)
+        XCTAssertEqual(request.operation, .today)
+        XCTAssertEqual(request.token, "")
+        XCTAssertNil(request.workoutId)
+    }
+
     func testTransportFailureFallsBackToThePhoneWithTheWatchTokenForBootstrap() async throws {
         let relay = RecordingRelay()
         relay.response = WatchRelayResponse(

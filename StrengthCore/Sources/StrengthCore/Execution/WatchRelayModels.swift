@@ -4,6 +4,8 @@ import Foundation
 /// a retry cannot duplicate a write.
 public enum WatchRelayOperation: String, Codable, Sendable, Hashable {
     case bootstrap
+    /// Authenticated Today snapshot used by the watch's collision-renumber fallback.
+    case today
     case start
     case addSet
     case updateSet

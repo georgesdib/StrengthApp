@@ -274,12 +274,12 @@ struct RememberedHandoffAddSet: Codable {
 /// Durable, cross-launch memory of handoff add-set indices shared by the live coordinator and the
 /// background-wake inbox.
 ///
-/// Entries are never evicted by count: a duplicate handoff may arrive after the phone has already
-/// committed and removed the original operation, and losing its remembered index would make the
-/// retry change the body under the same idempotency key (an `idempotency_conflict`). Each entry is
-/// a few bytes keyed by the operation id.
+/// A bounded recent-operation cache. The watch outbox is itself bounded (256 operations); this
+/// keeps a generous retry tail without allowing UserDefaults and every subsequent rewrite to grow
+/// without limit. The server's receipt window remains the ultimate bound on safe idempotent replay.
 enum HandoffAddSetIndexMemory {
     static let defaultsKey = "watch.handoff.addSetIndexes.v1"
+    static let maxEntries = 512
 
     static func entries(in defaults: UserDefaults) -> [RememberedHandoffAddSet] {
         guard let data = defaults.data(forKey: defaultsKey),
@@ -314,6 +314,9 @@ enum HandoffAddSetIndexMemory {
             workoutId: workoutId,
             setIndex: setIndex
         ))
+        if entries.count > maxEntries {
+            entries.removeFirst(entries.count - maxEntries)
+        }
         if let data = try? JSONEncoder().encode(entries) {
             defaults.set(data, forKey: defaultsKey)
         }
@@ -351,6 +354,8 @@ final class WatchPairingCoordinator: ObservableObject {
     /// Applied after a relayed watch write so the phone's merged view stays current and a
     /// consumed phone-side plan preview cannot outlive the start that used it.
     var onRelayedWorkout: ((WorkoutDetail) -> Void)?
+    /// Surfaces when the server accepted a watch set but dropped its plan-slot attribution.
+    var onAttributionDropped: (() -> Void)?
     /// Called when the phone's own credential is refused while committing a relayed watch write.
     /// Relayed execution writes are authorised as the phone, so that 401 is the phone's credential
     /// failure, never the watch's. The relay reply to the watch is retryable and keeps its work.
@@ -376,7 +381,7 @@ final class WatchPairingCoordinator: ObservableObject {
     /// through either the handoff or a live-relay hold callback. The outbox entry is marked
     /// attempted so its replay keeps the exact request body the server may have stored a receipt
     /// for rather than renumbering an add-set.
-    var onHandoffOperationAttempted: ((String) -> Void)?
+    var onHandoffOperationAttempted: ((String) -> Bool)?
     /// True when the phone's outbox already holds this operation id, so a re-delivery is
     /// acknowledged as accepted without appending or committing a second copy.
     var outboxHoldsOperation: ((String) -> Bool)?
@@ -875,11 +880,24 @@ final class WatchPairingCoordinator: ObservableObject {
     /// instead of revoking it and minting a replacement. The key persists until the credential
     /// is adopted or the pairing is forgotten.
     private func mintIdempotencyKey() -> String {
+        let retentionSeconds = max(
+            60, cachedBootstrap?()?.capabilities.watchMintReceiptRetentionSeconds ?? 3_600
+        )
         if let existing = store.watchMintIdempotencyKey, !existing.isEmpty {
-            return existing
+            if let createdAt = store.watchMintIdempotencyKeyCreatedAt {
+                if Date().timeIntervalSince(createdAt) <= TimeInterval(retentionSeconds) {
+                    return existing
+                }
+            } else {
+                // A key written by an older build has no age metadata. Give it one full receipt
+                // window from upgrade before rotating it, preserving a potentially lost 201.
+                store.watchMintIdempotencyKeyCreatedAt = Date()
+                return existing
+            }
         }
         let key = UUID().uuidString.lowercased()
         store.watchMintIdempotencyKey = key
+        store.watchMintIdempotencyKeyCreatedAt = Date()
         return key
     }
 
@@ -1136,6 +1154,8 @@ final class WatchPairingCoordinator: ObservableObject {
             configVersion: store.watchConfigVersion,
             homeBaseURL: homeBaseURL.absoluteString,
             deviceID: link.deviceID,
+            serverId: store.serverId,
+            pairingDeviceId: store.device?.deviceID,
             token: token,
             issuedAt: Self.timestamp(),
             status: .ready,
@@ -1195,6 +1215,8 @@ final class WatchPairingCoordinator: ObservableObject {
             configVersion: store.watchConfigVersion,
             homeBaseURL: homeBaseURL.absoluteString,
             deviceID: link.deviceID,
+            serverId: store.serverId,
+            pairingDeviceId: store.device?.deviceID,
             token: nil,
             issuedAt: Self.timestamp(),
             status: .revoked
@@ -1565,7 +1587,7 @@ final class WatchPairingCoordinator: ObservableObject {
         }
         let deviceID = operation.deviceId ?? senderId
         guard operation.decodedBody(stampingOriginDeviceId: deviceID) != nil else {
-            let unsupported = operation.operation == .bootstrap
+            let unsupported = operation.operation == .bootstrap || operation.operation == .today
             return WatchHandoffAckFactory.rejected(
                 operation.operationId,
                 code: unsupported
@@ -1808,6 +1830,8 @@ final class WatchPairingCoordinator: ObservableObject {
                 return try await relayBootstrap(
                     request, session: commitSession, coders: coders
                 )
+            case .today:
+                return try await relayToday(request, session: commitSession, coders: coders)
             case .start:
                 return try await relayStart(
                     request, session: commitSession, coders: coders, handoff: handoff
@@ -1907,8 +1931,8 @@ final class WatchPairingCoordinator: ObservableObject {
                         // A refused start is already held attempted as a conflict; the
                         // attempted marker would flip it back to pending and clear the
                         // refusal. Only an ordinary pending hold needs it.
-                        if refusal == nil {
-                            onHandoffOperationAttempted?(handoff.operationId)
+                        if refusal == nil, !(onHandoffOperationAttempted?(handoff.operationId) ?? true) {
+                            return relayAttemptMarkerRetry(request)
                         }
                         onHandoffOperationAccepted?()
                         return relayHeld(request, payload: nil)
@@ -1976,7 +2000,9 @@ final class WatchPairingCoordinator: ObservableObject {
                 if let key = request.idempotencyKey {
                     client.discardPendingOperation(key)
                 }
-                onHandoffOperationAttempted?(handoff.operationId)
+                guard onHandoffOperationAttempted?(handoff.operationId) ?? true else {
+                    return relayAttemptMarkerRetry(request)
+                }
                 onHandoffOperationAccepted?()
                 return relayHeld(request, payload: detail.flatMap { coders.encode($0) })
             case .declined:
@@ -1992,7 +2018,9 @@ final class WatchPairingCoordinator: ObservableObject {
                   case .held(let held)? = await holdAddSet?(
                       body, key, request.deviceID, workoutId
                   ) else { return nil }
-            onHandoffOperationAttempted?(key)
+            guard onHandoffOperationAttempted?(key) ?? true else {
+                return relayAttemptMarkerRetry(request)
+            }
             return relayHeld(request, payload: held.flatMap { coders.encode($0) })
         case .rateForm:
             guard let key = request.idempotencyKey,
@@ -2047,6 +2075,16 @@ final class WatchPairingCoordinator: ObservableObject {
         )
     }
 
+    private func relayAttemptMarkerRetry(_ request: WatchRelayRequest) -> WatchRelayResponse {
+        WatchRelayResponse(
+            requestId: request.requestId,
+            ok: false,
+            errorMessage: "The iPhone could not record the send attempt. Keep this operation on the watch and retry.",
+            retryable: true,
+            errorCode: "handoff_attempt_marker_failed"
+        )
+    }
+
     /// Whether a relay failure leaves the operation valid but undelivered.
     private static func isHoldable(_ error: Error) -> Bool {
         guard let api = error as? APIError else { return false }
@@ -2068,6 +2106,17 @@ final class WatchPairingCoordinator: ObservableObject {
         coders: RelayCoders
     ) async throws -> WatchRelayResponse {
         let value = try await client.bootstrap(session: session)
+        return relaySuccess(request, payload: coders.encode(value))
+    }
+
+    /// Relays the authoritative Today snapshot using the phone's credential. This is a read-only
+    /// fallback for the watch's set-index collision repair when it has no direct token/path.
+    private func relayToday(
+        _ request: WatchRelayRequest,
+        session: IOSSession,
+        coders: RelayCoders
+    ) async throws -> WatchRelayResponse {
+        let value = try await client.today(session: session)
         return relaySuccess(request, payload: coders.encode(value))
     }
 
@@ -2186,6 +2235,9 @@ final class WatchPairingCoordinator: ObservableObject {
             mappedSetIDs: localSetMap.serverSetIDs
         ) {
             recordSetID(deviceId: originDeviceId, localSetId: key, setId: setId)
+        }
+        if value.attributionDropped != nil {
+            onAttributionDropped?()
         }
         if handoff == nil || shouldAdoptRelayedWorkout(value, operation: .addSet) {
             onRelayedWorkout?(value)

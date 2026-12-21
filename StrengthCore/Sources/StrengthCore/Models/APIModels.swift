@@ -58,6 +58,8 @@ public struct Capabilities: Codable, Equatable, Sendable {
     public let receiptRetentionDays: Int?
     /// How long a completed session accepts late events from another device (days).
     public let reconciliationWindowDays: Int?
+    /// Lifetime of a watch-mint receipt, which temporarily retains the plaintext watch token.
+    public let watchMintReceiptRetentionSeconds: Int?
 
     public init(
         prescription: Bool,
@@ -68,7 +70,8 @@ public struct Capabilities: Codable, Equatable, Sendable {
         healthkitActivity: Bool? = nil,
         intelligenceRead: Bool? = nil,
         receiptRetentionDays: Int? = nil,
-        reconciliationWindowDays: Int? = nil
+        reconciliationWindowDays: Int? = nil,
+        watchMintReceiptRetentionSeconds: Int? = nil
     ) {
         self.prescription = prescription
         self.workoutWrite = workoutWrite
@@ -79,6 +82,7 @@ public struct Capabilities: Codable, Equatable, Sendable {
         self.intelligenceRead = intelligenceRead
         self.receiptRetentionDays = receiptRetentionDays
         self.reconciliationWindowDays = reconciliationWindowDays
+        self.watchMintReceiptRetentionSeconds = watchMintReceiptRetentionSeconds
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -91,6 +95,7 @@ public struct Capabilities: Codable, Equatable, Sendable {
         case intelligenceRead
         case receiptRetentionDays
         case reconciliationWindowDays = "reconciliationWindowDays"
+        case watchMintReceiptRetentionSeconds
     }
 }
 

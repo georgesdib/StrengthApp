@@ -263,6 +263,7 @@ public final class WatchExecutionEngine {
 
     private let client: IOSAPIClient
     private let store: OfflineCaptureStore
+    private let credentialStore: WatchCredentialStore?
     private var ladder = RetryLadder()
     private var networkPolicy = HomeNetworkPolicy()
     private var deferredPlan: (revision: Int, plan: PrescriptionPlan)?
@@ -320,16 +321,63 @@ public final class WatchExecutionEngine {
         store: OfflineCaptureStore,
         relay: (any WatchRelayTransport)? = nil,
         requiresPhoneRelay: Bool = false,
+        credentialStore: WatchCredentialStore? = nil,
         now: @escaping () -> Date = Date.init
     ) {
         self.client = client
         self.store = store
+        self.credentialStore = credentialStore
         self.now = now
         client.relay = relay
         client.requiresPhoneRelay = requiresPhoneRelay
     }
 
     // MARK: - Derived state
+
+    /// Re-checks the durable ledger immediately after a credential context is applied,
+    /// so cross-server work is visibly quarantined before the next flush trigger.
+    @discardableResult
+    public func refreshCredentialOwnership() -> WatchFlushStop? {
+        guard let credential = credentialStore?.stored else { return nil }
+        if let capture = try? store.load(),
+           capture.serverId == nil, capture.pairingDeviceId == nil,
+           capture.activeWorkout == nil, capture.operations.isEmpty {
+            do {
+                let stamped = try store.perform { capture in
+                    capture.serverId = credential.serverId
+                    capture.pairingDeviceId = credential.pairingDeviceId
+                }
+                apply(stamped)
+            } catch {
+                return .storage(message(for: error))
+            }
+        }
+        if let capture = try? store.load(),
+           let owner = capture.serverId,
+           owner == credential.serverId,
+           capture.operations.contains(where: {
+               $0.state == .conflict && $0.lastErrorCode == "capture_server_mismatch"
+           }) {
+            // Returning to the owning server restores only conflicts created by our quarantine;
+            // unrelated user/server conflicts remain untouched.
+            do {
+                let restored = try store.perform { capture in
+                    for index in capture.operations.indices
+                    where capture.operations[index].lastErrorCode == "capture_server_mismatch" {
+                        capture.operations[index].state = .pending
+                        capture.operations[index].ackState = .pending
+                        capture.operations[index].lastError = nil
+                        capture.operations[index].lastErrorCode = nil
+                    }
+                }
+                apply(restored)
+                lastError = nil
+            } catch {
+                return .storage(message(for: error))
+            }
+        }
+        return quarantineCaptureForDifferentServer()
+    }
 
     /// True when the phone advertised durable handoff support, so `flush` hands work to the
     /// phone instead of calling the server or the live relay.
@@ -2539,6 +2587,14 @@ public final class WatchExecutionEngine {
                 lastError = conflicts.last.map(conflictDisplayError)
                 return .allSent
             }
+            if isUnverifiableConsumedStart(rejectedError, operation: operation) {
+                return settleRejectedStart(
+                    operation,
+                    code: "plan_consumed_details_required",
+                    message: "The server says this plan was already used but did not identify the workout. Update the Home Server before retrying; the start remains saved for review.",
+                    status: ack.errorStatus
+                )
+            }
             if operation.kind == .start {
                 // A refused start must not leave a zombie workout active: preserve the start as a
                 // conflict and clear the optimistic session in the same write.
@@ -2707,6 +2763,9 @@ public final class WatchExecutionEngine {
                 updatedWorkout = removingSet(body.setId, from: workout)
             }
             clearConfirmedSetMapping(body.setId, from: &record)
+        }
+        if detail?.attributionDropped != nil {
+            lastError = "The set was saved as extra work: the plan slot it named no longer matches."
         }
         let isFinish = operation.kind == .completeWorkout
         if isFinish, var current = record, var finish = current.finish {
@@ -3101,6 +3160,7 @@ public final class WatchExecutionEngine {
     /// persistence point stays inside the step that owns it, so the queue and the adopted active
     /// workout never disagree.
     private func performFlush(session: IOSSession) async -> WatchFlushStop {
+        if let stop = quarantineCaptureForDifferentServer() { return stop }
         adoptLocalDeviceIdentity(session.deviceID)
         if let stop = flushGateStop() { return stop }
         if durableHandoffEnabled {
@@ -3324,6 +3384,9 @@ public final class WatchExecutionEngine {
         }
         handedOffOperations.removeValue(forKey: claimedOperation.operationId)
         if let detail {
+            if detail.attributionDropped != nil {
+                lastError = "The set was saved as extra work: the plan slot it named no longer matches."
+            }
             switch claimedOperation.body {
             case .updateSet, .removeSet:
                 // A correction or removal reply is folded into the live view like a durable
@@ -3869,6 +3932,14 @@ public final class WatchExecutionEngine {
             if status >= 500 || status == 408 || status == 429 {
                 return transient(error)
             }
+            if isUnverifiableConsumedStart(error, operation: operation) {
+                return settleRejectedStart(
+                    operation,
+                    code: "plan_consumed_details_required",
+                    message: "The server says this plan was already used but did not identify the workout. Update the Home Server before retrying; the start remains saved for review.",
+                    status: status
+                )
+            }
             // A start the server definitively refused must not leave the optimistic session
             // active; settleRejectedStart preserves the operation as a conflict and clears it.
             if operation.kind == .start {
@@ -3952,11 +4023,44 @@ public final class WatchExecutionEngine {
 
     private func mutate(_ body: (inout OfflineCapture) throws -> Void) throws {
         let capture = try store.perform { capture in
+            // New watch ledgers are stamped from the credential that authorised their creation.
+            // Never overwrite an existing owner: it is the evidence needed to quarantine work
+            // after the watch is paired to a different server.
+            if capture.serverId == nil, capture.pairingDeviceId == nil,
+               capture.activeWorkout == nil, capture.operations.isEmpty,
+               let credential = self.credentialStore?.stored {
+                capture.serverId = credential.serverId
+                capture.pairingDeviceId = credential.pairingDeviceId
+            }
             try body(&capture)
             self.enrichUnattemptedEvents(in: &capture)
         }
         apply(capture)
         handoffPendingOperations()
+    }
+
+    /// Refuses replay when a ledger belongs to a different server. The entries remain on
+    /// the watch as visible conflicts; pairing to the original server again makes them eligible.
+    private func quarantineCaptureForDifferentServer() -> WatchFlushStop? {
+        guard let credential = credentialStore?.stored else { return nil }
+        guard let capture = try? store.load(), let owner = capture.serverId else { return nil }
+        guard owner != credential.serverId else { return nil }
+        let message = "This workout was captured on a different server. Re-pair with its original server to sync it; the work remains saved on this watch."
+        do {
+            let updated = try store.perform { capture in
+                for index in capture.operations.indices where capture.operations[index].state == .pending {
+                    capture.operations[index].state = .conflict
+                    capture.operations[index].ackState = .conflict
+                    capture.operations[index].lastError = message
+                    capture.operations[index].lastErrorCode = "capture_server_mismatch"
+                }
+            }
+            apply(updated)
+            lastError = message
+            return .conflict(code: "capture_server_mismatch", message: message)
+        } catch {
+            return .storage(message(for: error))
+        }
     }
 
     private func refresh() {
@@ -4060,6 +4164,19 @@ public final class WatchExecutionEngine {
 
     /// True when a start was refused because its issued plan was already consumed by the workout
     /// this start itself owns.
+    /// True when a server reports a consumed plan but omits (or misidentifies) the
+    /// execution id required to prove this exact start was already committed.
+    private func isUnverifiableConsumedStart(
+        _ error: Error,
+        operation: OfflineOperation
+    ) -> Bool {
+        guard operation.kind == .start,
+              let api = error as? APIError,
+              case let .server(status, code, _, _, details) = api,
+              status == 410, code == "plan_consumed" else { return false }
+        return details["workout_id"]?.stringValue != operation.workoutId
+    }
+
     private func isSameWorkoutConsumedStart(
         _ error: Error,
         operation: OfflineOperation

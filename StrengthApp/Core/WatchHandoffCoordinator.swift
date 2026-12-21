@@ -83,6 +83,11 @@ final class WatchHandoffCoordinator: ObservableObject {
         self.offline = offline
         self.watchPairing = watchPairing
         self.host = host
+        watchPairing.onAttributionDropped = { [weak self] in
+            self?.offline.setSyncError(
+                "The set was saved as extra work: the plan slot it named no longer matches."
+            )
+        }
     }
 
     // MARK: Durable watch handoff
@@ -185,23 +190,32 @@ final class WatchHandoffCoordinator: ObservableObject {
     /// outbox entry attempted prevents replay from renumbering a colliding add-set, which would
     /// change the body under the same idempotency key and turn an idempotent replay into a
     /// conflict instead of the stored receipt.
-    func markHandedOffOperationAttempted(_ operationId: String) {
+    @discardableResult
+    func markHandedOffOperationAttempted(_ operationId: String) -> Bool {
         // A start held as a manual-recovery conflict is already attempted; marking it
         // would return it to pending and clear the persisted refusal (issue #6).
-        guard offline.currentOutboxOperations().first(where: {
+        guard let operation = offline.currentOutboxOperations().first(where: {
             $0.operationId == operationId
-        })?.state == .pending else { return }
+        }) else { return true }
+        // A definitive conflict (for example a refused start) is already terminal and must not
+        // be moved back to pending. An already-attempted row is safe to replay unchanged.
+        guard operation.state == .pending else { return true }
+        if operation.attemptedAt != nil { return true }
         do {
             _ = try offline.markAttempted(operationId)
+            return true
         } catch let error as OfflineCaptureStoreError {
             // The operation may already have been acknowledged or removed; that is not an error.
-            if case .operationNotFound = error { return }
+            if case .operationNotFound = error { return true }
             // A live storage failure must not be swallowed: an unattempted held row could later
             // be renumbered/re-stamped under the same key and turn an idempotent retry into a
-            // conflict. Surface the failure beside the pending work instead.
+            // conflict. Surface the failure beside the pending work and refuse to acknowledge
+            // ownership to the watch; it must retain the exact operation for another delivery.
             offline.setSyncError(message(for: error))
+            return false
         } catch {
             offline.setSyncError(message(for: error))
+            return false
         }
     }
 

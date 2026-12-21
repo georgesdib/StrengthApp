@@ -554,7 +554,8 @@ final class IOSAPIClientTests: XCTestCase {
         let response = try await client.pair(
             baseURL: try IOSAPIClient.validatedBaseURL("http://127.0.0.1:8000"),
             code: "1234 5678",
-            label: "  Gym iPhone  "
+            label: "  Gym iPhone  ",
+            idempotencyKey: "pair-key-1"
         )
 
         XCTAssertEqual(response.token, "token-abc")
@@ -569,11 +570,29 @@ final class IOSAPIClientTests: XCTestCase {
             "application/json"
         )
         XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertEqual(
+            request.value(forHTTPHeaderField: "Idempotency-Key"),
+            "pair-key-1"
+        )
         let body = try JSONDecoder().decode(
             [String: String].self,
             from: XCTUnwrap(request.httpBody)
         )
         XCTAssertEqual(body, ["code": "12345678", "label": "Gym iPhone"])
+    }
+
+    /// Without a key the pair request keeps the legacy one-use shape: no header is sent, so
+    /// an older server sees exactly the request it always saw.
+    func testPairWithoutAnIdempotencyKeySendsNoKeyHeader() async throws {
+        let (client, transport) = makeClient { _ in (200, Data(Fixtures.pair.utf8)) }
+        _ = try await client.pair(
+            baseURL: try IOSAPIClient.validatedBaseURL("http://127.0.0.1:8000"),
+            code: "12345678",
+            label: "iPhone"
+        )
+
+        let request = try XCTUnwrap(transport.requests.first)
+        XCTAssertNil(request.value(forHTTPHeaderField: "Idempotency-Key"))
     }
 
     // MARK: Errors
@@ -649,6 +668,11 @@ final class IOSAPIClientTests: XCTestCase {
             (410, #"{"error":"pairing code already used"}"#, "mint a new code"),
             (410, #"{"error":"pairing code expired"}"#, "expired"),
             (429, #"{"error":"pairing attempts exhausted"}"#, "Too many pairing attempts"),
+            (
+                409,
+                #"{"error":"idempotency key was already used with a different pairing request","code":"idempotency_conflict"}"#,
+                "fresh code"
+            ),
         ]
         for scenario in cases {
             let (client, _) = makeClient { _ in (scenario.status, Data(scenario.body.utf8)) }
@@ -668,6 +692,12 @@ final class IOSAPIClientTests: XCTestCase {
                     "HTTP \(scenario.status) should guide with '\(scenario.guidance)': \(description)"
                 )
                 XCTAssertFalse(description.contains("no longer paired"))
+                if scenario.status == 409 {
+                    // The stable code survives so the caller can drop the stored pairing key
+                    // and start a new flow instead of reusing the conflicted key.
+                    XCTAssertEqual(error.code, "idempotency_conflict")
+                    XCTAssertFalse(error.isAuthenticationFailure)
+                }
             } catch {
                 XCTFail("unexpected error: \(error)")
             }

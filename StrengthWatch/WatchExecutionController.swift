@@ -167,7 +167,8 @@ final class WatchExecutionController: ObservableObject {
             client: IOSAPIClient(),
             store: OfflineCaptureStore(fileURL: Self.recordFileURL),
             relay: relay,
-            requiresPhoneRelay: true
+            requiresPhoneRelay: true,
+            credentialStore: store
         )
         self.engine.handoffTransport = handoff
         healthRecorder?.onHeartRate = { [weak self] bpm in
@@ -702,8 +703,11 @@ final class WatchExecutionController: ObservableObject {
             return
         }
         // Capture is local-first: the ledger accepts a set with no credential and syncs it after
-        // re-pairing. A missing session must never discard the set silently.
-        guard let row = selectedRow else { return }
+        // re-pairing. Authentication gates flushing, never the local capture decision.
+        guard WatchSetCapturePolicy.decision(
+            hasSelectedExercise: selectedRow != nil,
+            hasCredential: currentSession() != nil
+        ) == .captureLocally, let row = selectedRow else { return }
         let itemIndex = row.planItemIndex
         let entry = WatchExecutionEngine.SetEntry(
             exerciseId: row.exerciseId,
@@ -1485,6 +1489,9 @@ final class WatchExecutionController: ObservableObject {
     /// never-attempted entries, and reconcile a live session. The credential callback fires
     /// without waiting for the next app activation or retry tick.
     func credentialsAvailable() async {
+        if let stop = engine.refreshCredentialOwnership() {
+            await handle(stop)
+        }
         sync()
         await phoneBecameReachable()
     }

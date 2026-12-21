@@ -172,7 +172,7 @@ public extension WatchHandoffOperation {
         switch operation {
         case .abandon:
             return .abandon
-        case .bootstrap:
+        case .bootstrap, .today:
             return nil
         default:
             break

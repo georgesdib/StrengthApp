@@ -376,7 +376,7 @@ final class WatchPairingCoordinator: ObservableObject {
     /// through either the handoff or a live-relay hold callback. The outbox entry is marked
     /// attempted so its replay keeps the exact request body the server may have stored a receipt
     /// for rather than renumbering an add-set.
-    var onHandoffOperationAttempted: ((String) -> Void)?
+    var onHandoffOperationAttempted: ((String) -> Bool)?
     /// True when the phone's outbox already holds this operation id, so a re-delivery is
     /// acknowledged as accepted without appending or committing a second copy.
     var outboxHoldsOperation: ((String) -> Bool)?
@@ -1907,8 +1907,8 @@ final class WatchPairingCoordinator: ObservableObject {
                         // A refused start is already held attempted as a conflict; the
                         // attempted marker would flip it back to pending and clear the
                         // refusal. Only an ordinary pending hold needs it.
-                        if refusal == nil {
-                            onHandoffOperationAttempted?(handoff.operationId)
+                        if refusal == nil, !(onHandoffOperationAttempted?(handoff.operationId) ?? true) {
+                            return relayAttemptMarkerRetry(request)
                         }
                         onHandoffOperationAccepted?()
                         return relayHeld(request, payload: nil)
@@ -1976,7 +1976,9 @@ final class WatchPairingCoordinator: ObservableObject {
                 if let key = request.idempotencyKey {
                     client.discardPendingOperation(key)
                 }
-                onHandoffOperationAttempted?(handoff.operationId)
+                guard onHandoffOperationAttempted?(handoff.operationId) ?? true else {
+                    return relayAttemptMarkerRetry(request)
+                }
                 onHandoffOperationAccepted?()
                 return relayHeld(request, payload: detail.flatMap { coders.encode($0) })
             case .declined:
@@ -1992,7 +1994,9 @@ final class WatchPairingCoordinator: ObservableObject {
                   case .held(let held)? = await holdAddSet?(
                       body, key, request.deviceID, workoutId
                   ) else { return nil }
-            onHandoffOperationAttempted?(key)
+            guard onHandoffOperationAttempted?(key) ?? true else {
+                return relayAttemptMarkerRetry(request)
+            }
             return relayHeld(request, payload: held.flatMap { coders.encode($0) })
         case .rateForm:
             guard let key = request.idempotencyKey,
@@ -2044,6 +2048,16 @@ final class WatchPairingCoordinator: ObservableObject {
     private func relayHeld(_ request: WatchRelayRequest, payload: Data?) -> WatchRelayResponse {
         WatchRelayResponse(
             requestId: request.requestId, ok: true, payload: payload, held: true
+        )
+    }
+
+    private func relayAttemptMarkerRetry(_ request: WatchRelayRequest) -> WatchRelayResponse {
+        WatchRelayResponse(
+            requestId: request.requestId,
+            ok: false,
+            errorMessage: "The iPhone could not record the send attempt. Keep this operation on the watch and retry.",
+            retryable: true,
+            errorCode: "handoff_attempt_marker_failed"
         )
     }
 

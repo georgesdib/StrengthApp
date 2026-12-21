@@ -72,7 +72,6 @@ public struct PendingMutation: Codable, Equatable, Identifiable {
 
     public var isReplayable: Bool {
         guard state == .pending else { return false }
-        if isPreserved { return true }
         let days = replayWindowDays ?? 28
         return Date().timeIntervalSince(createdAt) <= TimeInterval(days) * 24 * 60 * 60
     }

@@ -143,7 +143,7 @@ enum WatchHandoffAckFactory {
         switch operation {
         case .start, .addSet, .updateSet, .removeSet, .finish, .abandon, .rateForm:
             return true
-        case .bootstrap, .executionEvents:
+        case .bootstrap, .today, .executionEvents:
             return false
         }
     }

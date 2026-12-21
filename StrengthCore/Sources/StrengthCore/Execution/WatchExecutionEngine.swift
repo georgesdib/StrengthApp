@@ -340,8 +340,8 @@ public final class WatchExecutionEngine {
     /// so cross-server work is visibly quarantined before the next flush trigger.
     @discardableResult
     public func refreshCredentialOwnership() -> WatchFlushStop? {
-        if let credential = credentialStore?.stored,
-           let capture = try? store.load(),
+        guard let credential = credentialStore?.stored else { return nil }
+        if let capture = try? store.load(),
            capture.serverId == nil, capture.pairingDeviceId == nil,
            capture.activeWorkout == nil, capture.operations.isEmpty {
             do {
@@ -350,6 +350,30 @@ public final class WatchExecutionEngine {
                     capture.pairingDeviceId = credential.pairingDeviceId
                 }
                 apply(stamped)
+            } catch {
+                return .storage(message(for: error))
+            }
+        }
+        if let capture = try? store.load(),
+           let owner = capture.serverId,
+           owner == credential.serverId,
+           capture.operations.contains(where: {
+               $0.state == .conflict && $0.lastErrorCode == "capture_server_mismatch"
+           }) {
+            // Returning to the owning server restores only conflicts created by our quarantine;
+            // unrelated user/server conflicts remain untouched.
+            do {
+                let restored = try store.perform { capture in
+                    for index in capture.operations.indices
+                    where capture.operations[index].lastErrorCode == "capture_server_mismatch" {
+                        capture.operations[index].state = .pending
+                        capture.operations[index].ackState = .pending
+                        capture.operations[index].lastError = nil
+                        capture.operations[index].lastErrorCode = nil
+                    }
+                }
+                apply(restored)
+                lastError = nil
             } catch {
                 return .storage(message(for: error))
             }

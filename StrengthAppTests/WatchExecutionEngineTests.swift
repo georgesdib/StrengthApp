@@ -45,6 +45,22 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(store.load().session).sessionUUID, record.sessionUUID)
     }
 
+    func testPlanConsumedWithoutWorkoutIdentityShowsUnsupportedServerMessage() async throws {
+        let transport = AsyncStubTransport { _ in
+            (410, Data(#"{"error":"issued plan has already been used","code":"plan_consumed"}"#.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        engine.cachedPlan = cachedPlan()
+
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        XCTAssertFalse(started)
+        XCTAssertTrue(engine.lastError?.contains("did not identify the workout") == true)
+        let operation = try XCTUnwrap(store.load().operations.first)
+        XCTAssertEqual(operation.state, .conflict)
+        XCTAssertEqual(operation.lastErrorCode, "plan_consumed_details_required")
+    }
+
     func testStartFailureStaysReadyAndKeepsTheError() async {
         let transport = AsyncStubTransport { _ in (500, Data()) }
         let engine = makeEngine(transport: transport)

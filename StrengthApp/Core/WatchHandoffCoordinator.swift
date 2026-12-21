@@ -83,6 +83,11 @@ final class WatchHandoffCoordinator: ObservableObject {
         self.offline = offline
         self.watchPairing = watchPairing
         self.host = host
+        watchPairing.onAttributionDropped = { [weak self] in
+            self?.offline.setSyncError(
+                "The set was saved as extra work: the plan slot it named no longer matches."
+            )
+        }
     }
 
     // MARK: Durable watch handoff

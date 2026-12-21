@@ -3604,21 +3604,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     // MARK: Plan request (R7)
 
-    /// Poll cadence for a request in flight. 60 s is a copy threshold, not a timeout, so a slow
-    /// build keeps polling until the server reports a terminal state (contract section 5).
-    /// The server's `retry_after_ms` guidance (#42 item 12) is a floor on the interval: a
-    /// longer server backoff is honoured, a shorter one never speeds polling past the cadence,
-    /// and an absurd value is clamped so the card cannot appear stuck.
-    static func planPollIntervalMs(elapsedSeconds: Int, retryAfterMs: Int? = nil) -> Int {
-        let cadence: Int
-        if elapsedSeconds < 10 { cadence = 1_000 }
-        else if elapsedSeconds < 60 { cadence = 2_000 }
-        else if elapsedSeconds < 300 { cadence = 5_000 }
-        else { cadence = 10_000 }
-        guard let retryAfterMs else { return cadence }
-        return min(max(cadence, retryAfterMs), 30_000)
-    }
-
     private func startPlanPolling() {
         planPollTask?.cancel()
         planPollTask = Task { [weak self] in
@@ -3642,9 +3627,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     private func pollPlanUntilSettled() async {
         while !Task.isCancelled {
-            let interval = Self.planPollIntervalMs(
-                elapsedSeconds: planElapsedSeconds,
-                retryAfterMs: planRetryAfterMs
+            let interval = PlanPollCadence.intervalMs(
+                elapsedSeconds: planElapsedSeconds, retryAfterMs: planRetryAfterMs
             )
             try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000)
             if Task.isCancelled { return }

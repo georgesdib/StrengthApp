@@ -1136,6 +1136,8 @@ final class WatchPairingCoordinator: ObservableObject {
             configVersion: store.watchConfigVersion,
             homeBaseURL: homeBaseURL.absoluteString,
             deviceID: link.deviceID,
+            serverId: store.serverId,
+            pairingDeviceId: store.device?.deviceID,
             token: token,
             issuedAt: Self.timestamp(),
             status: .ready,
@@ -1195,6 +1197,8 @@ final class WatchPairingCoordinator: ObservableObject {
             configVersion: store.watchConfigVersion,
             homeBaseURL: homeBaseURL.absoluteString,
             deviceID: link.deviceID,
+            serverId: store.serverId,
+            pairingDeviceId: store.device?.deviceID,
             token: nil,
             issuedAt: Self.timestamp(),
             status: .revoked

@@ -95,7 +95,8 @@ final class WatchHandoffCoordinator: ObservableObject {
     /// coordinator acknowledges the watch immediately and drains the outbox asynchronously.
     func holdHandoffOperation(
         _ operation: WatchHandoffOperation,
-        watchDeviceID: String
+        watchDeviceID: String,
+        refusal: ManualRecoveryRefusal? = nil
     ) async -> WatchPairingCoordinator.HeldReply {
         guard let host else {
             assertionFailure("WatchHandoffCoordinator must be wired to its host.")
@@ -113,6 +114,13 @@ final class WatchHandoffCoordinator: ObservableObject {
             return .declined
         }
         do {
+            if let refusal {
+                // Only a start can arrive with a refusal; anything else is malformed.
+                guard case .start(let start) = body else { return .declined }
+                return try holdRefusedHandoffStart(
+                    operation, body: start, deviceID: deviceID, refusal: refusal
+                )
+            }
             switch body {
             case .start(let start):
                 return try holdHandoffStart(operation, body: start, deviceID: deviceID)
@@ -142,9 +150,10 @@ final class WatchHandoffCoordinator: ObservableObject {
                 )
             case .abandon:
                 return try await holdHandoffAbandon(operation, deviceID: deviceID)
-            case .executionChange:
-                // The watch ledger never hands over phone-authored plan changes; an unexpected
-                // one is malformed and must not be appended.
+            case .executionChange, .manualCompletion:
+                // The watch ledger never hands over phone-authored work: a plan change is
+                // the phone's, and a manual save is confirmed and sent by the phone alone.
+                // An unexpected one is malformed and must not be appended.
                 return .declined
             }
         } catch {
@@ -177,6 +186,11 @@ final class WatchHandoffCoordinator: ObservableObject {
     /// change the body under the same idempotency key and turn an idempotent replay into a
     /// conflict instead of the stored receipt.
     func markHandedOffOperationAttempted(_ operationId: String) {
+        // A start held as a manual-recovery conflict is already attempted; marking it
+        // would return it to pending and clear the persisted refusal (issue #6).
+        guard offline.currentOutboxOperations().first(where: {
+            $0.operationId == operationId
+        })?.state == .pending else { return }
         do {
             _ = try offline.markAttempted(operationId)
         } catch let error as OfflineCaptureStoreError {
@@ -223,6 +237,89 @@ final class WatchHandoffCoordinator: ObservableObject {
         } catch {
             offline.setSyncError(message(for: error))
         }
+    }
+
+    /// Holds a watch start the server definitively refused because its plan can no longer
+    /// bind (issue #6), as a conflict carrying the refusal's code and status.
+    ///
+    /// The phone acknowledges held, so the watch removes its start and its later
+    /// operations join this group on the phone; the drain gates them and Today derives
+    /// the manual-save offer. The plan's session type and date are preserved on the entry
+    /// before the optimistic session is cleared, exactly as a phone start refusal does.
+    private func holdRefusedHandoffStart(
+        _ operation: WatchHandoffOperation,
+        body: StartWorkoutRequest,
+        deviceID: String,
+        refusal: ManualRecoveryRefusal
+    ) throws -> WatchPairingCoordinator.HeldReply {
+        guard let host else { return .declined }
+        guard var entry = handoffEntry(operation, deviceID: deviceID) else {
+            return .declined
+        }
+        if offline.currentOutboxOperations().contains(where: {
+            $0.operationId == operation.operationId
+        }) {
+            return .held(nil)
+        }
+        if let current = host.handoffHostActiveWorkout,
+           current.workoutId != operation.workoutId {
+            // Another session is active on the phone; the group cannot join this outbox
+            // beside it, so the refusal stays watch-side as it does today.
+            return .declined
+        }
+        let cachedPlan = offline.capture?.cachedPlan.flatMap {
+            $0.issuedPlanId == body.issuedPlanId ? $0 : nil
+        }
+        let activeWorkout = offline.capture?.activeWorkout.flatMap {
+            $0.workoutId == operation.workoutId ? $0 : nil
+        }
+        let issuedPlan = host.handoffHostIssuedPlan.flatMap {
+            $0.issuedPlanId == body.issuedPlanId
+                && ($0.executionID == nil
+                    || $0.executionID == (body.executionId ?? operation.workoutId))
+                ? $0 : nil
+        }
+        entry.state = .conflict
+        entry.ackState = .conflict
+        entry.lastError = refusal.message
+        entry.lastErrorStatus = refusal.status
+        entry.lastErrorCode = refusal.code
+        entry.manualRecoveryVerified = refusal.verified ? true : nil
+        entry.manualRecoverySessionType = cachedPlan?.sessionType
+            ?? activeWorkout?.sessionType ?? issuedPlan?.sessionType
+        entry.manualRecoveryForDate = cachedPlan?.forDate
+            ?? activeWorkout?.forDate ?? issuedPlan?.forDate
+        entry.attemptedAt = Date()
+        let held = entry
+        _ = try offline.perform { capture in
+            guard !capture.operations.contains(where: {
+                $0.operationId == held.operationId
+            }) else { return }
+            if let current = capture.activeWorkout,
+               current.workoutId != held.workoutId {
+                throw OfflineCaptureStoreError.invalidOperation(
+                    "Resolve queued work before switching to a different active workout."
+                )
+            }
+            capture.operations.append(held)
+            if capture.activeWorkout?.workoutId == held.workoutId {
+                // Keep local set mappings until confirm/decline: the manual-save fold
+                // uses them to apply corrections addressed by server set id.
+                capture.activeWorkout = nil
+            }
+            if capture.cachedPlan?.issuedPlanId == body.issuedPlanId {
+                capture.cachedPlan = nil
+            }
+        }
+        if host.handoffHostActiveWorkout?.workoutId == operation.workoutId {
+            host.handoffHostActiveWorkout = nil
+        }
+        if issuedPlan != nil {
+            host.handoffHostConsumeIssuedPreview()
+        }
+        offline.setOffline(true)
+        offline.setSyncError(refusal.message)
+        return .held(nil)
     }
 
     /// Holds a watch start, showing the cached or issued plan when this phone has the same one.
@@ -430,11 +527,14 @@ final class WatchHandoffCoordinator: ObservableObject {
             return .held(workout)
         }
         // A start held without a plan has no optimistic active workout yet; the finish still
-        // follows that queued start in FIFO order and the replay binds both.
-        let hasPendingStart = offline.pendingOperations.contains {
-            $0.kind == .start && $0.workoutId == operation.workoutId && $0.state == .pending
+        // follows that queued start in FIFO order and the replay binds both. A start the
+        // server definitively refused is held as a conflict (issue #6): the finish joins
+        // its gated group so the manual-save summary includes the recorded end.
+        let hasQueuedStart = offline.pendingOperations.contains {
+            $0.kind == .start && $0.workoutId == operation.workoutId
+                && ($0.state == .pending || $0.state == .conflict)
         }
-        guard hasPendingStart else { return .declined }
+        guard hasQueuedStart else { return .declined }
         _ = try offline.record(entry)
         offline.setOffline(true)
         return .held(nil)

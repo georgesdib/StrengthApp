@@ -82,19 +82,21 @@ final class OfflineReplayCoordinator: ObservableObject {
         self.host = host
     }
 
-    /// Whether an error means the write was never answered and stays queued for replay.
+    /// Whether an error means the write stays queued for replay rather than becoming a
+    /// preserved conflict.
     ///
-    /// Only transport and decoding failures, or a server-side 5xx, are treated as transient.
-    /// A definitive 4xx answer is applied through the replay failure policy.
+    /// Transport and decoding failures, a server-side 5xx, and the retryable 408/429
+    /// answers are transient: none of them says the captured work is invalid, so the
+    /// operation stays pending (issue #6 — a 408/429 start refusal must never become a
+    /// manual-save offer or a conflict). A definitive 4xx answer is applied through the
+    /// replay failure policy.
     static func shouldQueueOffline(_ error: Error) -> Bool {
         guard let api = error as? APIError else { return true }
         switch api {
         case .transport, .decoding:
             return true
-        case .server(let status, _, _, _, _):
-            return status >= 500
-        case .http(let status, _, _):
-            return status >= 500
+        case .server(let status, _, _, _, _), .http(let status, _, _):
+            return status >= 500 || status == 408 || status == 429
         default:
             return false
         }
@@ -251,6 +253,25 @@ final class OfflineReplayCoordinator: ObservableObject {
                 offline.setSyncError("The workout finished on the server, but some local operations still need attention.")
             }
             return !onlyOwedTelemetry
+        case .manualCompletion(let body):
+            // The confirmed manual save (issue #6). The acknowledgement removes the one
+            // operation and nothing else: a newer active workout is never cleared by a
+            // receipt for the recovered session, and no second HealthKit write is owed —
+            // the original finish, when there was one, already owned that decision.
+            _ = try await client.manualRecovery(
+                body: body,
+                session: session,
+                idempotencyKey: operation.operationId,
+                preservedPairingDeviceId: preservedPairing
+            )
+            _ = try offline.remove(operation.operationId)
+            if host.replayHostActiveWorkout?.workoutId == operation.workoutId {
+                host.replayHostActiveWorkout = nil
+            }
+            mutations.setMutationError(nil)
+            // Returning true makes the drain refresh and reload history, so the saved
+            // manual workout appears where the athlete expects it.
+            return true
         case .abandon:
             do {
                 _ = try await client.abandonWorkout(
@@ -436,11 +457,29 @@ final class OfflineReplayCoordinator: ObservableObject {
             _ = try? offline.updateState(
                 operationId: operation.operationId,
                 state: .pending,
-                error: reason
+                error: reason,
+                status: api.statusCode,
+                code: api.code
             )
             offline.refreshCaptureFromStore()
             offline.setSyncError(reason)
             host?.replayHostHandle(error)
+            return true
+        }
+        if let api = error as? APIError, api.isPermissionFailure {
+            // A 403 permission refusal says nothing about the captured work's validity:
+            // keep the operation pending for the replay after permission is restored,
+            // exactly like credential death but without invalidating the credential.
+            let reason = api.errorDescription ?? message(for: error)
+            _ = try? offline.updateState(
+                operationId: operation.operationId,
+                state: .pending,
+                error: reason,
+                status: api.statusCode,
+                code: api.code
+            )
+            offline.refreshCaptureFromStore()
+            offline.setSyncError(reason)
             return true
         }
         if error is APIError, !Self.shouldQueueOffline(error) {
@@ -449,10 +488,15 @@ final class OfflineReplayCoordinator: ObservableObject {
             let state: OfflineOperationState = operation.kind == .rateForm
                 ? .failed : .conflict
             do {
+                // Persist the refusal's status and code beside its message: the
+                // manual-save offer and the conflict surfaces read them after a relaunch
+                // (issue #6).
                 _ = try offline.updateState(
                     operationId: operation.operationId,
                     state: state,
-                    error: reason
+                    error: reason,
+                    status: api?.statusCode,
+                    code: api?.code
                 )
             } catch {
                 offline.clearCaptureMirrorAfterFailedWrite()
@@ -472,10 +516,13 @@ final class OfflineReplayCoordinator: ObservableObject {
             // an idempotency conflict in particular is local to its own key.
             return false
         }
+        let api = error as? APIError
         _ = try? offline.updateState(
             operationId: operation.operationId,
             state: .pending,
-            error: message(for: error)
+            error: message(for: error),
+            status: api?.statusCode,
+            code: api?.code
         )
         offline.refreshCaptureFromStore()
         offline.setOffline(true)

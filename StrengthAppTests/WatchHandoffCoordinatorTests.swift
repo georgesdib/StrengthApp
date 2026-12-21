@@ -590,4 +590,52 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
         await harness.coordinator.settleWatchReconciliation(completedStatus())
         XCTAssertEqual(harness.transport.requests.count, 1)
     }
+
+    /// A handoff start the server definitively refused is held as a conflict carrying
+    /// the refusal's code and status (issue #6); the watch's finish then joins the gated
+    /// group, and the attempted marker cannot flip the conflict back to pending.
+    func testRefusedHandoffStartHeldAsConflictAndFinishJoinsGroup() async throws {
+        let harness = try Harness()
+        defer { harness.cleanUp() }
+        let start = FaultTestData.startOperation(
+            id: "start-refused", workoutId: "workout-1", issuedPlanId: "plan-1"
+        )
+
+        let reply = await harness.coordinator.holdHandoffOperation(
+            start,
+            watchDeviceID: FaultTestData.watchDeviceID,
+            refusal: ManualRecoveryRefusal(
+                code: "plan_expired", status: 410, message: "expired", verified: false
+            )
+        )
+        XCTAssertNil(heldWorkout(reply))
+        let stored = try XCTUnwrap(harness.offline.capture?.operations.first)
+        XCTAssertEqual(stored.state, .conflict)
+        XCTAssertEqual(stored.lastErrorStatus, 410)
+        XCTAssertEqual(stored.lastErrorCode, "plan_expired")
+        XCTAssertNotNil(stored.attemptedAt)
+        XCTAssertTrue(
+            ManualRecoveryPolicy.gatedWorkoutIds(
+                in: harness.offline.capture?.operations ?? []
+            ).contains("workout-1")
+        )
+
+        harness.coordinator.markHandedOffOperationAttempted("start-refused")
+        XCTAssertEqual(
+            harness.offline.capture?.operations.first?.state, .conflict
+        )
+        XCTAssertEqual(
+            harness.offline.capture?.operations.first?.lastErrorCode, "plan_expired"
+        )
+
+        let finish = FaultTestData.finishOperation(id: "finish-refused")
+        let finishReply = await harness.coordinator.holdHandoffOperation(
+            finish, watchDeviceID: FaultTestData.watchDeviceID
+        )
+        XCTAssertNil(heldWorkout(finishReply))
+        XCTAssertEqual(
+            harness.offline.capture?.operations.map(\.operationId),
+            ["start-refused", "finish-refused"]
+        )
+    }
 }

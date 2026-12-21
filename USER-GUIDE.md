@@ -305,6 +305,12 @@ The app keeps the active workout and pending operations on the phone before ackn
 - A workout with pending work cannot silently switch to another server address.
 - Finish flushes pending execution events first.
 - Unresolved work remains visible; it is not silently discarded or attached to another workout.
+- If a workout was recorded offline but its plan can no longer be started on the server
+  (for example it expired, or a newer plan replaced it), Today shows **Save this
+  workout?** with a summary of the recorded work. **Save as manual workout** saves it as
+  a manual workout; nothing is sent until you tap it. **Discard workout** removes only
+  that workout's captured work. Until you choose, the workout's queued operations stay
+  on the phone and are not sent.
 - If the local recovery file cannot be read, Today shows **Offline recovery** with a retry action.
   Offline writes are paused and the file is preserved until you retry or explicitly discard it.
 - If recovered work belongs to a different active workout, **Offline recovery conflict** asks you

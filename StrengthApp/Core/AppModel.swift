@@ -424,7 +424,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     /// published state and no capture store; `AppModel` remains the observation facade.
     let replay: OfflineReplayCoordinator
     /// Serialized offline drain scheduling, ordering, start binding, retry and queue actions
-    /// (A1c #31). It owns no published state and no capture store; `AppModel` is the facade.
+    /// (A1c #31). It owns the manual-save offer; Today observes it directly for that state.
     let drain: OfflineDrainCoordinator
     private let healthKit: any HealthKitBodyweightProviding
     private let healthKitActivity: any HealthKitActivityProviding
@@ -1275,10 +1275,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         watchPairing.cachedBootstrap = { [weak self] in self?.bootstrap }
         // Durable handoff ownership: the phone outbox keeps the watch's original keys, timestamps
         // and provenance, and the watch gets its acknowledgement before any server round trip.
-        watchPairing.holdHandoffOperation = { [weak self] operation, watchDeviceID in
+        watchPairing.holdHandoffOperation = { [weak self] operation, watchDeviceID, refusal in
             guard let self else { return .declined }
             return await self.watchHandoff.holdHandoffOperation(
-                operation, watchDeviceID: watchDeviceID
+                operation, watchDeviceID: watchDeviceID, refusal: refusal
             )
         }
         watchPairing.onHandoffOperationAttempted = { [weak self] operationId in
@@ -1292,7 +1292,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         }
         watchPairing.outboxHasPendingWork = { [weak self] in
             guard let self else { return false }
-            return self.offline.currentOutboxOperations().contains { $0.state == .pending }
+            return ManualRecoveryPolicy.requiresHold(operations: self.offline.currentOutboxOperations())
         }
         watchPairing.onHandoffOperationAccepted = { [weak self] in
             // Do not delay the watch acknowledgement on the drain; one follow-up pass picks up an

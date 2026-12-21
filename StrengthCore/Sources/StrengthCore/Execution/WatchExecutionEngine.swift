@@ -2280,7 +2280,7 @@ public final class WatchExecutionEngine {
                         }
                         stored.session = record
                     }
-                case .start, .abandon, .executionChange, .executionEvents:
+                case .start, .abandon, .executionChange, .executionEvents, .manualCompletion:
                     break
                 }
             }
@@ -3143,7 +3143,7 @@ public final class WatchExecutionEngine {
         case .rateForm: return .rateForm
         case .completeWorkout: return .finish
         case .abandon: return .abandon
-        case .executionChange: return nil
+        case .executionChange, .manualCompletion: return nil
         }
     }
 
@@ -3647,6 +3647,8 @@ public final class WatchExecutionEngine {
             )
         case .executionChange:
             throw APIError.transport("The watch cannot author a plan change.")
+        case .manualCompletion:
+            throw APIError.transport("A manual workout save is sent from the iPhone.")
         case .updateSet(let body):
             return try await client.updateSet(
                 workoutId: operation.workoutId,

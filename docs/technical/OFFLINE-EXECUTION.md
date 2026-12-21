@@ -1413,6 +1413,66 @@ Canonical plan: portfolio `docs/plans/CREDENTIAL-WIPE-OFFLINE-WORK.md` (and the 
   stale-execution-view cases; `OfflineDrainCoordinatorTests` adds the retried-old-start against a
   newer active workout. The AppModel structural budget remains 4344 code lines.
 
+## Issue 6 — manual-workout recovery for a refused start (2026-12-20)
+
+- **Eligible refusals only.** When the drain replays a queued start and the server
+  definitively refuses it because the issued plan can no longer bind —
+  `plan_expired`, `plan_superseded`, `plan_not_found`, `plan_not_executable` or
+  `plan_not_bindable` — the start stays in the outbox as a conflict with the refusal's
+  status and code persisted, and Today offers **Save as manual workout** above the
+  Offline capture section, with a summary of exactly what confirming would save.
+  `plan_consumed` is split three ways: naming this execution settles the start and its
+  dependents replay normally; naming a different workout offers; naming none is verified
+  with `GET .../execution` (404 offers, 200 settles, anything else offers nothing and is
+  rechecked on a later drain). Authentication and permission refusals, transport and
+  decoding failures, 5xx, 408 and 429, codeless refusals and every other code never
+  offer; 408/429 keep the start pending instead of conflicting it, while a permission
+  refusal remains a visible conflict with its status and code. No offer is derived for a
+  group holding an abandon or for a quarantined capture.
+- **The group is gated.** Dependent operations of an eligible (or still-unverified
+  consumed) group stay pending and pristine — the drain skips them — until the athlete
+  confirms or declines, instead of replaying into a workout the server never bound and
+  conflicting one by one. Incoming watch handoff work is likewise held into the group
+  rather than relayed.
+- **Confirm transforms, decline discards exactly the group.** Confirming atomically
+  replaces the group with one pending `manualCompletion` operation whose id is derived
+  deterministically from the refused start's operation id, and schedules the drain.
+  Nothing is sent before confirmation. The drain posts the folded group to
+  `POST api/ios/v1/workouts/manual-recovery` (phone-only, journaling off like start
+  replay, `X-Preserved-Pairing` honoured); the acknowledgement removes the operation,
+  refreshes Today and history, never clears a newer active workout, and writes no second
+  HealthKit workout. A transient or authentication failure keeps it pending; a
+  definitive refusal is a visible conflict with the ordinary retry and discard.
+  Declining discards exactly the group's operations in reverse ledger order behind a
+  confirmation alert; other queued work is untouched.
+- **The fold.** `ManualSaveOfferBuilder` (StrengthCore) folds the group in ledger order:
+  add-sets become the saved sets (origin from the body, else the operation's device),
+  corrections and removals naming a group set — by local id, or by a server id the local
+  mappings tie to a group add-set — fold into it, and unapplied corrections are warned
+  about in the summary and kept in the request's `source_operation_ids` audit list. All
+  form ratings are sent (the summary shows the latest per exercise), execution events
+  travel verbatim, execution changes travel as audit, and the finish supplies the end
+  fields; without a finish the end is derived from the last captured activity, labelled
+  as such, and `not_recorded` is true. Session type and date come from the cached plan
+  or active workout when present and are preserved on the refused start when the refusal
+  retires them.
+- **Watch handoff.** A handoff envelope's start refused for an eligible reason is held
+  on the phone as a conflict with its code and status and acknowledged held, so the
+  watch's later operations join the group and the offer appears on iOS; a watch finish
+  joins a conflicted-start group too. A live-relay start with no envelope keeps today's
+  behaviour and stays watch-side. The watch never authors a manual completion and the
+  handoff never carries one.
+- **Tests.** `ManualSaveOfferTests` pins the fold, origins, no-finish derivation,
+  abandon/quarantine suppression, zero sets, gating and the classification table;
+  `OfflineDrainCoordinatorTests` pins eligible-code offer/persist/gate, ineligible and
+  retryable refusals, `plan_consumed` three ways plus verification recheck, the confirm
+  transform with its derived key and preserved header, manual-save failure states and
+  the scoped decline; `Phase2ClientTests` pins the request body, headers and tolerant
+  response decoding; `OfflineCaptureTests` pins the codable round-trip and pre-feature
+  capture decoding; `WatchHandoffCoordinatorTests` pins the refused-start hold. Written
+  on a Linux VM without Swift/Xcode: not compiled or run there, and the Today layout is
+  unverified in portrait and landscape until the Mac gate runs.
+
 ## Status and accepted limitations
 
 **Closed 2026-11-23 for C1/C2.** Physical-device user testing was done and owner-confirmed

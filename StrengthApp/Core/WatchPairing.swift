@@ -369,7 +369,9 @@ final class WatchPairingCoordinator: ObservableObject {
     /// Takes durable ownership of one verified handoff operation, keeping its original key,
     /// timestamps and provenance. The second argument is the authenticated watch device id from
     /// the envelope, used when the operation itself omits its device id.
-    var holdHandoffOperation: ((WatchHandoffOperation, String) async -> HeldReply)?
+    /// The third argument carries a definitive start refusal (issue #6) when the phone
+    /// must hold the start as a conflict instead of pending; nil for an ordinary hold.
+    var holdHandoffOperation: ((WatchHandoffOperation, String, ManualRecoveryRefusal?) async -> HeldReply)?
     /// Called after a relay attempt failed holdably and the phone took ownership of the operation
     /// through either the handoff or a live-relay hold callback. The outbox entry is marked
     /// attempted so its replay keeps the exact request body the server may have stored a receipt
@@ -1611,7 +1613,7 @@ final class WatchPairingCoordinator: ObservableObject {
                 operation.operationId, message: unavailableMessage
             )
         }
-        switch await hold(operation, senderId) {
+        switch await hold(operation, senderId, nil) {
         case .held(_):
             onHandoffOperationAccepted?()
             return WatchHandoffAckFactory.acceptedHeld(operation.operationId)
@@ -1847,6 +1849,72 @@ final class WatchPairingCoordinator: ObservableObject {
                 return held
             }
             let api = relayError as? APIError
+            // A handoff envelope's start that the server definitively refused because its
+            // plan can no longer bind is held on the phone as a conflict and acknowledged
+            // held (issue #6), so the watch's later operations join the group here and the
+            // manual-save offer appears on iOS. A live-relay start with no envelope keeps
+            // today's behaviour: the refusal reaches the watch and stays watch-side.
+            if let handoff, request.operation == .start, let api {
+                let startBody = handoff.payload.flatMap {
+                    WatchHandoffCoding.decodeSnakeCase(StartWorkoutRequest.self, from: $0)
+                }
+                let executionId = startBody?.executionId ?? handoff.workoutId
+                let disposition = ManualRecoveryPolicy.disposition(
+                    for: api, executionId: executionId
+                )
+                if disposition == .consumedByThisExecution {
+                    // The workout exists on the server; acknowledging held removes the
+                    // watch's start and its dependents relay normally. Nothing is held:
+                    // there is no refused group to save.
+                    return relayHeld(request, payload: nil)
+                }
+                let refusal: ManualRecoveryRefusal?
+                switch disposition {
+                case .offer, .consumedUnverified:
+                    refusal = api.code.map {
+                        ManualRecoveryRefusal(
+                            code: $0,
+                            status: api.statusCode ?? 409,
+                            message: message(for: relayError),
+                            verified: false
+                        )
+                    }
+                case .consumedByOtherWorkout:
+                    refusal = api.code.map {
+                        ManualRecoveryRefusal(
+                            code: $0,
+                            status: api.statusCode ?? 410,
+                            message: message(for: relayError),
+                            verified: true
+                        )
+                    }
+                case .keepPending:
+                    // A 408/429 refusal keeps the start pending on the phone instead of
+                    // conflicting it on the watch.
+                    refusal = nil
+                case .authentication, .consumedByThisExecution, .conflictNoOffer,
+                     .notDefinitive:
+                    refusal = nil
+                }
+                if disposition == .offer || disposition == .consumedByOtherWorkout
+                    || disposition == .consumedUnverified || disposition == .keepPending,
+                   let hold = holdHandoffOperation {
+                    let senderId = handoffSenderId ?? handoff.deviceId ?? link?.deviceID ?? ""
+                    if case .held = await hold(handoff, senderId, refusal) {
+                        if let key = request.idempotencyKey {
+                            client.discardPendingOperation(key)
+                        }
+                        // A refused start is already held attempted as a conflict; the
+                        // attempted marker would flip it back to pending and clear the
+                        // refusal. Only an ordinary pending hold needs it.
+                        if refusal == nil {
+                            onHandoffOperationAttempted?(handoff.operationId)
+                        }
+                        onHandoffOperationAccepted?()
+                        return relayHeld(request, payload: nil)
+                    }
+                }
+            }
             // Every relayed operation now uses the phone's credential, so a 401 here says the
             // phone needs to pair again, not that the watch token is dead. Keep the watch
             // operation retryable and let the phone's own invalidation path handle its credential.
@@ -1900,7 +1968,7 @@ final class WatchPairingCoordinator: ObservableObject {
         if let handoff {
             guard let hold = holdHandoffOperation else { return nil }
             let senderId = handoffSenderId ?? handoff.deviceId ?? link?.deviceID ?? ""
-            switch await hold(handoff, senderId) {
+            switch await hold(handoff, senderId, nil) {
             case .held(let detail):
                 // The phone's outbox now owns the retry; a journal entry from the failed relay
                 // attempt would be a second owner and could replay with a differently encoded

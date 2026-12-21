@@ -90,7 +90,8 @@ struct WatchConflictView: View {
         case .completeWorkout: return "Cancel this finish?"
         case .start: return "Discard this start?"
         case .abandon: return "Discard this abandon?"
-        case .executionChange, .executionEvents: return "Discard this item?"
+        case .executionChange, .executionEvents, .manualCompletion:
+            return "Discard this item?"
         }
     }
 
@@ -110,7 +111,7 @@ struct WatchConflictView: View {
             return "The refused start will be removed from this watch."
         case .abandon:
             return "The refused abandon will be removed from this watch."
-        case .executionChange, .executionEvents:
+        case .executionChange, .executionEvents, .manualCompletion:
             return "The refused item will be removed from this watch."
         }
     }

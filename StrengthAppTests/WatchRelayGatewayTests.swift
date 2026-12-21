@@ -406,7 +406,7 @@ final class WatchRelayGatewayTests: XCTestCase {
         let transport = StubTransport { _ in (500, Data()) }
         let coordinator = makeCoordinator(transport: transport)
         var holdCalls = 0
-        coordinator.holdHandoffOperation = { _, _ in
+        coordinator.holdHandoffOperation = { _, _, _ in
             holdCalls += 1
             return .declined
         }

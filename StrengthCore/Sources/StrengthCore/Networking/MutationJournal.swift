@@ -85,6 +85,10 @@ public enum MutationKind: String, Codable, CaseIterable {
     case completeWorkout
     case reconciliation
     case abandonWorkout
+    /// The manual-recovery save (issue #6). Journaling is off for it, like start replay:
+    /// the outbox operation is its durable record. The kind exists so the route's
+    /// preserved-pairing behaviour is named in one place.
+    case manualRecovery
     case illness
     case exerciseNote
     case explain
@@ -99,8 +103,8 @@ public enum MutationKind: String, Codable, CaseIterable {
         switch self {
         case .startWorkout, .addSet, .removeSet, .updateSet, .executionEvents,
              .rateForm, .executionChange, .completeWorkout, .reconciliation,
-             .abandonWorkout, .healthkitBodyweight, .healthkitActivity,
-             .prescription, .illness, .exerciseNote:
+             .abandonWorkout, .manualRecovery, .healthkitBodyweight,
+             .healthkitActivity,.prescription, .illness, .exerciseNote:
             return true
         case .explain:
             return false
@@ -122,6 +126,7 @@ public enum MutationKind: String, Codable, CaseIterable {
         case .completeWorkout: return "Complete workout"
         case .reconciliation: return "Reconciliation"
         case .abandonWorkout: return "Abandon workout"
+        case .manualRecovery: return "Manual workout recovery"
         case .illness: return "Illness"
         case .exerciseNote: return "Exercise note"
         case .explain: return "Explanation"

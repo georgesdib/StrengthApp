@@ -1572,7 +1572,7 @@ final class WatchPairingCoordinator: ObservableObject {
         }
         let deviceID = operation.deviceId ?? senderId
         guard operation.decodedBody(stampingOriginDeviceId: deviceID) != nil else {
-            let unsupported = operation.operation == .bootstrap
+            let unsupported = operation.operation == .bootstrap || operation.operation == .today
             return WatchHandoffAckFactory.rejected(
                 operation.operationId,
                 code: unsupported

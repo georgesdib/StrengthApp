@@ -153,7 +153,8 @@ final class WatchExecutionEngineTests: XCTestCase {
             credentialStore: credentials
         )
         engine.cachedPlan = cachedPlan()
-        XCTAssertTrue(await engine.start(issuedPlanID: "plan-1", session: session()))
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
 
         _ = try credentials.apply(WatchCredentialContext(
             epoch: 1, configVersion: 1, homeBaseURL: "http://home-away.local:8000",

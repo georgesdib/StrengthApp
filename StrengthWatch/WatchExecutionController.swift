@@ -167,7 +167,8 @@ final class WatchExecutionController: ObservableObject {
             client: IOSAPIClient(),
             store: OfflineCaptureStore(fileURL: Self.recordFileURL),
             relay: relay,
-            requiresPhoneRelay: true
+            requiresPhoneRelay: true,
+            credentialStore: store
         )
         self.engine.handoffTransport = handoff
         healthRecorder?.onHeartRate = { [weak self] bpm in

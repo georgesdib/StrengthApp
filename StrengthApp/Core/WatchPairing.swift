@@ -354,6 +354,8 @@ final class WatchPairingCoordinator: ObservableObject {
     /// Applied after a relayed watch write so the phone's merged view stays current and a
     /// consumed phone-side plan preview cannot outlive the start that used it.
     var onRelayedWorkout: ((WorkoutDetail) -> Void)?
+    /// Surfaces when the server accepted a watch set but dropped its plan-slot attribution.
+    var onAttributionDropped: (() -> Void)?
     /// Called when the phone's own credential is refused while committing a relayed watch write.
     /// Relayed execution writes are authorised as the phone, so that 401 is the phone's credential
     /// failure, never the watch's. The relay reply to the watch is retryable and keeps its work.
@@ -2220,6 +2222,9 @@ final class WatchPairingCoordinator: ObservableObject {
             mappedSetIDs: localSetMap.serverSetIDs
         ) {
             recordSetID(deviceId: originDeviceId, localSetId: key, setId: setId)
+        }
+        if value.attributionDropped != nil {
+            onAttributionDropped?()
         }
         if handoff == nil || shouldAdoptRelayedWorkout(value, operation: .addSet) {
             onRelayedWorkout?(value)

@@ -1489,6 +1489,9 @@ final class WatchExecutionController: ObservableObject {
     /// never-attempted entries, and reconcile a live session. The credential callback fires
     /// without waiting for the next app activation or retry tick.
     func credentialsAvailable() async {
+        if let stop = engine.refreshCredentialOwnership() {
+            await handle(stop)
+        }
         sync()
         await phoneBecameReachable()
     }

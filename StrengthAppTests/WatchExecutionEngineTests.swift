@@ -24,6 +24,27 @@ final class WatchExecutionEngineTests: XCTestCase {
         try await super.tearDown()
     }
 
+    func testWatchSetCaptureGateAllowsLocalCaptureWithoutCredential() {
+        XCTAssertEqual(
+            WatchSetCapturePolicy.decision(
+                hasSelectedExercise: true, hasCredential: false
+            ),
+            .captureLocally
+        )
+        XCTAssertEqual(
+            WatchSetCapturePolicy.decision(
+                hasSelectedExercise: true, hasCredential: true
+            ),
+            .captureLocally
+        )
+        XCTAssertEqual(
+            WatchSetCapturePolicy.decision(
+                hasSelectedExercise: false, hasCredential: false
+            ),
+            .noSelectedExercise
+        )
+    }
+
     // MARK: - Start
 
     func testStartPersistsTheSessionAndDerivesTheClockOffsetFromStartedAt() async throws {
@@ -43,6 +64,22 @@ final class WatchExecutionEngineTests: XCTestCase {
         let record = try XCTUnwrap(engine.sessionRecord)
         XCTAssertEqual(record.clockOffsetSeconds ?? 0, -3_600, accuracy: 1)
         XCTAssertEqual(try XCTUnwrap(store.load().session).sessionUUID, record.sessionUUID)
+    }
+
+    func testPlanConsumedWithoutWorkoutIdentityShowsUnsupportedServerMessage() async throws {
+        let transport = AsyncStubTransport { _ in
+            (410, Data(#"{"error":"issued plan has already been used","code":"plan_consumed"}"#.utf8))
+        }
+        let engine = makeEngine(transport: transport)
+        engine.cachedPlan = cachedPlan()
+
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+
+        XCTAssertFalse(started)
+        XCTAssertTrue(engine.lastError?.contains("did not identify the workout") == true)
+        let operation = try XCTUnwrap(store.load().operations.first)
+        XCTAssertEqual(operation.state, .conflict)
+        XCTAssertEqual(operation.lastErrorCode, "plan_consumed_details_required")
     }
 
     func testStartFailureStaysReadyAndKeepsTheError() async {
@@ -97,6 +134,146 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(body.executionId, "exec-1")
         XCTAssertEqual(body.issuedPlanId, "plan-1")
         XCTAssertNotNil(body.startedAt)
+    }
+
+    func testCredentialArrivalStampsAnEmptyWatchLedgerImmediately() throws {
+        let suite = "WatchExecutionEngineTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let credentials = WatchCredentialStore(
+            defaults: defaults, tokens: InMemoryTokenStore()
+        )
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://home.local:8000",
+            deviceID: "watch-1", serverId: "server-a", pairingDeviceId: "phone-a",
+            token: "token-a", issuedAt: "2026-11-07T16:00:00Z"
+        ))
+        let engine = makeEngine(
+            transport: AsyncStubTransport { _ in throw APIError.transport("offline") },
+            credentialStore: credentials
+        )
+
+        XCTAssertNil(engine.refreshCredentialOwnership())
+        XCTAssertEqual(try store.load().serverId, "server-a")
+        XCTAssertEqual(try store.load().pairingDeviceId, "phone-a")
+    }
+
+    func testWatchLedgerIsQuarantinedWhenRepairedToAnotherServer() async throws {
+        let suite = "WatchExecutionEngineTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let credentials = WatchCredentialStore(
+            defaults: defaults, tokens: InMemoryTokenStore()
+        )
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://home.local:8000",
+            deviceID: "watch-1", serverId: "server-a", pairingDeviceId: "phone-a",
+            token: "token-a", issuedAt: "2026-11-07T16:00:00Z"
+        ))
+        let engine = makeEngine(
+            transport: AsyncStubTransport { _ in throw APIError.transport("offline") },
+            credentialStore: credentials
+        )
+        engine.cachedPlan = cachedPlan()
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        XCTAssertEqual(try store.load().serverId, "server-a")
+        XCTAssertEqual(try store.load().pairingDeviceId, "phone-a")
+
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://other.local:8000",
+            deviceID: "watch-2", serverId: "server-b", pairingDeviceId: "phone-b",
+            token: "token-b", issuedAt: "2026-11-07T16:01:00Z"
+        ))
+        let stop = await engine.flush(session: session(deviceID: "watch-2"))
+
+        guard case .conflict(let code, _) = stop else {
+            return XCTFail("a cross-server re-pair must quarantine the old ledger")
+        }
+        XCTAssertEqual(code, "capture_server_mismatch")
+        XCTAssertEqual(try store.load().operations.first?.state, .conflict)
+        XCTAssertEqual(try store.load().serverId, "server-a")
+
+        // Re-pairing to the ledger's original server restores only our quarantine conflicts.
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://home.local:8000",
+            deviceID: "watch-3", serverId: "server-a", pairingDeviceId: "phone-c",
+            token: "token-c", issuedAt: "2026-11-07T16:02:00Z"
+        ))
+        XCTAssertNil(engine.refreshCredentialOwnership())
+        XCTAssertEqual(try store.load().operations.first?.state, .pending)
+    }
+
+    func testSameServerRePairKeepsWatchLedgerReplayable() async throws {
+        let suite = "WatchExecutionEngineTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let credentials = WatchCredentialStore(
+            defaults: defaults, tokens: InMemoryTokenStore()
+        )
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://home.local:8000",
+            deviceID: "watch-1", serverId: "server-a", pairingDeviceId: "phone-a",
+            token: "token-a", issuedAt: "2026-11-07T16:00:00Z"
+        ))
+        let engine = makeEngine(
+            transport: AsyncStubTransport { _ in throw APIError.transport("offline") },
+            credentialStore: credentials
+        )
+        engine.cachedPlan = cachedPlan()
+        // Sessionless start queues the work without an immediate network attempt, so the start
+        // stays unattempted and follows the same-server re-pair's new watch identity.
+        let started = await engine.start(
+            issuedPlanID: "plan-1", session: nil, deviceID: "watch-1"
+        )
+        XCTAssertTrue(started)
+
+        _ = try credentials.apply(WatchCredentialContext(
+            epoch: 1, configVersion: 1, homeBaseURL: "http://home-away.local:8000",
+            deviceID: "watch-2", serverId: "server-a", pairingDeviceId: "phone-2",
+            token: "token-b", issuedAt: "2026-11-07T16:01:00Z"
+        ))
+        let stop = await engine.flush(session: session(deviceID: "watch-2"))
+
+        XCTAssertTrue(stop.isRetryable)
+        XCTAssertEqual(try store.load().operations.first?.state, .pending)
+        XCTAssertEqual(try store.load().operations.first?.deviceId, "watch-2")
+        XCTAssertEqual(try store.load().serverId, "server-a")
+        XCTAssertEqual(try store.load().pairingDeviceId, "phone-a")
+    }
+
+    func testDirectWatchAddSetSurfacesDroppedPlanAttribution() async throws {
+        var response = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(Self.watchWorkout.utf8)) as? [String: Any]
+        )
+        response["attribution_dropped"] = [
+            "exercise_id": "competition_squat",
+            "plan_item_index": 5,
+            "set_index": 1
+        ]
+        let responseData = try JSONSerialization.data(withJSONObject: response)
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            if request.url?.path.hasSuffix("/sets") == true {
+                return (200, responseData)
+            }
+            if request.url?.path.hasSuffix("/execution-events") == true {
+                return (200, Data(Self.eventsAccepted.utf8))
+            }
+            return (404, Data())
+        }
+        let engine = makeEngine(transport: transport)
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
+        let captured = engine.recordSet(entry(setIndex: 1))
+        XCTAssertTrue(captured.persisted)
+
+        let stop = await engine.flush(session: session())
+
+        XCTAssertEqual(stop, .allSent)
+        XCTAssertTrue(engine.lastError?.contains("saved as extra work") == true)
     }
 
     // MARK: - Sets
@@ -160,6 +337,69 @@ final class WatchExecutionEngineTests: XCTestCase {
         XCTAssertEqual(engine.pendingCount, 1)
         XCTAssertNil(engine.activeSet, "the set is closed locally")
         XCTAssertNil(engine.lastError)
+    }
+
+    /// #42 item 7: recordSet applies the shared capture-time bounds, so a non-finite or
+    /// out-of-range set is refused with the reason and nothing is stored to strand at sync.
+    func testRecordSetRejectsInvalidEntriesAndStoresNothing() async throws {
+        let transport = AsyncStubTransport { request in
+            if request.url?.path.hasSuffix("/workouts") == true {
+                return (200, Data(Self.watchWorkout.utf8))
+            }
+            throw APIError.transport("offline")
+        }
+        let engine = makeEngine(transport: transport)
+        _ = await engine.start(issuedPlanID: "plan-1", session: session())
+        try engine.selectItem(0)
+
+        let invalid: [(WatchExecutionEngine.SetEntry, SetEntryValidation.Violation)] = [
+            (entry(loadKg: .infinity), .invalidLoad),
+            (entry(loadKg: .nan), .invalidLoad),
+            (entry(loadKg: -1), .invalidLoad),
+            (entry(velocityMps: .infinity), .invalidVelocity),
+            (entry(velocityMps: 0), .invalidVelocity),
+            (entry(reps: -1), .negativeReps),
+            (entry(rir: 7), .rirOutOfRange),
+            (
+                entry(repVelocities: [RepVelocity(repIndex: 1, velocityMps: .infinity)]),
+                .invalidVelocity
+            ),
+        ]
+        for (candidate, violation) in invalid {
+            let result = engine.recordSet(candidate)
+            XCTAssertFalse(result.persisted, "\(violation) must not persist")
+            XCTAssertEqual(
+                result.stop,
+                .conflict(code: "invalid_set", message: violation.message)
+            )
+            XCTAssertEqual(engine.lastError, violation.message)
+        }
+        XCTAssertEqual(engine.pendingCount, 0, "no invalid set may reach the ledger")
+        XCTAssertTrue(try store.load().operations.isEmpty)
+
+        // Zero reps is valid (the server's minimum) and still records.
+        let zeroReps = engine.recordSet(entry(reps: 0))
+        XCTAssertTrue(zeroReps.persisted)
+        XCTAssertEqual(engine.pendingCount, 1)
+    }
+
+    private func entry(
+        loadKg: Double? = 140,
+        reps: Int = 3,
+        rir: Int? = 2,
+        velocityMps: Double? = nil,
+        repVelocities: [RepVelocity]? = nil
+    ) -> WatchExecutionEngine.SetEntry {
+        WatchExecutionEngine.SetEntry(
+            exerciseId: "competition_squat",
+            planItemIndex: 0,
+            setIndex: 1,
+            loadKg: loadKg,
+            reps: reps,
+            rir: rir,
+            velocityMps: velocityMps,
+            repVelocities: repVelocities
+        )
     }
 
     func testRestIsAnchoredAtTheEndSetStampNotTheSaveTime() async throws {
@@ -1593,10 +1833,14 @@ final class WatchExecutionEngineTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func makeEngine(transport: HTTPTransport) -> WatchExecutionEngine {
+    private func makeEngine(
+        transport: HTTPTransport,
+        credentialStore: WatchCredentialStore? = nil
+    ) -> WatchExecutionEngine {
         WatchExecutionEngine(
             client: IOSAPIClient(transport: transport),
             store: store,
+            credentialStore: credentialStore,
             now: { [unowned self] in self.clock }
         )
     }
@@ -1822,8 +2066,8 @@ final class WatchExecutionEngineTests: XCTestCase {
         )
     }
 
-    private func session() -> IOSSession {
-        IOSSession(baseURL: URL(string: "http://home.local:8000")!, token: "token", deviceID: "watch-1")
+    private func session(deviceID: String = "watch-1") -> IOSSession {
+        IOSSession(baseURL: URL(string: "http://home.local:8000")!, token: "token", deviceID: deviceID)
     }
 
     private func entry(setIndex: Int) -> WatchExecutionEngine.SetEntry {

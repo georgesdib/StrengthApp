@@ -540,7 +540,20 @@ public final class IOSAPIClient {
 
     // MARK: Endpoints
 
-    public func pair(baseURL: URL, code: String, label: String) async throws -> PairResponse {
+    /// Pair this device, naming the attempt with `idempotencyKey` when the caller has one.
+    ///
+    /// The server replays the original device and token for one hour when the same key arrives
+    /// with an identical request, so a caller that persists one key per pairing flow (and
+    /// reuses it unchanged on retries, including after a relaunch) can recover a lost success
+    /// response instead of stranding the minted token. Reusing the key with a different code
+    /// or label is refused with 409 `idempotency_conflict`. Without a key the code stays
+    /// strictly one-use, as on an older server that ignores the header.
+    public func pair(
+        baseURL: URL,
+        code: String,
+        label: String,
+        idempotencyKey: String? = nil
+    ) async throws -> PairResponse {
         let cleanCode = try Self.normalizeCode(code)
         let cleanLabel = try Self.normalizeLabel(label)
         var request = URLRequest(url: baseURL.appendingPathComponent("api/ios/v1/pair"))
@@ -549,10 +562,79 @@ public final class IOSAPIClient {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let idempotencyKey, !idempotencyKey.isEmpty {
+            request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
+        }
         request.httpBody = try encoder.encode(PairRequest(code: cleanCode, label: cleanLabel))
         let (data, response) = try await performNoRetry(request)
+        // Pairing refusals are about the code, not a dead credential (#42 item 12): the generic
+        // validate() maps every 401 to .unauthorized ("no longer paired"), which is wrong here.
+        // Map the pair route's own answers to guidance the athlete can act on.
+        if let failure = Self.pairingFailure(status: response.statusCode, data: data) {
+            throw failure
+        }
         try validate(response, data: data)
         return try decode(PairResponse.self, from: data)
+    }
+
+    /// The pair route's refusal, translated into recovery guidance; nil when the response is a
+    /// success or a failure the generic validation should describe.
+    ///
+    /// The server answers a wrong code with 401 "wrong pairing code", a spent or stale code
+    /// with 410 "pairing code already used"/"pairing code expired", an exhausted code with
+    /// 429 "pairing attempts exhausted", and a pairing Idempotency-Key reused with a different
+    /// request with 409 `idempotency_conflict`. A lost success response is recoverable only by
+    /// retrying the identical request under the same key inside the server's one-hour replay
+    /// window; a 410 means that replay is no longer available (the window passed, the code was
+    /// spent by another flow, or the server predates pairing idempotency), so the only
+    /// recovery is a fresh code (the orphaned device can be revoked later).
+    static func pairingFailure(status: Int, data: Data) -> APIError? {
+        guard !(200...299).contains(status) else { return nil }
+        let body = try? JSONDecoder().decode(ServerErrorBody.self, from: data)
+        let message = body?.error
+        switch status {
+        case 401:
+            return .http(
+                status: status,
+                message: "That pairing code was not accepted. Check the 8 digits and try again.",
+                fields: [:]
+            )
+        case 409 where body?.code == "idempotency_conflict":
+            // Keep the stable code on the error so the caller can drop the stored pairing key:
+            // the next attempt must be a new flow, not another reuse of the conflicted key.
+            return .server(
+                status: status,
+                code: "idempotency_conflict",
+                message: "This pairing attempt conflicts with an earlier one, so it cannot be "
+                    + "replayed. Start pairing again with a fresh code: mint a new code with "
+                    + "strength-coach ios pair and pair again.",
+                fields: [:],
+                details: [:]
+            )
+        case 410 where message == "pairing code already used":
+            return .http(
+                status: status,
+                message: "That pairing code has already been used and cannot be replayed for "
+                    + "this device: mint a new code with strength-coach ios pair and pair again.",
+                fields: [:]
+            )
+        case 410 where message == "pairing code expired":
+            return .http(
+                status: status,
+                message: "That pairing code has expired. Mint a new code with "
+                    + "strength-coach ios pair and pair again.",
+                fields: [:]
+            )
+        case 429:
+            return .http(
+                status: status,
+                message: "Too many pairing attempts for that code. Mint a new code with "
+                    + "strength-coach ios pair and pair again.",
+                fields: [:]
+            )
+        default:
+            return nil
+        }
     }
 
     // MARK: Watch devices
@@ -599,12 +681,17 @@ public final class IOSAPIClient {
     }
 
     public func bootstrap(session: IOSSession) async throws -> BootstrapResponse {
+        let response: BootstrapResponse
         do {
-            return try await get(path: "api/ios/v1/bootstrap", query: [], session: session)
+            response = try await get(
+                path: "api/ios/v1/bootstrap", query: [], session: session
+            )
         } catch let error as APIError where error.isTransport {
             guard relay != nil else { throw error }
-            return try await relayed(.bootstrap, session: session)
+            response = try await relayed(.bootstrap, session: session)
         }
+        journal?.configure(capabilities: response.capabilities)
+        return response
     }
 
 // MARK: - Cardio overview (C6b)
@@ -678,7 +765,13 @@ public final class IOSAPIClient {
     }
 
     public func today(session: IOSSession) async throws -> TodayResponse {
-        try await get(path: "api/ios/v1/today", query: [], session: session)
+        do {
+            return try await get(path: "api/ios/v1/today", query: [], session: session)
+        } catch let error as APIError
+            where error.isTransport || (requiresPhoneRelay && error.isAuthenticationFailure) {
+            guard requiresPhoneRelay, relay != nil else { throw error }
+            return try await relayed(.today, session: session)
+        }
     }
 
     /// Every AFC-4 review nudge for today; empty when all are suppressed or absent.

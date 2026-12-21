@@ -447,7 +447,7 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
         let entry = try XCTUnwrap(operation.outboxOperation(localSetId: -5))
         _ = try backgroundWriter.record(entry)
 
-        harness.coordinator.markHandedOffOperationAttempted("sent-add")
+        XCTAssertTrue(harness.coordinator.markHandedOffOperationAttempted("sent-add"))
 
         let stored = try XCTUnwrap(backgroundWriter.load().operations.first)
         XCTAssertEqual(stored.operationId, "sent-add")

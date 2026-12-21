@@ -1096,6 +1096,30 @@ final class AppModelTests: XCTestCase {
         XCTAssertNil(try capture.load().cachedPlan)
     }
 
+    /// #42 item 12: the server's retry_after_ms is a floor on the poll interval — honoured
+    /// when longer than the cadence, never a speedup, and clamped when absurd.
+    func testPlanPollIntervalHonoursServerRetryAfterAsAFloor() {
+        XCTAssertEqual(PlanPollCadence.intervalMs(elapsedSeconds: 0), 1_000)
+        XCTAssertEqual(
+            PlanPollCadence.intervalMs(elapsedSeconds: 0, retryAfterMs: 2_000), 2_000
+        )
+        XCTAssertEqual(
+            PlanPollCadence.intervalMs(elapsedSeconds: 30, retryAfterMs: 500), 2_000,
+            "a shorter server hint must not speed polling past the cadence"
+        )
+        XCTAssertEqual(
+            PlanPollCadence.intervalMs(elapsedSeconds: 30, retryAfterMs: 0), 2_000
+        )
+        XCTAssertEqual(
+            PlanPollCadence.intervalMs(elapsedSeconds: 30, retryAfterMs: -5), 2_000
+        )
+        XCTAssertEqual(
+            PlanPollCadence.intervalMs(elapsedSeconds: 30, retryAfterMs: 600_000), 30_000,
+            "an absurd server hint is clamped"
+        )
+        XCTAssertEqual(PlanPollCadence.intervalMs(elapsedSeconds: 400), 10_000)
+    }
+
     func testRelayedStartAndFinishClearThePhonePlan() async throws {
         let (defaults, suite) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }

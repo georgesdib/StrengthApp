@@ -305,6 +305,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private let logger = Logger(subsystem: "StrengthApp", category: "offline-execution")
     private var planPollTask: Task<Void, Never>?
     private var planPollFailures = 0
+    /// The server's latest poll guidance (`retry_after_ms` from the acknowledgement or the
+    /// plan state); honoured as a floor on the poll interval, never as a speedup.
+    private var planRetryAfterMs: Int?
     private static let maxPlanPollFailures = 10
     @Published private(set) var isSaving = false {
         didSet {
@@ -1282,7 +1285,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             )
         }
         watchPairing.onHandoffOperationAttempted = { [weak self] operationId in
-            self?.watchHandoff.markHandedOffOperationAttempted(operationId)
+            self?.watchHandoff.markHandedOffOperationAttempted(operationId) ?? false
         }
         watchPairing.outboxHoldsOperation = { [weak self] operationId in
             guard let self else { return false }
@@ -1451,6 +1454,13 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     /// Inputs are validated before any network call, so a typo never creates a half-pairing.
     /// A successful pairing stores the route, device and token together, then refreshes and
     /// replays the journal before the first Health sync.
+    ///
+    /// The attempt carries the persisted pairing Idempotency-Key for this exact request (see
+    /// `PairedStore.pairingKey`), so retrying after a lost success response — including after
+    /// a relaunch — replays the original device and token instead of stranding them. The key
+    /// is cleared only once the token and device are stored, so a Keychain save failure still
+    /// retries under the same key; a server `idempotency_conflict` clears it so the next
+    /// attempt starts a new flow with a fresh code.
     func pair() async {
         guard !isPairing else { return }
         pairingError = nil
@@ -1476,10 +1486,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             return
         }
 
-        isPairing = true
-        defer { isPairing = false }
+        isPairing = true; defer { isPairing = false }
         do {
-            let response = try await client.pair(baseURL: baseURL, code: code, label: label)
+            let response = try await client.pair(baseURL: baseURL, code: code, label: label,
+                idempotencyKey: store.pairingKey(baseURL: baseURL, code: code, label: label))
             // Cache identity follows the pairing, not the address it was reached through.
             store.serverId = response.serverId
             try tokens.save(response.token)
@@ -1488,12 +1498,11 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                 label: response.device.label
             )
             storeServerRoute(baseURL)
-            store.device = paired
+            store.device = paired; store.pairingIdempotencyKey = nil
             device = paired
             pairedServerURL = baseURL.absoluteString
             serverURLText = baseURL.absoluteString
-            pairingLabelText = response.device.label
-            pairingCodeText = ""
+            pairingLabelText = response.device.label; pairingCodeText = ""
             session = IOSSession(
                 baseURL: baseURL,
                 token: response.token,
@@ -1518,6 +1527,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                 await syncHealthKit()
             }
         } catch {
+            if (error as? APIError)?.code == "idempotency_conflict" { store.pairingIdempotencyKey = nil }
             pairingError = message(for: error)
         }
     }
@@ -3545,6 +3555,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private func adoptPlanAcknowledgement(
         _ ack: PlanRequestAck, fallbackSettings: PlanSettings
     ) {
+        planRetryAfterMs = ack.retryAfterMs
         planSettings = ack.settings ?? fallbackSettings
         planExecutionID = ack.executionId ?? planExecutionID
         prescriptionState = .generating(
@@ -3600,15 +3611,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     // MARK: Plan request (R7)
 
-    /// Poll cadence for a request in flight. 60 s is a copy threshold, not a timeout, so a slow
-    /// build keeps polling until the server reports a terminal state (contract section 5).
-    static func planPollIntervalMs(elapsedSeconds: Int) -> Int {
-        if elapsedSeconds < 10 { return 1_000 }
-        if elapsedSeconds < 60 { return 2_000 }
-        if elapsedSeconds < 300 { return 5_000 }
-        return 10_000
-    }
-
     private func startPlanPolling() {
         planPollTask?.cancel()
         planPollTask = Task { [weak self] in
@@ -3620,6 +3622,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private func stopPlanPolling() {
         planPollTask?.cancel()
         planPollTask = nil
+        planRetryAfterMs = nil
     }
 
     private var planElapsedSeconds: Int {
@@ -3631,7 +3634,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     private func pollPlanUntilSettled() async {
         while !Task.isCancelled {
-            let interval = Self.planPollIntervalMs(elapsedSeconds: planElapsedSeconds)
+            let interval = PlanPollCadence.intervalMs(
+                elapsedSeconds: planElapsedSeconds, retryAfterMs: planRetryAfterMs
+            )
             try? await Task.sleep(nanoseconds: UInt64(interval) * 1_000_000)
             if Task.isCancelled { return }
             if await pollPlanOnce() { return }
@@ -3644,6 +3649,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         do {
             let state = try await client.planState(session: session)
             planPollFailures = 0
+            planRetryAfterMs = state.retryAfterMs
             applyPlanState(state)
             switch state.status {
             case "queued", "building":

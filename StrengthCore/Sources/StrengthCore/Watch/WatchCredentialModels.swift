@@ -37,6 +37,10 @@ public struct WatchCredentialContext: Equatable, Sendable {
     public let configVersion: Int
     public let homeBaseURL: String
     public let deviceID: String
+    /// Server identity and parent-phone pairing that own this watch credential. Optional for
+    /// compatibility with credentials issued before cross-server ledger quarantine.
+    public let serverId: String?
+    public let pairingDeviceId: String?
     public let token: String?
     public let issuedAt: String
     public let status: WatchCredentialStatus
@@ -51,6 +55,8 @@ public struct WatchCredentialContext: Equatable, Sendable {
         configVersion: Int,
         homeBaseURL: String,
         deviceID: String,
+        serverId: String? = nil,
+        pairingDeviceId: String? = nil,
         token: String?,
         issuedAt: String,
         status: WatchCredentialStatus = .ready,
@@ -62,6 +68,8 @@ public struct WatchCredentialContext: Equatable, Sendable {
         self.configVersion = configVersion
         self.homeBaseURL = homeBaseURL
         self.deviceID = deviceID
+        self.serverId = serverId
+        self.pairingDeviceId = pairingDeviceId
         self.token = token
         self.issuedAt = issuedAt
         self.status = status
@@ -102,6 +110,8 @@ public struct WatchCredentialContext: Equatable, Sendable {
             configVersion: configVersion,
             homeBaseURL: homeBaseURL,
             deviceID: deviceID,
+            serverId: dictionary["serverId"] as? String,
+            pairingDeviceId: dictionary["pairingDeviceId"] as? String,
             token: token,
             issuedAt: issuedAt,
             status: status,
@@ -146,6 +156,8 @@ public struct WatchCredentialContext: Equatable, Sendable {
             "issuedAt": issuedAt,
             "status": status.rawValue,
         ]
+        if let serverId { value["serverId"] = serverId }
+        if let pairingDeviceId { value["pairingDeviceId"] = pairingDeviceId }
         if let token {
             value["token"] = token
         }
@@ -258,6 +270,8 @@ public struct WatchStoredCredential: Codable, Equatable, Sendable {
     public var epoch: Int
     public var configVersion: Int
     public var homeBaseURL: String
+    public var serverId: String?
+    public var pairingDeviceId: String?
     public var lastAckAt: String?
     public var revoked: Bool
 
@@ -266,6 +280,8 @@ public struct WatchStoredCredential: Codable, Equatable, Sendable {
         epoch: Int,
         configVersion: Int,
         homeBaseURL: String,
+        serverId: String? = nil,
+        pairingDeviceId: String? = nil,
         lastAckAt: String? = nil,
         revoked: Bool = false
     ) {
@@ -273,6 +289,8 @@ public struct WatchStoredCredential: Codable, Equatable, Sendable {
         self.epoch = epoch
         self.configVersion = configVersion
         self.homeBaseURL = homeBaseURL
+        self.serverId = serverId
+        self.pairingDeviceId = pairingDeviceId
         self.lastAckAt = lastAckAt
         self.revoked = revoked
     }

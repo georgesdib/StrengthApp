@@ -357,9 +357,13 @@ final class PendingMutationCoordinator: ObservableObject {
             await host.pendingHostReconcilePlanState()
             return nil
         case .startWorkout, .addSet, .removeSet, .updateSet, .rateForm:
-            host.pendingHostActiveWorkout = try await client.replay(
+            let updated: WorkoutDetail = try await client.replay(
                 entry, session: session, preservedServerId: pairedStore.serverId
             )
+            host.pendingHostActiveWorkout = updated
+            if entry.kind == .addSet, updated.attributionDropped != nil {
+                mutationError = "The set was saved as extra work: the plan slot it named no longer matches."
+            }
             host.pendingHostWorkoutRefreshGrace = true
             // A replayed set reached the server now, so the watch must see it now.
             return !host.pendingHostPushExecutionToWatch()

@@ -25,10 +25,14 @@ final class WorkoutDraftStore: ObservableObject {
     private struct PersistedDrafts: Codable {
         let workoutId: String
         let drafts: [String: Draft]
+        /// Optional so drafts written by earlier builds remain readable.
+        let updatedAt: Date?
     }
 
     /// The prefix of the defaults key; the workout id is appended to scope the drafts.
     private static let storagePrefix = "workoutDrafts."
+    private static let retention: TimeInterval = 30 * 24 * 60 * 60
+    private static let maxStoredWorkouts = 32
 
     /// Every change to the visible drafts is written through so a termination loses nothing.
     @Published var drafts: [String: Draft] = [:] {
@@ -48,6 +52,7 @@ final class WorkoutDraftStore: ObservableObject {
     init(workoutId: String? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.workoutId = workoutId
+        Self.prune(defaults: defaults)
         if let workoutId {
             drafts = Self.load(workoutId: workoutId, defaults: defaults)
         }
@@ -59,6 +64,7 @@ final class WorkoutDraftStore: ObservableObject {
     func bind(workoutId: String?) {
         guard workoutId != self.workoutId else { return }
         self.workoutId = workoutId
+        Self.prune(defaults: defaults)
         if let workoutId {
             drafts = Self.load(workoutId: workoutId, defaults: defaults)
         } else {
@@ -87,9 +93,51 @@ final class WorkoutDraftStore: ObservableObject {
             defaults.removeObject(forKey: storageKey)
             return
         }
-        let persisted = PersistedDrafts(workoutId: workoutId, drafts: drafts)
+        let persisted = PersistedDrafts(
+            workoutId: workoutId, drafts: drafts, updatedAt: Date()
+        )
         if let data = try? JSONEncoder().encode(persisted) {
             defaults.set(data, forKey: storageKey)
+        }
+    }
+
+    /// Removes expired/corrupt entries and caps abandoned workout keys. Legacy entries
+    /// without timestamps receive one grace period from this migration rather than being deleted.
+    private static func prune(defaults: UserDefaults, now: Date = Date()) {
+        let keys = defaults.dictionaryRepresentation().keys.filter {
+            $0.hasPrefix(storagePrefix)
+        }
+        var retained: [(key: String, updatedAt: Date)] = []
+        for key in keys {
+            guard let data = defaults.data(forKey: key),
+                  let value = try? JSONDecoder().decode(PersistedDrafts.self, from: data) else {
+                defaults.removeObject(forKey: key)
+                continue
+            }
+            let updatedAt = value.updatedAt ?? now
+            guard now.timeIntervalSince(updatedAt) <= retention else {
+                defaults.removeObject(forKey: key)
+                continue
+            }
+            if value.updatedAt == nil {
+                // Persist the one-time migration grace date; otherwise a legacy draft would
+                // look freshly written every time prune runs and never expire.
+                let migrated = PersistedDrafts(
+                    workoutId: value.workoutId,
+                    drafts: value.drafts,
+                    updatedAt: updatedAt
+                )
+                if let migratedData = try? JSONEncoder().encode(migrated) {
+                    defaults.set(migratedData, forKey: key)
+                }
+            }
+            retained.append((key, updatedAt))
+        }
+        if retained.count > maxStoredWorkouts {
+            for entry in retained.sorted(by: { $0.updatedAt < $1.updatedAt })
+                .prefix(retained.count - maxStoredWorkouts) {
+                defaults.removeObject(forKey: entry.key)
+            }
         }
     }
 

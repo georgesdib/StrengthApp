@@ -49,6 +49,61 @@ final class WorkoutDraftStoreTests: XCTestCase {
         XCTAssertNil(relaunched.draft(for: key))
     }
 
+    func testExpiredWorkoutDraftKeysArePrunedOnStoreCreation() throws {
+        let suite = "WorkoutDraftStoreTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        struct Persisted: Encodable {
+            let workoutId: String
+            let drafts: [String: WorkoutDraftStore.Draft]
+            let updatedAt: Date
+        }
+        let expiredKey = "workoutDrafts-expired"
+        let storageKey = "workoutDrafts.workout-old"
+        let payload = Persisted(
+            workoutId: "workout-old",
+            drafts: ["squat|0": sampleDraft()],
+            updatedAt: Date(timeIntervalSince1970: 1)
+        )
+        defaults.set(try JSONEncoder().encode(payload), forKey: storageKey)
+
+        _ = WorkoutDraftStore(workoutId: "workout-new", defaults: defaults)
+
+        XCTAssertNil(defaults.object(forKey: storageKey))
+        XCTAssertNil(defaults.object(forKey: expiredKey))
+    }
+
+    func testDraftStoreCapsAbandonedWorkoutKeys() throws {
+        let suite = "WorkoutDraftStoreTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        struct Persisted: Encodable {
+            let workoutId: String
+            let drafts: [String: WorkoutDraftStore.Draft]
+            let updatedAt: Date
+        }
+        let now = Date()
+        for index in 0..<40 {
+            let workoutId = "workout-\(index)"
+            let payload = Persisted(
+                workoutId: workoutId,
+                drafts: ["squat|0": sampleDraft()],
+                updatedAt: now.addingTimeInterval(Double(index))
+            )
+            defaults.set(
+                try JSONEncoder().encode(payload),
+                forKey: "workoutDrafts.\(workoutId)"
+            )
+        }
+
+        _ = WorkoutDraftStore(workoutId: "workout-current", defaults: defaults)
+
+        let remaining = defaults.dictionaryRepresentation().keys.filter {
+            $0.hasPrefix("workoutDrafts.")
+        }
+        XCTAssertLessThanOrEqual(remaining.count, 32)
+    }
+
     /// A draft with every captured field set, including the rep-velocity disclosure.
     private func sampleDraft() -> WorkoutDraftStore.Draft {
         WorkoutDraftStore.Draft(

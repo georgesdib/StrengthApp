@@ -198,6 +198,7 @@ final class OfflineIssue16Tests: XCTestCase {
         )
         request.httpMethod = "POST"
         request.setValue("same-key", forHTTPHeaderField: "Idempotency-Key")
+        request.setValue("Bearer token-abc", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase

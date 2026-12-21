@@ -242,12 +242,13 @@ final class Issue40ContractTests: XCTestCase {
     }
 
     func testCapabilitiesDecodeRetentionAndReconciliationWindow() throws {
-        let json = #"{"prescription":true,"workout_write":true,"healthkit":false,"offline":false,"receipt_retention_days":30,"reconciliation_window_days":7}"#
+        let json = #"{"prescription":true,"workout_write":true,"healthkit":false,"offline":false,"receipt_retention_days":30,"reconciliation_window_days":7,"watch_mint_receipt_retention_seconds":3600}"#
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         let capabilities = try decoder.decode(Capabilities.self, from: Data(json.utf8))
         XCTAssertEqual(capabilities.receiptRetentionDays, 30)
         XCTAssertEqual(capabilities.reconciliationWindowDays, 7)
+        XCTAssertEqual(capabilities.watchMintReceiptRetentionSeconds, 3600)
     }
 
     func testSharedFixtureContainsPlanConsumedAndDoubleFinishCases() throws {
@@ -265,13 +266,13 @@ final class Issue40ContractTests: XCTestCase {
         )
     }
 
-    func testRememberedHandoffIndexesAreNotEvictedAtTheOldLimit() {
+    func testRememberedHandoffIndexCacheHasABoundedRecentTail() {
         let suite = "Issue40ContractTests-handoff-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {
             return XCTFail("no defaults suite")
         }
         defer { defaults.removePersistentDomain(forName: suite) }
-        for index in 0..<300 {
+        for index in 0..<700 {
             HandoffAddSetIndexMemory.remember(
                 index,
                 operationId: "op-\(index)",
@@ -279,17 +280,18 @@ final class Issue40ContractTests: XCTestCase {
                 in: defaults
             )
         }
-        XCTAssertEqual(
-            HandoffAddSetIndexMemory.remembered(
-                operationId: "op-0", workoutId: "workout-1", in: defaults
-            ),
-            0
+        XCTAssertLessThanOrEqual(
+            HandoffAddSetIndexMemory.entries(in: defaults).count,
+            HandoffAddSetIndexMemory.maxEntries
         )
+        XCTAssertNil(HandoffAddSetIndexMemory.remembered(
+            operationId: "op-0", workoutId: "workout-1", in: defaults
+        ))
         XCTAssertEqual(
             HandoffAddSetIndexMemory.remembered(
-                operationId: "op-299", workoutId: "workout-1", in: defaults
+                operationId: "op-699", workoutId: "workout-1", in: defaults
             ),
-            299
+            699
         )
     }
 }

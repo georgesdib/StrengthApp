@@ -116,7 +116,8 @@ final class WatchExecutionEngineTests: XCTestCase {
             credentialStore: credentials
         )
         engine.cachedPlan = cachedPlan()
-        XCTAssertTrue(await engine.start(issuedPlanID: "plan-1", session: session()))
+        let started = await engine.start(issuedPlanID: "plan-1", session: session())
+        XCTAssertTrue(started)
         XCTAssertEqual(try store.load().serverId, "server-a")
         XCTAssertEqual(try store.load().pairingDeviceId, "phone-a")
 
@@ -1958,8 +1959,8 @@ final class WatchExecutionEngineTests: XCTestCase {
         )
     }
 
-    private func session() -> IOSSession {
-        IOSSession(baseURL: URL(string: "http://home.local:8000")!, token: "token", deviceID: "watch-1")
+    private func session(deviceID: String = "watch-1") -> IOSSession {
+        IOSSession(baseURL: URL(string: "http://home.local:8000")!, token: "token", deviceID: deviceID)
     }
 
     private func entry(setIndex: Int) -> WatchExecutionEngine.SetEntry {

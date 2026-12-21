@@ -119,6 +119,18 @@ final class WorkoutDraftStore: ObservableObject {
                 defaults.removeObject(forKey: key)
                 continue
             }
+            if value.updatedAt == nil {
+                // Persist the one-time migration grace date; otherwise a legacy draft would
+                // look freshly written every time prune runs and never expire.
+                let migrated = PersistedDrafts(
+                    workoutId: value.workoutId,
+                    drafts: value.drafts,
+                    updatedAt: updatedAt
+                )
+                if let migratedData = try? JSONEncoder().encode(migrated) {
+                    defaults.set(migratedData, forKey: key)
+                }
+            }
             retained.append((key, updatedAt))
         }
         if retained.count > maxStoredWorkouts {

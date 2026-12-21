@@ -24,6 +24,27 @@ final class WatchExecutionEngineTests: XCTestCase {
         try await super.tearDown()
     }
 
+    func testWatchSetCaptureGateAllowsLocalCaptureWithoutCredential() {
+        XCTAssertEqual(
+            WatchSetCapturePolicy.decision(
+                hasSelectedExercise: true, hasCredential: false
+            ),
+            .captureLocally
+        )
+        XCTAssertEqual(
+            WatchSetCapturePolicy.decision(
+                hasSelectedExercise: true, hasCredential: true
+            ),
+            .captureLocally
+        )
+        XCTAssertEqual(
+            WatchSetCapturePolicy.decision(
+                hasSelectedExercise: false, hasCredential: false
+            ),
+            .noSelectedExercise
+        )
+    }
+
     // MARK: - Start
 
     func testStartPersistsTheSessionAndDerivesTheClockOffsetFromStartedAt() async throws {

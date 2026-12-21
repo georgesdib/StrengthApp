@@ -29,6 +29,9 @@ public struct PendingMutation: Codable, Equatable, Identifiable {
     public var preserved: Bool?
     /// The old phone pairing device id used in the preserved-replay header.
     public var preservedPairingDeviceId: String?
+    /// Server-advertised replay/retention bounds. Optional for journals written by older builds.
+    public var replayWindowDays: Int?
+    public var retentionDays: Int?
 
     public init(
         operationId: String,
@@ -42,7 +45,9 @@ public struct PendingMutation: Codable, Equatable, Identifiable {
         state: State = .pending,
         serverId: String? = nil,
         preserved: Bool? = nil,
-        preservedPairingDeviceId: String? = nil
+        preservedPairingDeviceId: String? = nil,
+        replayWindowDays: Int? = nil,
+        retentionDays: Int? = nil
     ) {
         self.operationId = operationId
         self.deviceId = deviceId
@@ -56,6 +61,8 @@ public struct PendingMutation: Codable, Equatable, Identifiable {
         self.serverId = serverId
         self.preserved = preserved
         self.preservedPairingDeviceId = preservedPairingDeviceId
+        self.replayWindowDays = replayWindowDays
+        self.retentionDays = retentionDays
     }
 
     public var id: String { operationId }
@@ -66,7 +73,8 @@ public struct PendingMutation: Codable, Equatable, Identifiable {
     public var isReplayable: Bool {
         guard state == .pending else { return false }
         if isPreserved { return true }
-        return Date().timeIntervalSince(createdAt) <= MutationJournal.replayWindow
+        let days = replayWindowDays ?? 28
+        return Date().timeIntervalSince(createdAt) <= TimeInterval(days) * 24 * 60 * 60
     }
 }
 
@@ -169,9 +177,25 @@ public final class MutationJournal {
 
     private let fileURL: URL
     private let lock = NSLock()
+    private var receiptRetentionDays: Int?
+    private var reconciliationWindowDays: Int?
 
     public init(fileURL: URL? = nil) {
         self.fileURL = fileURL ?? Self.defaultFileURL
+    }
+
+    /// Applies the paired server's advertised retention policy. Missing capability fields
+    /// preserve the legacy conservative defaults; nonsensical values are ignored.
+    public func configure(capabilities: Capabilities) {
+        lock.lock()
+        defer { lock.unlock() }
+        receiptRetentionDays = Self.validDays(capabilities.receiptRetentionDays)
+        reconciliationWindowDays = Self.validDays(capabilities.reconciliationWindowDays)
+    }
+
+    private static func validDays(_ value: Int?) -> Int? {
+        guard let value, (1...365).contains(value) else { return nil }
+        return value
     }
 
     public static var defaultFileURL: URL {
@@ -192,6 +216,8 @@ public final class MutationJournal {
         lock.lock()
         defer { lock.unlock() }
         guard let entries = try? load() else { return [] }
+        let receiptDays = receiptRetentionDays ?? 28
+        let reconciliationDays = reconciliationWindowDays ?? receiptDays
         return entries
             .filter { entry in
                 if entry.isPreserved {
@@ -201,6 +227,13 @@ public final class MutationJournal {
                     return serverId == preservedServerId
                 }
                 return entry.deviceId == deviceId && entry.serverURL == serverURL
+            }
+            .map { entry in
+                var configured = entry
+                configured.retentionDays = receiptRetentionDays ?? 30
+                configured.replayWindowDays = entry.kind == .executionEvents
+                    ? min(receiptDays, reconciliationDays) : receiptDays
+                return configured
             }
             .sorted { $0.createdAt < $1.createdAt }
     }
@@ -249,7 +282,13 @@ public final class MutationJournal {
         guard entries.count < Self.maxEntries else {
             throw MutationJournalError.full
         }
-        entries.append(entry)
+        var configured = entry
+        let receiptDays = receiptRetentionDays ?? 30
+        configured.retentionDays = receiptDays
+        configured.replayWindowDays = entry.kind == .executionEvents
+            ? min(receiptDays, reconciliationWindowDays ?? receiptDays)
+            : receiptRetentionDays ?? 28
+        entries.append(configured)
         try save(entries)
     }
 
@@ -410,7 +449,11 @@ public final class MutationJournal {
     }
 
     private func prune(_ entries: [PendingMutation]) -> [PendingMutation] {
-        let cutoff = Date().addingTimeInterval(-Self.retention)
-        return entries.filter { $0.isPreserved || $0.createdAt >= cutoff }
+        return entries.filter { entry in
+            guard !entry.isPreserved else { return true }
+            let days = entry.retentionDays ?? Int(Self.retention / (24 * 60 * 60))
+            let cutoff = Date().addingTimeInterval(-TimeInterval(days) * 24 * 60 * 60)
+            return entry.createdAt >= cutoff
+        }
     }
 }

@@ -336,6 +336,13 @@ public final class WatchExecutionEngine {
 
     /// True when the phone advertised durable handoff support, so `flush` hands work to the
     /// phone instead of calling the server or the live relay.
+    /// Re-checks the durable ledger immediately after a credential context is applied,
+    /// so cross-server work is visibly quarantined before the next flush trigger.
+    @discardableResult
+    public func refreshCredentialOwnership() -> WatchFlushStop? {
+        quarantineCaptureForDifferentServer()
+    }
+
     public var durableHandoffEnabled: Bool {
         handoffTransport?.supportsDurableHandoff == true
     }

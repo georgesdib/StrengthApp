@@ -160,6 +160,42 @@ final class MutationJournalTests: XCTestCase {
         XCTAssertEqual(entries.first(where: { $0.operationId == "old-events" })?.replayWindowDays, 7)
     }
 
+    func testPreservedJournalEntriesRemainStoredButRespectReplayWindows() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let journal = MutationJournal(fileURL: url)
+        let old = entry(
+            operation: "preserved-events",
+            kind: .executionEvents,
+            age: 10 * 24 * 60 * 60
+        )
+        try journal.record(old)
+        try journal.markPreserved(
+            for: "device-1",
+            serverURL: "http://127.0.0.1:8000",
+            serverId: "server-1",
+            pairingDeviceId: "phone-1"
+        )
+        journal.configure(capabilities: Capabilities(
+            prescription: true,
+            workoutWrite: true,
+            healthkit: false,
+            offline: true,
+            receiptRetentionDays: 30,
+            reconciliationWindowDays: 7
+        ))
+
+        let preserved = try XCTUnwrap(journal.all(
+            for: "new-device",
+            serverURL: "http://other.local:8000",
+            preservedServerId: "server-1"
+        ).first)
+        XCTAssertTrue(preserved.isPreserved)
+        XCTAssertFalse(preserved.isReplayable)
+        // It remains visible for manual recovery rather than being pruned.
+        XCTAssertEqual(journal.preservedCount(serverId: "server-1"), 1)
+    }
+
     func testServerReceiptRetentionControlsJournalPruning() throws {
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url) }

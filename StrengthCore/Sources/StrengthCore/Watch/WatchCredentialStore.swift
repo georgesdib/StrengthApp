@@ -71,6 +71,8 @@ public final class WatchCredentialStore {
                 epoch: context.epoch,
                 configVersion: context.configVersion,
                 homeBaseURL: context.homeBaseURL,
+                serverId: context.serverId,
+                pairingDeviceId: context.pairingDeviceId,
                 // The last acknowledgement is this watch's local fact, absent from the context.
                 lastAckAt: stored?.lastAckAt,
                 revoked: false
@@ -87,6 +89,8 @@ public final class WatchCredentialStore {
                 try tokens.save(token)
             }
             next.homeBaseURL = context.homeBaseURL
+            next.serverId = context.serverId ?? next.serverId
+            next.pairingDeviceId = context.pairingDeviceId ?? next.pairingDeviceId
             next.configVersion = context.configVersion
             next.revoked = false
             save(next)
@@ -107,6 +111,8 @@ public final class WatchCredentialStore {
                     epoch: context.epoch,
                     configVersion: context.configVersion,
                     homeBaseURL: context.homeBaseURL,
+                    serverId: context.serverId,
+                    pairingDeviceId: context.pairingDeviceId,
                     lastAckAt: nil,
                     revoked: true
                 ))
@@ -121,6 +127,8 @@ public final class WatchCredentialStore {
                 epoch: context.epoch,
                 configVersion: context.configVersion,
                 homeBaseURL: context.homeBaseURL,
+                serverId: context.serverId,
+                pairingDeviceId: context.pairingDeviceId,
                 lastAckAt: nil,
                 revoked: false
             ))

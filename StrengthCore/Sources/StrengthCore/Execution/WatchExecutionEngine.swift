@@ -263,6 +263,7 @@ public final class WatchExecutionEngine {
 
     private let client: IOSAPIClient
     private let store: OfflineCaptureStore
+    private let credentialStore: WatchCredentialStore?
     private var ladder = RetryLadder()
     private var networkPolicy = HomeNetworkPolicy()
     private var deferredPlan: (revision: Int, plan: PrescriptionPlan)?
@@ -320,10 +321,12 @@ public final class WatchExecutionEngine {
         store: OfflineCaptureStore,
         relay: (any WatchRelayTransport)? = nil,
         requiresPhoneRelay: Bool = false,
+        credentialStore: WatchCredentialStore? = nil,
         now: @escaping () -> Date = Date.init
     ) {
         self.client = client
         self.store = store
+        self.credentialStore = credentialStore
         self.now = now
         client.relay = relay
         client.requiresPhoneRelay = requiresPhoneRelay
@@ -3101,6 +3104,7 @@ public final class WatchExecutionEngine {
     /// persistence point stays inside the step that owns it, so the queue and the adopted active
     /// workout never disagree.
     private func performFlush(session: IOSSession) async -> WatchFlushStop {
+        if let stop = quarantineCaptureForDifferentServer() { return stop }
         adoptLocalDeviceIdentity(session.deviceID)
         if let stop = flushGateStop() { return stop }
         if durableHandoffEnabled {
@@ -3952,11 +3956,44 @@ public final class WatchExecutionEngine {
 
     private func mutate(_ body: (inout OfflineCapture) throws -> Void) throws {
         let capture = try store.perform { capture in
+            // New watch ledgers are stamped from the credential that authorised their creation.
+            // Never overwrite an existing owner: it is the evidence needed to quarantine work
+            // after the watch is paired to a different server.
+            if capture.serverId == nil, capture.pairingDeviceId == nil,
+               capture.activeWorkout == nil, capture.operations.isEmpty,
+               let credential = self.credentialStore?.stored {
+                capture.serverId = credential.serverId
+                capture.pairingDeviceId = credential.pairingDeviceId
+            }
             try body(&capture)
             self.enrichUnattemptedEvents(in: &capture)
         }
         apply(capture)
         handoffPendingOperations()
+    }
+
+    /// Refuses replay when a ledger belongs to a different server. The entries remain on
+    /// the watch as visible conflicts; pairing to the original server again makes them eligible.
+    private func quarantineCaptureForDifferentServer() -> WatchFlushStop? {
+        guard let credential = credentialStore?.stored else { return nil }
+        guard let capture = try? store.load(), let owner = capture.serverId else { return nil }
+        guard owner != credential.serverId else { return nil }
+        let message = "This workout was captured on a different server. Re-pair with its original server to sync it; the work remains saved on this watch."
+        do {
+            let updated = try store.perform { capture in
+                for index in capture.operations.indices where capture.operations[index].state == .pending {
+                    capture.operations[index].state = .conflict
+                    capture.operations[index].ackState = .conflict
+                    capture.operations[index].lastError = message
+                    capture.operations[index].lastErrorCode = "capture_server_mismatch"
+                }
+            }
+            apply(updated)
+            lastError = message
+            return .conflict(code: "capture_server_mismatch", message: message)
+        } catch {
+            return .storage(message(for: error))
+        }
     }
 
     private func refresh() {

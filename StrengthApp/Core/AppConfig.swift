@@ -49,6 +49,7 @@ final class PairedStore {
     private let deviceKey = "ios.paired.device"
     private let watchConfigVersionKey = "ios.watch.configVersion"
     private let watchMintKeyKey = "ios.watch.mintIdempotencyKey"
+    private let watchMintCreatedAtKey = "ios.watch.mintIdempotencyKey.createdAt"
     private let watchLinkKey = SharedDefaultsKeys.watchLink
 
     init(defaults: UserDefaults = .standard) {
@@ -121,7 +122,25 @@ final class PairedStore {
     /// replacement. Cleared when the minted credential is adopted or the pairing is forgotten.
     var watchMintIdempotencyKey: String? {
         get { defaults.string(forKey: watchMintKeyKey) }
-        set { defaults.setValue(newValue, forKey: watchMintKeyKey) }
+        set {
+            defaults.setValue(newValue, forKey: watchMintKeyKey)
+            if newValue == nil {
+                defaults.removeObject(forKey: watchMintCreatedAtKey)
+            } else if defaults.object(forKey: watchMintCreatedAtKey) == nil {
+                defaults.set(Date(), forKey: watchMintCreatedAtKey)
+            }
+        }
+    }
+
+    var watchMintIdempotencyKeyCreatedAt: Date? {
+        get { defaults.object(forKey: watchMintCreatedAtKey) as? Date }
+        set {
+            if let newValue {
+                defaults.set(newValue, forKey: watchMintCreatedAtKey)
+            } else {
+                defaults.removeObject(forKey: watchMintCreatedAtKey)
+            }
+        }
     }
 
     @discardableResult

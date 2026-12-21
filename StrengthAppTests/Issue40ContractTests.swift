@@ -265,31 +265,32 @@ final class Issue40ContractTests: XCTestCase {
         )
     }
 
-    func testRememberedHandoffIndexesAreNotEvictedAtTheOldLimit() {
-        let suite = "Issue40ContractTests-handoff-\(UUID().uuidString)"
+    func testRememberedHandoffIndexCacheHasABoundedRecentTail() {
+        let suite = "Issue40ContractTests-handoff-\\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {
             return XCTFail("no defaults suite")
         }
         defer { defaults.removePersistentDomain(forName: suite) }
-        for index in 0..<300 {
+        for index in 0..<700 {
             HandoffAddSetIndexMemory.remember(
                 index,
-                operationId: "op-\(index)",
+                operationId: "op-\\(index)",
                 workoutId: "workout-1",
                 in: defaults
             )
         }
-        XCTAssertEqual(
-            HandoffAddSetIndexMemory.remembered(
-                operationId: "op-0", workoutId: "workout-1", in: defaults
-            ),
-            0
+        XCTAssertLessThanOrEqual(
+            HandoffAddSetIndexMemory.entries(in: defaults).count,
+            HandoffAddSetIndexMemory.maxEntries
         )
+        XCTAssertNil(HandoffAddSetIndexMemory.remembered(
+            operationId: "op-0", workoutId: "workout-1", in: defaults
+        ))
         XCTAssertEqual(
             HandoffAddSetIndexMemory.remembered(
-                operationId: "op-299", workoutId: "workout-1", in: defaults
+                operationId: "op-699", workoutId: "workout-1", in: defaults
             ),
-            299
+            699
         )
     }
 }

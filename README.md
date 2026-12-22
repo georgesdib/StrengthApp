@@ -181,6 +181,31 @@ stand time) for the last completed calendar week. There is no sleep import, revi
 execution mutations go through one local-first capture path; substitutions and additions are
 queued optimistically with catalogue prefill, while other plan editing remains server-side.
 
+## Deep links and notification routing
+
+The app registers the `strengthapp` URL scheme (`Support/Info.plist`) and routes links and
+notification taps through one coordinator (`DeepLinkRouter`, outside `AppModel`), so a widget,
+watch complication or notification tap lands on the intended screen, including from a cold launch:
+
+- `strengthapp://today` — the Today tab (the widget/complication target), even mid-workout.
+- `strengthapp://workout` — the active workout / rest surface, or Today when no workout is running.
+- `strengthapp://history` — the History list.
+- `strengthapp://history/<sessionId>` — that session's detail.
+- `strengthapp://history/<sessionId>/report` — that session with its coaching report open.
+
+Notification taps carry the same target in `content.userInfo`: the daily reminder opens the
+active workout when one exists and Today otherwise; the rest-end and watch-rest notifications open
+the active workout / rest surface on a default tap, while the rest notification's **Done** action
+still only records the rest, without navigating. A future offline-report notification stamps the
+history-report target and lands on the session report. Notifications scheduled by an older build,
+without target metadata, are routed by category.
+
+A route that arrives before pairing or the first refresh completes is held (and persisted across a
+process death, for up to an hour) and applied once the model is paired and settled; consumption is
+idempotent. A stale target falls back cleanly — no active workout means Today, a history session
+the server no longer has (404) means the History list — and a malformed URL is ignored. Routing
+adds no server calls: the history detail/report reads are the ones those screens already make.
+
 ## Storage and networking
 
 - Token: `kSecClassGenericPassword`, service `com.georgesdibpersonalteam.StrengthApp`, account

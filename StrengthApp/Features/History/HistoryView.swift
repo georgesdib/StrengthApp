@@ -4,9 +4,13 @@ import StrengthCore
 /// The history tab listing completed sessions from the server, newest first.
 struct HistoryView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var router: DeepLinkRouter
+    /// Programmatic navigation stack, so a deep link can push a named session (and a stale
+    /// target can be popped back to the list) instead of only responding to row taps.
+    @State private var path: [HistoryDestination] = []
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if let error = model.errorMessage {
                     Section {
@@ -36,9 +40,11 @@ struct HistoryView: View {
                     }
                 } else {
                     ForEach(model.sessions) { session in
-                        NavigationLink {
-                            HistoryDetailView(model: model, sessionID: session.sessionId)
-                        } label: {
+                        NavigationLink(
+                            value: HistoryDestination(
+                                sessionID: session.sessionId, openReport: false
+                            )
+                        ) {
                             HistoryRow(session: session)
                         }
                     }
@@ -73,12 +79,38 @@ struct HistoryView: View {
                 }
             }
             .refreshable { await model.loadHistory(reset: true) }
+            .navigationDestination(for: HistoryDestination.self) { destination in
+                HistoryDetailView(
+                    model: model,
+                    sessionID: destination.sessionID,
+                    openReport: destination.openReport,
+                    onMissingTarget: {
+                        // A deep-linked session the server no longer has falls back to the
+                        // list without an error. Only this destination is popped, so a stack
+                        // the person built by hand is left alone.
+                        path.removeAll { $0 == destination }
+                    }
+                )
+            }
             .task {
                 if !model.hasLoadedHistory {
                     await model.loadHistory(reset: true)
                 }
             }
+            // A route applied before this tab was first created is waiting in the router;
+            // onAppear picks that up, onChange covers requests made while the tab exists.
+            // Consumption clears the request, so reappearing never re-pushes a session.
+            .onAppear { applyHistoryRequest(router.historyRequest) }
+            .onChange(of: router.historyRequest) { _, request in
+                applyHistoryRequest(request)
+            }
         }
+    }
+
+    private func applyHistoryRequest(_ request: HistoryNavigationRequest?) {
+        guard let request else { return }
+        path = request.destination.map { [$0] } ?? []
+        router.consumeHistoryRequest(id: request.id)
     }
 }
 
@@ -135,6 +167,14 @@ private struct HistoryRow: View {
 struct HistoryDetailView: View {
     @ObservedObject var model: AppModel
     let sessionID: String
+    /// Called when this detail was deep-linked and the server says the session is gone, so the
+    /// caller can pop back to the list. `nil` for ordinary navigation, which keeps the error
+    /// and its retry.
+    var onMissingTarget: (() -> Void)?
+    /// Set from the deep link's report flag and cleared the first time the detail loads, so the
+    /// report opens once and dismissing it does not reopen it.
+    @State private var reportAutoOpenPending: Bool
+
     @State private var detail: HistoryDetail?
     @State private var execution: ExecutionAnalyticsResponse?
     @State private var executionUnavailable = false
@@ -155,6 +195,18 @@ struct HistoryDetailView: View {
     }
 
     @State private var activeSheet: DetailSheet?
+
+    init(
+        model: AppModel,
+        sessionID: String,
+        openReport: Bool = false,
+        onMissingTarget: (() -> Void)? = nil
+    ) {
+        _model = ObservedObject(wrappedValue: model)
+        self.sessionID = sessionID
+        self.onMissingTarget = onMissingTarget
+        _reportAutoOpenPending = State(initialValue: openReport)
+    }
 
     var body: some View {
         List {
@@ -317,6 +369,14 @@ struct HistoryDetailView: View {
         defer { isLoading = false }
         do {
             detail = try await model.historyDetail(sessionID: sessionID)
+            if reportAutoOpenPending {
+                reportAutoOpenPending = false
+                // An imported session has no workout record and so no report; landing on the
+                // detail, which explains that, is the clean fallback.
+                if let workoutId = detail?.workoutId, !workoutId.isEmpty {
+                    activeSheet = .report(workoutId)
+                }
+            }
             do {
                 execution = try await model.executionAnalytics(workoutId: sessionID)
             } catch {
@@ -324,6 +384,10 @@ struct HistoryDetailView: View {
                 executionUnavailable = true
             }
         } catch {
+            if let onMissingTarget, DeepLinkRouter.isStaleHistoryTarget(error) {
+                onMissingTarget()
+                return
+            }
             self.error = error.localizedDescription
         }
     }

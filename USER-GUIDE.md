@@ -276,8 +276,10 @@ cannot start the workout card:
 
 - the notification is time-sensitive, plays the system sound and follows the phone's
   vibration/silent settings, so a Focus mode does not silently delay it;
-- it carries a **Done** action; tapping either the action or the notification opens the app and
-  clears the alert (it does not yet deep-link directly into the active workout);
+- it carries a **Done** action, which records the rest as done without taking you anywhere;
+  tapping the notification itself clears the alert and opens the active workout, where the rest
+  timer also lives. A watch-rest notification does the same. If the workout has already finished,
+  the tap lands on Today instead;
 - extension reschedules the notification;
 - skip/finish cancels it.
 
@@ -356,6 +358,13 @@ toggle covers cardio and VO₂max data and is not consent for notes or symptoms.
 Below the critique, a chat box answers follow-up questions about that session. It uses the same
 model and the same facts, and the answers are guidance to read, never applied. The conversation
 is session-only: closing the sheet, or asking for a new critique, discards it.
+
+Sessions can also be opened by link, which is how a widget, a watch complication or a future
+report notification reaches the right screen: `strengthapp://today` opens Today,
+`strengthapp://workout` opens the active workout (or Today when none is running),
+`strengthapp://history/<sessionId>` opens that session, and adding `/report` opens it with the
+coaching report showing. A link to a session the server no longer has lands on the History list,
+and a malformed link is ignored.
 
 ## 7. Progress and Exercise Library
 
@@ -513,8 +522,9 @@ is sent to a third party.
 
 The reminder is skipped on a day you have already trained. If you train on the watch only and never
 open the phone, the phone cannot see the session, so the reminder may still arrive. Tapping the
-notification opens Today. If notifications are off for the app, the Settings row says so instead of
-pretending the reminder is armed.
+notification opens the active workout if one is running, and Today otherwise — including when the
+tap is what launches the app. If notifications are off for the app, the Settings row says so
+instead of pretending the reminder is armed.
 
 **Why the wording is sometimes plain.** The message is written by Apple Intelligence when it is
 available. When it is not — Apple Intelligence off, the model still downloading, or a generation that
@@ -671,7 +681,6 @@ Xcode account settings) before a new install can carry a later date.
 ## 12. Known limitations
 
 - No workout pause/resume UI; time away from the app is not recorded as a pause.
-- Notification taps open the app but do not deep-link directly to the active workout.
 - Offline set events use a local identity until replayed; the server set ID is attached when
   available online.
 - Exercise completion is explicit on the phone (**End exercise**); on the watch it is the

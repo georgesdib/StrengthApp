@@ -454,7 +454,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private var networkMonitor: NetworkMonitor?
     private var restDoneCancellable: AnyCancellable?
     private var restActivityCancellable: AnyCancellable?
-    private var nudgeTapCancellable: AnyCancellable?
     private var nudgeRefreshTask: Task<Void, Never>?
     private let nudges = NudgeScheduler.shared
     /// Short-lived evidence that the server could not be reached, so the next action can take its
@@ -602,14 +601,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             .sink { [weak self] _ in
                 Task { @MainActor in
                     self?.handleRestNotificationDone()
-                }
-            }
-        nudgeTapCancellable = NotificationCenter.default
-            .publisher(for: NudgeRouter.tapped)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.handlePendingNudgeTap()
                 }
             }
         quarantinedActivityWorkoutKeys = activity.quarantinedWorkoutKeys
@@ -1806,7 +1797,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         if phase == .paired, let session {
             await watchPairing.foreground(session: session, homeBaseURL: store.homeServerURL)
         }
-        handlePendingNudgeTap()
         scheduleNudgeRefresh()
     }
 
@@ -1824,17 +1814,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             if let hour = components.hour { reminderHour = hour }
             if let minute = components.minute { reminderMinute = minute }
         }
-    }
-
-    func handlePendingNudgeTap() {
-        guard NudgeRouter.shared.consume() else { return }
-        handleNudgeTap()
-    }
-
-    /// A reminder tap lands on Today.
-    func handleNudgeTap() {
-        guard phase == .paired else { return }
-        selectedTab = .today
     }
 
     func refreshNudges() async {

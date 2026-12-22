@@ -6,6 +6,8 @@ import StrengthCore
 struct RootView: View {
     @StateObject private var model: AppModel
     @ObservedObject private var offline: OfflineCaptureCoordinator
+    /// Deep-link and notification-tap routes, held until the model can honour them.
+    @ObservedObject private var router = DeepLinkRouter.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -26,12 +28,12 @@ struct RootView: View {
                 }
             case .pairing:
                 if model.hasPreservedJournal || offline.hasCaptureWork {
-                    MainTabView(model: model)
+                    MainTabView(model: model, router: router)
                 } else {
                     PairingView(model: model)
                 }
             case .paired:
-                MainTabView(model: model)
+                MainTabView(model: model, router: router)
             }
         }
         .sheet(isPresented: $model.showingPairingSheet) {
@@ -46,11 +48,34 @@ struct RootView: View {
             WatchRestReceiver.shared.applicationBecameActive()
             model.startNetworkMonitoring()
             await model.onLaunch()
+            // A tap or link that cold-launched the app has waited for pairing and the first
+            // refresh; apply it now that both have settled.
+            router.applyPending(to: model)
+        }
+        // Widget/complication and other strengthapp:// links. A malformed URL is ignored by
+        // the router; a valid one is held until the model is paired and settled.
+        .onOpenURL { url in
+            router.request(url: url)
+            router.applyPending(to: model)
+        }
+        // Whichever readiness change comes last applies a held route: the route arriving, the
+        // model becoming paired, or a refresh finishing and revealing the active workout.
+        .onChange(of: router.pendingRoute) { _, _ in
+            router.applyPending(to: model)
+        }
+        .onChange(of: model.phase) { _, _ in
+            router.applyPending(to: model)
+        }
+        .onChange(of: model.isRefreshing) { _, _ in
+            router.applyPending(to: model)
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             WatchRestReceiver.shared.applicationBecameActive()
-            Task { await model.appBecameActive() }
+            Task {
+                await model.appBecameActive()
+                router.applyPending(to: model)
+            }
         }
         // A Home scene asks before it runs, while the workout transition itself is never
         // delayed. The Shortcut is held until this decision so scene-first ordering is kept.
@@ -61,13 +86,14 @@ struct RootView: View {
 /// Hosts the native tabs and embeds the Web portal without native tab-bar chrome.
 struct MainTabView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var router: DeepLinkRouter
 
     var body: some View {
         TabView(selection: $model.selectedTab) {
             TodayView(model: model)
                 .tabItem { Label("Today", systemImage: "sun.max") }
                 .tag(AppTab.today)
-            HistoryView(model: model)
+            HistoryView(model: model, router: router)
                 .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
                 .tag(AppTab.history)
             ProgressDashboardView(model: model)

@@ -240,7 +240,10 @@ final class NudgeScheduler {
         minute: Int,
         planned: [(date: Date, message: NudgeMessage)]
     ) -> String {
-        var parts = ["\(hour):\(minute)"]
+        // The route marker forces one rebuild after the deep-link change, so reminders already
+        // pending gain their target metadata instead of keeping the old userInfo until the
+        // message or time next changes.
+        var parts = ["\(hour):\(minute)|route-v1"]
         for entry in planned {
             parts.append(dayKey(entry.date) + "|" + entry.message.title + "|" + entry.message.body)
         }
@@ -253,7 +256,9 @@ final class NudgeScheduler {
         content.body = message.body
         content.sound = .default
         content.categoryIdentifier = Self.categoryIdentifier
-        content.userInfo = ["kind": "nudge"]
+        var userInfo = ["kind": "nudge"]
+        userInfo.merge(AppRoute.reminder.notificationUserInfo) { _, new in new }
+        content.userInfo = userInfo
         let components = calendar.dateComponents(
             [.year, .month, .day, .hour, .minute], from: date
         )
@@ -275,25 +280,5 @@ final class NudgeScheduler {
             format: "%04d-%02d-%02d",
             parts.year ?? 0, parts.month ?? 0, parts.day ?? 0
         )
-    }
-}
-
-/// Carries a tap from the notification delegate to the model, including a cold launch where the
-/// delegate runs before the SwiftUI hierarchy exists.
-@MainActor
-final class NudgeRouter {
-    static let shared = NudgeRouter()
-    static let tapped = Notification.Name("nudgeTapped")
-
-    private var pending = false
-
-    func requestToday() {
-        pending = true
-        NotificationCenter.default.post(name: Self.tapped, object: nil)
-    }
-
-    func consume() -> Bool {
-        defer { pending = false }
-        return pending
     }
 }

@@ -66,7 +66,15 @@ final class RestNotificationManager {
             intentIdentifiers: [],
             options: []
         )
-        center.setNotificationCategories([category, nudge, watchRest])
+        // No producer posts this yet; registering it now means the future offline-report
+        // notification only has to stamp its history target metadata to route correctly.
+        let offlineReport = UNNotificationCategory(
+            identifier: DeepLinkRouter.offlineReportCategoryIdentifier,
+            actions: [],
+            intentIdentifiers: [],
+            options: []
+        )
+        center.setNotificationCategories([category, nudge, watchRest, offlineReport])
     }
 
     func requestAuthorizationIfNeeded() {
@@ -177,28 +185,31 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        if response.notification.request.content.categoryIdentifier
-            == WatchRestNotifier.categoryIdentifier {
-            Task { @MainActor in
+        let content = response.notification.request.content
+        let category = content.categoryIdentifier
+        let action = response.actionIdentifier
+        Task { @MainActor in
+            // Side effects first, exactly as before routing existed: a watch-rest tap still
+            // starts the workout card, and the rest alert's Done action (and its default tap)
+            // still records the rest as done. Routing is added on top, never instead.
+            if category == WatchRestNotifier.categoryIdentifier {
                 WatchRestReceiver.shared.noteNotificationTapped()
             }
-            completionHandler()
-            return
-        }
-        if response.notification.request.content.categoryIdentifier
-            == NudgeScheduler.categoryIdentifier {
-            Task { @MainActor in
-                NudgeRouter.shared.requestToday()
-            }
-            completionHandler()
-            return
-        }
-        let identifier = response.actionIdentifier
-        if identifier == RestNotificationManager.doneActionIdentifier
-            || identifier == UNNotificationDefaultActionIdentifier {
-            Task { @MainActor in
+            if category == RestNotificationManager.categoryIdentifier,
+               action == RestNotificationManager.doneActionIdentifier
+                   || action == UNNotificationDefaultActionIdentifier {
                 RestNotificationManager.shared.acknowledgeDelivered()
                 NotificationCenter.default.post(name: .restNotificationDone, object: nil)
+            }
+            // The router holds the route until the model is paired and settled, so a tap that
+            // cold-launches the app is applied once the scene and first refresh are ready. The
+            // rest Done action maps to no route and stays non-navigating.
+            if let route = NotificationRouteMapper.route(
+                categoryIdentifier: category,
+                actionIdentifier: action,
+                userInfo: content.userInfo
+            ) {
+                DeepLinkRouter.shared.request(route)
             }
         }
         completionHandler()

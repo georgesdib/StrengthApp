@@ -220,6 +220,23 @@ Both the app and widget targets carry the App Group entitlement, so provisioning
 that group for both bundle ids (`com.georgesdibpersonalteam.StrengthApp` and
 `com.georgesdibpersonalteam.StrengthApp.widgets`) before the widget can read the snapshot.
 
+## Watch Today complication
+
+Circular, rectangular and inline complications show the last watch Today status — not paired,
+no plan, the issued session and its exercise count, a workout in progress, trained today, or
+offline (with the saved plan's label when there is one) — with an updated-at line, so stale
+data reads as stale; a ready/trained snapshot from an earlier day falls back to "Open
+Strength". It is read-only: the watch app publishes a small versioned snapshot
+(`WatchTodayWidgetSnapshot`, schema v1) to the shared App Group after a Today refresh, a
+plan-cache application, credential loss and a workout start/finish/abandon, then reloads the
+complication timeline; the extension makes no network call and holds no heart-rate, health,
+credential or coaching data. Tapping it opens the watch app. The group id is the same one the
+iPhone side uses, but the iOS and watchOS containers are separate per platform, so nothing
+crosses between phone and watch through it; provisioning must enable that group for the watch
+app and complication bundle ids (`com.georgesdibpersonalteam.StrengthApp.watchkitapp` and
+`com.georgesdibpersonalteam.StrengthApp.watchkitapp.widgets`) before the complication can
+read the snapshot.
+
 ## Storage and networking
 
 - Token: `kSecClassGenericPassword`, service `com.georgesdibpersonalteam.StrengthApp`, account
@@ -307,8 +324,9 @@ The repository tracks `project.xcproj` rather than a `project.pbxproj`; Xcode 27
 `xcodebuild` reads it directly, so there is nothing to generate first.
 
 ```bash
-# What exists: six targets (StrengthApp, StrengthAppTests, StrengthAppUITests, StrengthWatch,
-# StrengthWatchUITests, StrengthWidgets) and two shared schemes (StrengthApp, StrengthWatch).
+# What exists: seven targets (StrengthApp, StrengthAppTests, StrengthAppUITests, StrengthWatch,
+# StrengthWatchUITests, StrengthWidgets, StrengthWatchWidgets) and two shared schemes
+# (StrengthApp, StrengthWatch).
 xcodebuild -list -project StrengthApp.xcodeproj
 
 Every command below reuses one shared derived-data path, `.build/DerivedData` (defined by

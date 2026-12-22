@@ -53,6 +53,12 @@ final class WatchExecutionController: ObservableObject {
 
     /// Called whenever the open rest changes, so the phone can mirror it as a Live Activity.
     var onRestChanged: ((WatchRestSnapshot) -> Void)?
+    /// Called from `sync()` after every phase change — workout start/finish/abandon and a
+    /// restored session — once the rest of the published state has caught up, so the
+    /// complication snapshot names the workout that actually changed phase.
+    var onPhaseChanged: (() -> Void)?
+    /// The last phase `onPhaseChanged` reported, so `sync()` only fires it on a change.
+    private var lastNotifiedPhase: WatchExecutionPhase = .ready
     /// A small status heartbeat so the phone can name this watch in `pending_devices`.
     var onStatusChanged: ((WatchWorkoutStatus) -> Void)?
     /// Fired once when a watch-owned Health save becomes unsaved, so the phone can write a
@@ -1849,6 +1855,10 @@ final class WatchExecutionController: ObservableObject {
             publishStatus()
         }
         scheduleHandoffResendIfNeeded()
+        if phase != lastNotifiedPhase {
+            lastNotifiedPhase = phase
+            onPhaseChanged?()
+        }
     }
 
     private func publishStatus() {

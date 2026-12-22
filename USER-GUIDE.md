@@ -279,6 +279,17 @@ says which date it is for. The widget never talks to the server itself: opening 
 requesting a session, or starting, finishing or abandoning a workout is what updates it.
 Tapping the widget opens Today. It holds no illness, injury or health detail.
 
+### Watch complication
+
+The **Today** complication (circular, rectangular or inline) shows the last status the watch
+app saw: not paired, no plan, the issued session with its exercise count, a workout in
+progress, trained today, or offline — with the saved plan's name when there is one. The
+rectangular size shows when it was last updated, and a plan or trained session from an
+earlier day reads as **Open Strength** rather than as today's. The complication never talks
+to the server itself: opening the watch app, or starting, finishing or abandoning a workout,
+is what updates it. Tapping it opens the watch app. It holds no heart-rate, health or
+credential detail.
+
 ### Rest alerts
 
 The first rest timer asks for notification permission. If allowed, the app schedules a local

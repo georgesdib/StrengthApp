@@ -6,7 +6,9 @@ import StrengthCore
 /// when the server is unreachable.
 @MainActor
 final class WatchTodayController: ObservableObject {
-    @Published private(set) var state: WatchTodayState = .loading
+    @Published private(set) var state: WatchTodayState = .loading {
+        didSet { onStateChanged?() }
+    }
     @Published private(set) var serverDate: String?
     @Published private(set) var isRefreshing = false
 
@@ -27,6 +29,11 @@ final class WatchTodayController: ObservableObject {
     /// Called when a definitive server answer invalidates the stored plan snapshot, so the
     /// execution controller does not keep trying to start from the cleared plan.
     var onPlanCacheCleared: (() -> Void)?
+    /// Called after every state assignment — a refresh answer, a plan-cache application or
+    /// credential loss — so the complication snapshot follows Today without polling. A
+    /// `loading` assignment is included; the complication coordinator ignores it while
+    /// nothing is running or finished rather than overwriting the last honest snapshot.
+    var onStateChanged: (() -> Void)?
 
     init(
         store: WatchCredentialStore = WatchCredentialStore(),

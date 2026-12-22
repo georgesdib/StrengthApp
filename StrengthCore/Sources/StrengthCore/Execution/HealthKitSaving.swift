@@ -15,11 +15,13 @@ public protocol HealthKitSaving: AnyObject {
     /// Ends collection and finishes the live builder with the external UUID and original end.
     func finishLiveWorkout(externalUUID: String, endedAt: Date) async throws
 
-    /// Saves one minimal, backdated workout with no samples (contract §12.3).
+    /// Saves one minimal, backdated workout with no samples (contract §12.3), carrying the
+    /// pause/resume segments so its duration excludes paused time (#57).
     func saveMinimalWorkout(
         externalUUID: String,
         startedAt: Date,
-        endedAt: Date
+        endedAt: Date,
+        pauseIntervals: [PauseInterval]
     ) async throws
 
     /// Writes the effort sample for an existing workout. Never creates a second workout.
@@ -27,6 +29,22 @@ public protocol HealthKitSaving: AnyObject {
 
     /// Ends the live session without saving anything (abandon).
     func endWithoutSaving() async
+}
+
+extension HealthKitSaving {
+    /// The no-pause save, for callers and doubles with no intervals to carry.
+    public func saveMinimalWorkout(
+        externalUUID: String,
+        startedAt: Date,
+        endedAt: Date
+    ) async throws {
+        try await saveMinimalWorkout(
+            externalUUID: externalUUID,
+            startedAt: startedAt,
+            endedAt: endedAt,
+            pauseIntervals: []
+        )
+    }
 }
 
 /// Why a HealthKit save failed, in terms the retry policy understands.
@@ -84,7 +102,8 @@ public enum HealthKitFinalizer {
         effortState: EffortDeliveryState?,
         effortAttempts: Int?,
         manual: Bool,
-        recorder: HealthKitSaving
+        recorder: HealthKitSaving,
+        pauseIntervals: [PauseInterval] = []
     ) async -> HealthKitFinalizationOutcome {
         var workoutState = state
         var workoutAttempts = attempts
@@ -114,7 +133,8 @@ public enum HealthKitFinalizer {
                     try await recorder.saveMinimalWorkout(
                         externalUUID: externalUUID,
                         startedAt: startedAt,
-                        endedAt: endedAt
+                        endedAt: endedAt,
+                        pauseIntervals: pauseIntervals
                     )
                     workoutState = .saved
                 }

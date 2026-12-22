@@ -15,6 +15,8 @@ protocol WatchRestPresenting: AnyObject {
     var isShowingWatchRest: Bool { get }
     /// Shows or refreshes the mirrored rest, falling back to a notification when no card can start.
     func showWatchRest(_ snapshot: WatchRestSnapshot, endDate: Date, label: String)
+    /// Holds the mirrored card still while the watch workout is paused (#57).
+    func showWatchPaused(_ snapshot: WatchRestSnapshot, remainingSeconds: Int?, label: String)
     /// Ends the mirrored resting state and returns the card to its between-rests state.
     func endWatchRest()
 }
@@ -91,6 +93,12 @@ final class WatchRestMirror {
             watchRestRequested = true
             presenter.showWatchRest(snapshot, endDate: endDate, label: label)
             scheduleEnd(at: endDate)
+        case .paused(let remainingSeconds, let label):
+            watchRestRequested = true
+            clearEnd()
+            presenter.showWatchPaused(
+                snapshot, remainingSeconds: remainingSeconds, label: label
+            )
         case .dismiss:
             watchRestRequested = false
             clearEnd()

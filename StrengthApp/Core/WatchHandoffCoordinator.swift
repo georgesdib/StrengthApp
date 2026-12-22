@@ -34,7 +34,8 @@ protocol WatchHandoffCoordinatorHosting: AnyObject {
     /// Adopt the watch's exercise-visit and form-rating ledgers from a status heartbeat.
     func handoffHostObserveWatchStatus(
         visits: [ExerciseVisit]?,
-        ratings: [ExerciseFormRating]?
+        ratings: [ExerciseFormRating]?,
+        pause: WorkoutPauseState?
     )
     /// Journal entries that still gate settlement for the current session, including preserved
     /// entries owned by the current server.
@@ -669,7 +670,9 @@ final class WatchHandoffCoordinator: ObservableObject {
         // The wrist's exercise visits gate this phone's start/end telemetry, so an exercise it
         // already closed is not recorded twice. Its rating is the value for that exercise; this
         // phone will not send another.
-        host?.handoffHostObserveWatchStatus(visits: status.visits, ratings: status.ratings)
+        host?.handoffHostObserveWatchStatus(
+            visits: status.visits, ratings: status.ratings, pause: status.pause
+        )
         guard let host,
               let session = host.handoffHostSession,
               let deviceID = watchPairing.watchDeviceID,

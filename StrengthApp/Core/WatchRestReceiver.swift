@@ -141,6 +141,24 @@ final class WatchRestPresenter: WatchRestPresenting {
         }
     }
 
+    func showWatchPaused(
+        _ snapshot: WatchRestSnapshot,
+        remainingSeconds: Int?,
+        label: String
+    ) {
+        let started = controller.setPaused(
+            source: .watch,
+            workoutId: snapshot.workoutId ?? snapshot.sessionId,
+            remainingSeconds: remainingSeconds,
+            exerciseLabel: label
+        )
+        if started {
+            notifier.cancel()
+        }
+        // No notification fallback for a pause: nothing is about to end, so there is no
+        // countdown to tap into. The card appears on the next foreground start if needed.
+    }
+
     func endWatchRest() {
         notifier.cancel()
         controller.setActive(source: .watch)

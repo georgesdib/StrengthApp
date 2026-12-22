@@ -139,7 +139,12 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
   optional form rating and lets two exercises overlap as a superset, and a rest interval that
   survives relaunch with a Lock Screen/Dynamic Island countdown and a Control Center control,
   additive plan
-  editing (add/swap/remove and set count), finish with one sRPE picker (Not recorded or 1–10),
+  editing (add/swap/remove and set count), pause/resume on the device that started the workout
+  (the other device mirrors the paused state; pausing freezes the elapsed clock, the rest timer,
+  its notification and the Live Activity countdown, disables set logging, corrections and Finish
+  until resume, persists across relaunch and works offline, emitting `workout_paused` /
+  `workout_resumed` through the existing outbox/handoff/relay), finish with one sRPE picker
+  (Not recorded or 1–10),
   optional productivity (Not recorded or 1–5), abandon with confirmation.
 - **Session report** — after an acknowledged completion, the iPhone shows the AFC-2 completed-workout
   report: prescription adherence, VBT/velocity, session feedback, quality flags and evidence.
@@ -163,7 +168,10 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
   plan is started, logged and finished on the watch (working sets and warm-ups logged as ordinary
   RIR-6 sets,
   form rating, mean velocity for external-load work even without a target, rest with +15s/−15s
-  and a local end-of-rest notification, total elapsed time beside heart rate, one HealthKit
+  and a local end-of-rest notification, pause/resume for a watch-started session (pausing the
+  HealthKit workout session with it; a phone-started session's pause mirrors to the watch and the
+  phone's Health save carries the pause/resume segments, so the saved Health duration excludes
+  paused time either way), total elapsed time beside heart rate, one HealthKit
   workout, editable sRPE and optional productivity at finish, local-first outbox). A plan belongs
   to the iPhone/watch pairing; `owner_device_id` is provenance only, so the phone can log, rate
   form, substitute, add work and finish even when the watch started the session, including through

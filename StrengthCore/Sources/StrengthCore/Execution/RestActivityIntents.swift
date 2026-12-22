@@ -187,7 +187,7 @@ public struct StartWorkoutCardIntent: LiveActivityIntent {
         guard Activity<WorkoutActivityAttributes>.activities.isEmpty else {
             var healed = false
             for activity in Activity<WorkoutActivityAttributes>.activities {
-                guard activity.content.state.phase == .active else { continue }
+                guard activity.content.state.phase != .resting else { continue }
                 await activity.update(ActivityContent(
                     state: activity.content.state,
                     staleDate: Date().addingTimeInterval(8 * 60 * 60)
@@ -242,14 +242,27 @@ public struct StartWorkoutCardIntent: LiveActivityIntent {
         Self.start(Self.activeContent(for: workout))
     }
 
-    /// Builds the resting content for a phone-owned rest from the persisted interval.
+    /// Builds the resting content for a phone-owned rest from the persisted interval, or the
+    /// paused content when the workout pause froze it (#57): the card must not count down.
     ///
     /// - Parameter rest: The persisted rest interval.
     /// - Returns: The card content, with the rest's workout identifier when it has one.
     private static func content(
         for rest: RestActivityState
     ) -> ActivityContent<WorkoutActivityAttributes.ContentState> {
-        ActivityContent(
+        if rest.pausedAt != nil {
+            return ActivityContent(
+                state: WorkoutActivityAttributes.ContentState(
+                    phase: .paused,
+                    source: .phone,
+                    workoutId: rest.workoutId ?? "",
+                    exerciseLabel: rest.exerciseLabel,
+                    pausedRemainingSeconds: Int(rest.remaining(at: Date()).rounded(.up))
+                ),
+                staleDate: Date().addingTimeInterval(8 * 60 * 60)
+            )
+        }
+        return ActivityContent(
             state: WorkoutActivityAttributes.ContentState(
                 phase: .resting,
                 source: .phone,

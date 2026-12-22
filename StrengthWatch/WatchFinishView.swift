@@ -136,8 +136,13 @@ struct WatchFinishView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isSaving || !execution.conflicts.isEmpty)
+                .disabled(isSaving || execution.isPaused || !execution.conflicts.isEmpty)
                 .accessibilityIdentifier("watch-finish")
+                if execution.isPaused {
+                    Text(execution.pausedCopy)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 Button("Discard session") { confirmingDiscard = true }
                     .font(.footnote)
                     .foregroundStyle(.red)

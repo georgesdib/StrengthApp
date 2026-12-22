@@ -45,14 +45,28 @@ private enum WorkoutCard {
         state.phase == .resting
     }
 
+    static func isPaused(_ state: WorkoutActivityAttributes.ContentState) -> Bool {
+        state.phase == .paused
+    }
+
     static func title(for state: WorkoutActivityAttributes.ContentState) -> String {
+        if isPaused(state) { return "Paused" }
         guard isResting(state) else { return "Workout" }
         let label = state.exerciseLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         return label.isEmpty ? "Rest" : label
     }
 
     static func icon(for state: WorkoutActivityAttributes.ContentState) -> String {
-        isResting(state) ? "timer" : "figure.strengthtraining.traditional"
+        if isPaused(state) { return "pause.circle.fill" }
+        return isResting(state) ? "timer" : "figure.strengthtraining.traditional"
+    }
+
+    /// The frozen rest remaining as still text: a paused card must not count down (#57).
+    static func pausedRemainingLabel(
+        for state: WorkoutActivityAttributes.ContentState
+    ) -> String? {
+        guard let seconds = state.pausedRemainingSeconds else { return nil }
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
     static func activeSubtitle(for state: WorkoutActivityAttributes.ContentState) -> String {
@@ -64,7 +78,16 @@ private enum WorkoutCard {
         for state: WorkoutActivityAttributes.ContentState,
         compact: Bool = false
     ) -> some View {
-        if isResting(state), let endDate = state.endDate {
+        if isPaused(state) {
+            if let label = pausedRemainingLabel(for: state) {
+                Text(label)
+                    .font(compact ? .caption.monospacedDigit() : .title3.monospacedDigit())
+                    .foregroundStyle(.orange)
+            } else {
+                Image(systemName: "pause.circle.fill")
+                    .foregroundStyle(.orange)
+            }
+        } else if isResting(state), let endDate = state.endDate {
             RestCountdown(endDate: endDate)
                 .font(compact ? .caption.monospacedDigit() : .title3.monospacedDigit())
         } else {
@@ -81,7 +104,16 @@ private struct WorkoutFooterView: View {
     let state: WorkoutActivityAttributes.ContentState
 
     var body: some View {
-        if WorkoutCard.isResting(state) {
+        if WorkoutCard.isPaused(state) {
+            Label(
+                state.source == .watch
+                    ? "Paused on Apple Watch — resume there to continue"
+                    : "Workout paused — resume in Strength to continue",
+                systemImage: "pause.circle"
+            )
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        } else if WorkoutCard.isResting(state) {
             if state.source == .watch {
                 Label("Rest on Apple Watch", systemImage: "applewatch")
                     .font(.footnote)
@@ -125,18 +157,32 @@ private struct WorkoutLockScreenView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(WorkoutCard.isResting(state) ? "Rest" : "Workout")
+                    Text(WorkoutCard.isPaused(state)
+                        ? "Paused"
+                        : WorkoutCard.isResting(state) ? "Rest" : "Workout")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text(
-                        WorkoutCard.isResting(state)
-                            ? WorkoutCard.title(for: state)
-                            : WorkoutCard.activeSubtitle(for: state)
+                        WorkoutCard.isPaused(state)
+                            ? WorkoutCard.activeSubtitle(for: state)
+                            : WorkoutCard.isResting(state)
+                                ? WorkoutCard.title(for: state)
+                                : WorkoutCard.activeSubtitle(for: state)
                     )
                     .font(.headline)
                 }
                 Spacer()
-                if WorkoutCard.isResting(state), let endDate = state.endDate {
+                if WorkoutCard.isPaused(state) {
+                    if let label = WorkoutCard.pausedRemainingLabel(for: state) {
+                        Text(label)
+                            .font(.title2.monospacedDigit())
+                            .foregroundStyle(.orange)
+                    } else {
+                        Image(systemName: "pause.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.orange)
+                    }
+                } else if WorkoutCard.isResting(state), let endDate = state.endDate {
                     RestCountdown(endDate: endDate)
                         .font(.title2.monospacedDigit())
                 } else {

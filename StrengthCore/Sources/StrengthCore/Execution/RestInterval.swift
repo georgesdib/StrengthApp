@@ -17,6 +17,11 @@ public struct RestInterval: Codable, Equatable, Sendable {
     public var outcome: RestOutcome?
     /// The plan item this rest followed, so the telemetry event can stay attributable.
     public var planItemIndex: Int?
+    /// When the workout pause froze this rest, or nil while it is counting (#57). Optional so a
+    /// record written before pause existed still decodes.
+    public var pausedAt: Date?
+    /// Paused time this rest has already spanned, excluded from its actual duration.
+    public var pausedSeconds: Double?
 
     public init(
         startedAt: Date,
@@ -37,12 +42,37 @@ public struct RestInterval: Codable, Equatable, Sendable {
         startedAt.addingTimeInterval(TimeInterval(prescribedSeconds))
     }
 
+    /// Remaining rest. While the workout is paused the countdown is frozen at the value it had
+    /// when the pause began, however much wall-clock time passes (#57).
     public func remaining(at date: Date) -> TimeInterval {
-        max(0, endsAt.timeIntervalSince(date))
+        max(0, endsAt.timeIntervalSince(pausedAt ?? date))
     }
 
     public func isComplete(at date: Date) -> Bool {
-        date >= endsAt
+        pausedAt == nil && date >= endsAt
+    }
+
+    public var isPaused: Bool { pausedAt != nil }
+
+    /// Freezes the countdown at `date`. A no-op when already frozen or already closed, so a
+    /// duplicate pause tap moves nothing.
+    @discardableResult
+    public mutating func pause(at date: Date) -> Bool {
+        guard isOpen, pausedAt == nil else { return false }
+        pausedAt = date
+        return true
+    }
+
+    /// Resumes the countdown at `date` with the remaining time it froze with: the end moves out
+    /// by exactly the paused duration. A no-op when not frozen.
+    @discardableResult
+    public mutating func resume(at date: Date) -> Bool {
+        guard let pausedAt else { return false }
+        let frozen = max(0, date.timeIntervalSince(pausedAt))
+        endsAt = endsAt.addingTimeInterval(frozen)
+        pausedSeconds = (pausedSeconds ?? 0) + frozen
+        self.pausedAt = nil
+        return true
     }
 
     public var isOpen: Bool {
@@ -53,7 +83,7 @@ public struct RestInterval: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func extend(by seconds: Int) -> Date {
         let added = max(0, seconds)
-        guard added > 0 else { return endsAt }
+        guard added > 0, pausedAt == nil else { return endsAt }
         addedSeconds += added
         endsAt = endsAt.addingTimeInterval(TimeInterval(added))
         endedAt = nil
@@ -66,7 +96,7 @@ public struct RestInterval: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func shorten(by seconds: Int, at date: Date) -> Date {
         let cut = max(0, seconds)
-        guard cut > 0 else { return endsAt }
+        guard cut > 0, pausedAt == nil else { return endsAt }
         // Never rewrite history: the shortened end stays inside [start, now, old end].
         endsAt = max(max(startedAt, date), endsAt.addingTimeInterval(-TimeInterval(cut)))
         return endsAt
@@ -81,8 +111,13 @@ public struct RestInterval: Codable, Equatable, Sendable {
         return self
     }
 
+    /// Observed rest duration, excluding any paused time the interval spanned (#57).
     public var actualSeconds: TimeInterval? {
         guard let endedAt else { return nil }
-        return max(0, endedAt.timeIntervalSince(startedAt))
+        // A rest closed during an open pause (discard) also excludes that trailing pause.
+        let openPause = pausedAt.map { max(0, endedAt.timeIntervalSince($0)) } ?? 0
+        return max(
+            0, endedAt.timeIntervalSince(startedAt) - (pausedSeconds ?? 0) - openPause
+        )
     }
 }

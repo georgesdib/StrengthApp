@@ -742,7 +742,8 @@ final class WatchPairingCoordinator: ObservableObject {
         execution: ExecutionView? = nil,
         visits: [ExerciseVisit]? = nil,
         ratings: [ExerciseFormRating]? = nil,
-        removedSetIds: [Int]? = nil
+        removedSetIds: [Int]? = nil,
+        pause: WorkoutPauseState? = nil
     ) -> [String: Any]? {
         guard let payload = RemoteExecutionPayload(
             workout: workout,
@@ -750,7 +751,8 @@ final class WatchPairingCoordinator: ObservableObject {
             execution: execution,
             visits: visits,
             ratings: ratings,
-            removedSetIds: removedSetIds
+            removedSetIds: removedSetIds,
+            pause: pause
         ),
         let json = payload.encodedString() else { return nil }
         return ["execution": json]
@@ -776,7 +778,8 @@ final class WatchPairingCoordinator: ObservableObject {
         execution: ExecutionView? = nil,
         visits: [ExerciseVisit]? = nil,
         ratings: [ExerciseFormRating]? = nil,
-        removedSetIds: [Int]? = nil
+        removedSetIds: [Int]? = nil,
+        pause: WorkoutPauseState? = nil
     ) -> Bool {
         // A mutation response may omit the plan revision. The recorded sets must still reach the
         // watch, and a zero revision can never move its plan backwards because only a newer
@@ -789,7 +792,8 @@ final class WatchPairingCoordinator: ObservableObject {
                 execution: execution,
                 visits: visits,
                 ratings: ratings,
-                removedSetIds: removedSetIds
+                removedSetIds: removedSetIds,
+                pause: pause
               ) else {
             return false
         }

@@ -23,6 +23,9 @@ final class WatchExecutionController: ObservableObject {
     @Published private(set) var phase: WatchExecutionPhase = .ready
     @Published private(set) var workout: WorkoutDetail?
     @Published private(set) var rest: RestInterval?
+    /// Pause state for the active session (#57): the watch controls it for a watch-owned
+    /// session and mirrors the phone's for a phone-owned one.
+    @Published private(set) var pauseState: WorkoutPauseState?
     @Published private(set) var pendingCount = 0
     /// True when this watch holds a usable session and can push queued work. False while the
     /// token is missing or the link is revoked; queued work stays visible and syncs after pairing.
@@ -69,7 +72,7 @@ final class WatchExecutionController: ObservableObject {
         didSet { engine.phoneReachable = phoneReachable }
     }
     /// The last rest state sent, so a sync that changed nothing does not re-send it.
-    private var sentRest: (sessionId: String, endsAt: Date?)?
+    private var sentRest: (sessionId: String, endsAt: Date?, isPaused: Bool)?
     private var restSequence = 0
     /// Identifies this launch: a relaunched watch restarts its sequence numbering, and the phone
     /// must not treat the new numbers as stale.
@@ -1059,6 +1062,7 @@ final class WatchExecutionController: ObservableObject {
     /// −15s on the watch: shortens what is left. Once that is all of it, the rest is over — the
     /// deliberate early end is recorded as a skip, matching the phone's Skip button.
     func shortenRest(by seconds: Int) {
+        guard !isPaused else { return }
         let remaining = engine.sessionRecord?.rest.map { $0.endsAt.timeIntervalSinceNow } ?? 0
         if remaining <= Double(seconds) {
             try? engine.skipRest()
@@ -1075,6 +1079,45 @@ final class WatchExecutionController: ObservableObject {
     func endRest() {
         try? engine.endRest()
         sync()
+    }
+
+    var isPaused: Bool { pauseState?.isPaused ?? false }
+    var canControlPause: Bool { engine.canControlPause }
+
+    /// Copy naming who can resume, for the disabled controls while paused (#57).
+    var pausedCopy: String {
+        pauseState?.owner == .phone
+            ? "Paused on iPhone — resume there to continue. Set logging, corrections and Finish are disabled while paused."
+            : "Workout paused — resume to continue. Set logging, corrections and Finish are disabled while paused."
+    }
+
+    /// Pauses a watch-owned session (#57): the engine freezes the clocks and records the
+    /// event through the durable queue, and the HealthKit workout session pauses with it so
+    /// the saved workout excludes the paused time. Duplicate taps are no-ops. A mirrored
+    /// phone-owned pause never pauses this session; the phone save carries the segments.
+    func pauseWorkout() {
+        do {
+            guard try engine.pauseWorkout() else { return }
+        } catch {
+            sync()
+            return
+        }
+        anchor.pauseSession()
+        sync()
+        startBackgroundFlush()
+    }
+
+    /// Resumes a paused watch-owned session, continuing the rest with its remaining time.
+    func resumeWorkout() {
+        do {
+            guard try engine.resumeWorkout() else { return }
+        } catch {
+            sync()
+            return
+        }
+        anchor.resumeSession()
+        sync()
+        startBackgroundFlush()
     }
 
     // MARK: - Finish and discard
@@ -1199,7 +1242,8 @@ final class WatchExecutionController: ObservableObject {
             effortState: input.effortState,
             effortAttempts: input.effortAttempts,
             manual: manual,
-            recorder: recorder
+            recorder: recorder,
+            pauseIntervals: input.pauseIntervals
         )
         engine.applyHealthKitOutcome(outcome)
         if outcome.state != .pending {
@@ -1217,7 +1261,8 @@ final class WatchExecutionController: ObservableObject {
                 sessionID: input.sessionUUID,
                 startedAt: ServerClock.encodedISO(input.startedAt),
                 endedAt: ServerClock.encodedISO(input.endedAt),
-                failure: outcome.failure
+                failure: outcome.failure,
+                pauseIntervals: input.pauseIntervals.isEmpty ? nil : input.pauseIntervals
             ))
         }
         sync()
@@ -1780,6 +1825,11 @@ final class WatchExecutionController: ObservableObject {
             // The resumed segment starts now; the saved workout keeps the original dates in 6.5.
             try await anchor.begin(at: Date())
             liveness.started()
+            // Relaunch while paused (#57): a watch-owned pause holds the HealthKit session
+            // paused too, from the moment it exists again.
+            if engine.isPaused, engine.pauseState?.owner == .watch {
+                anchor.pauseSession()
+            }
         } catch {
             liveness.failed((error as? LocalizedError)?.errorDescription)
         }
@@ -1808,6 +1858,7 @@ final class WatchExecutionController: ObservableObject {
         phase = engine.phase
         workout = engine.workout
         rest = engine.sessionRecord?.rest
+        pauseState = engine.pauseState
         pendingCount = engine.pendingCount
         conflicts = engine.conflicts
         completedSetCount = engine.completedSetCount
@@ -1888,6 +1939,7 @@ final class WatchExecutionController: ObservableObject {
             build: BuildStamp.current,
             visits: engine.sessionRecord?.exerciseVisits,
             ratings: engine.sessionRecord?.formRatings,
+            pause: engine.pauseState,
             handoffVersion: WatchHandoffProtocol.version,
             updatedAt: ServerClock.encodedISO(stamp)
         )
@@ -1899,9 +1951,15 @@ final class WatchExecutionController: ObservableObject {
     private func syncRestRelay() {
         let sessionId = engine.sessionRecord?.sessionUUID ?? ""
         let open = engine.sessionRecord?.rest
-        let endsAt = open.map { $0.isOpen && $0.endsAt > Date() ? $0.endsAt : nil } ?? nil
-        if sentRest?.sessionId == sessionId, sentRest?.endsAt == endsAt { return }
-        sentRest = (sessionId, endsAt)
+        // A paused rest has no wall-clock end to count down to: the phone holds its card
+        // still at the frozen remaining instead (#57).
+        let paused = open?.isPaused == true
+        let endsAt = paused
+            ? nil
+            : open.map { $0.isOpen && $0.endsAt > Date() ? $0.endsAt : nil } ?? nil
+        if sentRest?.sessionId == sessionId, sentRest?.endsAt == endsAt,
+           sentRest?.isPaused == paused { return }
+        sentRest = (sessionId, endsAt, paused)
         restSequence += 1
         let label = open.flatMap { restLabel(for: $0) }
         onRestChanged?(
@@ -1913,7 +1971,11 @@ final class WatchExecutionController: ObservableObject {
                 exerciseLabel: label,
                 // The server workout id, not the watch's session UUID: the phone ends the
                 // workout-scoped card by matching this id.
-                workoutId: engine.workout?.workoutId
+                workoutId: engine.workout?.workoutId,
+                isPaused: paused ? true : nil,
+                pausedRemainingSeconds: paused
+                    ? Int(open!.remaining(at: Date()).rounded(.up))
+                    : nil
             )
         )
     }
@@ -1931,7 +1993,9 @@ final class WatchExecutionController: ObservableObject {
     /// Keeps one pending notification pointed at the open rest's end, and none otherwise.
     private func syncRestNotification() {
         let rest = engine.sessionRecord?.rest
-        let end = rest?.isOpen == true ? rest?.endsAt : nil
+        // Paused (#57): no rest-end alert may fire while the countdown is frozen. Resume
+        // reschedules it at the shifted end through this same path.
+        let end = rest?.isOpen == true && rest?.isPaused != true ? rest?.endsAt : nil
         guard end != scheduledRestEnd else { return }
         scheduledRestEnd = end
         if let end, end.timeIntervalSinceNow > 0 {

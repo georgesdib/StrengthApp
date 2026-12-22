@@ -238,7 +238,8 @@
       "build-phases": [
         "compile-sources",
         "frameworks",
-        "resources", {
+        "resources",
+        {
           "kind": "copy",
           "name": "Embed Foundation Extensions",
           "bundle-base-path": "root",

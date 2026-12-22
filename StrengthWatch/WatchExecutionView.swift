@@ -163,7 +163,7 @@ struct WatchSessionSheet: View {
                         execution.isPaused ? "watch-resume-workout" : "watch-pause-workout"
                     )
                 } else if !execution.isPaused {
-                    Text("Started on iPhone — pause is controlled there. This watch mirrors the paused state.")
+                    Text("Pause and resume work from either device while they are connected.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -329,7 +329,7 @@ struct WatchFinishProgressView: View {
                         execution.isPaused ? "watch-resume-workout" : "watch-pause-workout"
                     )
                 } else if !execution.isPaused {
-                    Text("Started on iPhone — pause is controlled there. This watch mirrors the paused state.")
+                    Text("Pause and resume work from either device while they are connected.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

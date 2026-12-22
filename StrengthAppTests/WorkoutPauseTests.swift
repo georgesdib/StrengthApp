@@ -188,19 +188,29 @@ final class WorkoutPauseTests: XCTestCase {
         XCTAssertEqual(relaunched.activeElapsedSeconds(startedAt: t0, at: at(3600)), 60)
     }
 
-    func testWatchOwnedSessionMirrorsOnThePhoneWithoutControlOrEvents() {
+    func testWatchOwnedSessionRequestsWatchAndMirrorsWithoutEvents() {
         let defaults = UserDefaults(suiteName: "pause-\(UUID().uuidString)")!
         let recorder = EventRecorder()
         let coordinator = makeCoordinator(defaults: defaults, recorder: recorder)
+        var requests: [PauseControlRequest] = []
+        coordinator.requestRemoteControl = { request in
+            requests.append(request)
+            return true
+        }
         coordinator.bind(workoutId: "w1", ownerDeviceId: "watch-1", watchDeviceId: "watch-1")
-        XCTAssertFalse(coordinator.canControl, "owner-only control in v1")
-        XCTAssertFalse(coordinator.pause(at: at(60)))
+        XCTAssertTrue(coordinator.canControl)
+        XCTAssertTrue(coordinator.pause(at: at(60)))
+        XCTAssertEqual(requests.last?.action, .pause)
+        XCTAssertEqual(requests.last?.workoutId, "w1")
+        XCTAssertFalse(coordinator.isPaused, "the phone waits for the watch's authoritative mirror")
 
         var mirrored = WorkoutPauseState(workoutId: "w1", owner: .watch, updatedAt: t0)
         mirrored.pause(at: at(120))
         XCTAssertTrue(coordinator.applyMirror(mirrored))
         XCTAssertTrue(coordinator.isPaused)
-        XCTAssertFalse(coordinator.resume(at: at(180)), "the phone cannot resume a watch pause")
+        XCTAssertTrue(coordinator.resume(at: at(180)))
+        XCTAssertEqual(requests.last?.action, .resume)
+        XCTAssertTrue(coordinator.isPaused, "resume waits for the watch's mirror too")
         XCTAssertFalse(coordinator.applyMirror(mirrored), "a duplicate delivery is a no-op")
 
         mirrored.resume(at: at(600))
@@ -208,6 +218,41 @@ final class WorkoutPauseTests: XCTestCase {
         XCTAssertFalse(coordinator.isPaused)
         XCTAssertTrue(recorder.events.isEmpty, "mirroring emits no event; the watch recorded it")
         XCTAssertEqual(coordinator.pauseIntervals(forWorkoutId: "w1").count, 1)
+    }
+
+    func testWatchRequestAppliesOnPhoneOwnerAndEmitsEvent() {
+        let defaults = UserDefaults(suiteName: "pause-\(UUID().uuidString)")!
+        let recorder = EventRecorder()
+        let coordinator = makeCoordinator(defaults: defaults, recorder: recorder)
+        coordinator.bind(workoutId: "w1", ownerDeviceId: "phone-1", watchDeviceId: "watch-1")
+
+        let pauseRequest = PauseControlRequest(workoutId: "w1", action: .pause)
+        XCTAssertTrue(coordinator.handleControlRequest(pauseRequest))
+        XCTAssertTrue(coordinator.isPaused)
+        XCTAssertFalse(coordinator.handleControlRequest(pauseRequest), "duplicate request is a no-op")
+        let resumeRequest = PauseControlRequest(workoutId: "w1", action: .resume)
+        XCTAssertTrue(coordinator.handleControlRequest(resumeRequest))
+        XCTAssertFalse(coordinator.isPaused)
+        XCTAssertEqual(recorder.events.map(\.eventType), [.workoutPaused, .workoutResumed])
+
+        XCTAssertFalse(coordinator.handleControlRequest(
+            PauseControlRequest(workoutId: "other", action: .pause)
+        ))
+        XCTAssertEqual(recorder.events.count, 2)
+    }
+
+    func testPauseControlRequestMessageRoundTrip() {
+        let request = PauseControlRequest(workoutId: "w1", action: .resume)
+        let decoded = PauseControlRequest.decode(request.message)
+        XCTAssertEqual(decoded, request)
+        XCTAssertEqual(decoded?.requestId, request.requestId)
+        XCTAssertNil(PauseControlRequest.decode(["kind": "other"]))
+        XCTAssertNil(PauseControlRequest.decode([
+            "kind": PauseControlRequest.messageKind,
+            "request_id": "r1",
+            "workout_id": "",
+            "action": "pause",
+        ]))
     }
 
     // MARK: - Phone rest freeze
@@ -400,7 +445,7 @@ final class WorkoutPauseTests: XCTestCase {
 
     func testPhoneOwnedSessionCannotPauseOnTheWatchButMirrors() throws {
         let engine = try makeEngine(owner: "phone-1")
-        XCTAssertFalse(engine.canControlPause, "owner-only control in v1")
+        XCTAssertFalse(engine.canControlPause, "the engine itself only applies watch-owned transitions")
         XCTAssertFalse(try engine.pauseWorkout())
 
         try engine.startRest(seconds: 120, planItemIndex: 0)

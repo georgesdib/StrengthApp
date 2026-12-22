@@ -47,6 +47,9 @@ public struct WatchTodayWidgetSnapshot: Codable, Equatable, Sendable {
     public let sessionLabel: String?
     /// The issued/saved plan's exercise count, while `state` is `ready` or `offline`.
     public let exerciseCount: Int?
+    /// True while a running workout is paused (#57). Nil/absent on snapshots written before
+    /// pause existed; the complication treats that as not paused.
+    public let isPaused: Bool?
 
     public init(
         schemaVersion: Int = WatchTodayWidgetSnapshot.currentSchemaVersion,
@@ -54,7 +57,8 @@ public struct WatchTodayWidgetSnapshot: Codable, Equatable, Sendable {
         serverDate: String?,
         state: State,
         sessionLabel: String?,
-        exerciseCount: Int?
+        exerciseCount: Int?,
+        isPaused: Bool? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
@@ -62,6 +66,7 @@ public struct WatchTodayWidgetSnapshot: Codable, Equatable, Sendable {
         self.state = state
         self.sessionLabel = sessionLabel
         self.exerciseCount = exerciseCount
+        self.isPaused = isPaused
     }
 
     /// The same snapshot stamped at a different write time. The coordinator compares content
@@ -74,7 +79,8 @@ public struct WatchTodayWidgetSnapshot: Codable, Equatable, Sendable {
             serverDate: serverDate,
             state: state,
             sessionLabel: sessionLabel,
-            exerciseCount: exerciseCount
+            exerciseCount: exerciseCount,
+            isPaused: isPaused
         )
     }
 
@@ -108,6 +114,8 @@ public struct WatchTodayWidgetSnapshotInputs: Equatable, Sendable {
     public var previousTrainedLabel: String?
     /// The server date that previous trained snapshot belongs to.
     public var previousTrainedServerDate: String?
+    /// Whether the running workout is paused (#57). Only meaningful for an in-progress phase.
+    public var isPaused: Bool
 
     public init(
         todayState: WatchTodayState = .loading,
@@ -115,7 +123,8 @@ public struct WatchTodayWidgetSnapshotInputs: Equatable, Sendable {
         serverDate: String? = nil,
         workoutLabel: String? = nil,
         previousTrainedLabel: String? = nil,
-        previousTrainedServerDate: String? = nil
+        previousTrainedServerDate: String? = nil,
+        isPaused: Bool = false
     ) {
         self.todayState = todayState
         self.phase = phase
@@ -123,6 +132,7 @@ public struct WatchTodayWidgetSnapshotInputs: Equatable, Sendable {
         self.workoutLabel = workoutLabel
         self.previousTrainedLabel = previousTrainedLabel
         self.previousTrainedServerDate = previousTrainedServerDate
+        self.isPaused = isPaused
     }
 }
 
@@ -146,7 +156,8 @@ extension WatchTodayWidgetSnapshot {
                 serverDate: serverDate,
                 state: .inProgress,
                 sessionLabel: cleaned(inputs.workoutLabel),
-                exerciseCount: nil
+                exerciseCount: nil,
+                isPaused: inputs.isPaused ? true : nil
             )
         case .finished, .ended(.completed):
             return WatchTodayWidgetSnapshot(

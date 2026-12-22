@@ -17,6 +17,8 @@ struct TodayWidgetPublishState {
     var plannedForDate: String? = nil
     /// The running workout, when one is running.
     var activeWorkout: WorkoutDetail? = nil
+    /// True when the active workout is paused (#57).
+    var isPaused: Bool = false
     /// The label of a session already trained on the server date, when history knows one.
     var trainedLabel: String? = nil
     /// Whether history knows a session trained on the server date, label or not.
@@ -61,6 +63,7 @@ final class TodayWidgetCoordinator {
             serverDate: model.today?.date,
             coaching: model.today?.coaching,
             activeWorkout: model.activeWorkout,
+            isPaused: model.pause.isPaused,
             finishedWorkout: finishedWorkout
         )
         if case .issued(let issued) = model.prescriptionState {
@@ -127,6 +130,7 @@ final class TodayWidgetCoordinator {
         }
         if let active = state.activeWorkout, active.status == "in_progress" {
             inputs.hasActiveWorkout = true
+            inputs.isPaused = state.isPaused
             inputs.activeWorkoutLabel = active.plan?.sessionLabel
                 ?? active.sessionType.map(Self.humanised)
             inputs.activeWorkoutStartedAt = active.startedAt.flatMap(ServerClock.parse)

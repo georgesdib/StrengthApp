@@ -139,8 +139,10 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
   optional form rating and lets two exercises overlap as a superset, and a rest interval that
   survives relaunch with a Lock Screen/Dynamic Island countdown and a Control Center control,
   additive plan
-  editing (add/swap/remove and set count), pause/resume on the device that started the workout
-  (the other device mirrors the paused state; pausing freezes the elapsed clock, the rest timer,
+  editing (add/swap/remove and set count), pause/resume from either device while connected
+  (the device that started the workout owns the authoritative pause state and records the
+  events; the other device requests the transition and mirrors the state; pausing freezes the
+  elapsed clock, the rest timer,
   its notification and the Live Activity countdown, disables set logging, corrections and Finish
   until resume, persists across relaunch and works offline, emitting `workout_paused` /
   `workout_resumed` through the existing outbox/handoff/relay), finish with one sRPE picker
@@ -168,10 +170,10 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
   plan is started, logged and finished on the watch (working sets and warm-ups logged as ordinary
   RIR-6 sets,
   form rating, mean velocity for external-load work even without a target, rest with +15s/−15s
-  and a local end-of-rest notification, pause/resume for a watch-started session (pausing the
-  HealthKit workout session with it; a phone-started session's pause mirrors to the watch and the
-  phone's Health save carries the pause/resume segments, so the saved Health duration excludes
-  paused time either way), total elapsed time beside heart rate, one HealthKit
+  and a local end-of-rest notification, pause/resume from either device while connected (a
+  watch-owned pause pauses the HealthKit workout session with it; a phone-owned pause mirrors to
+  the watch and the phone's Health save carries the pause/resume segments, so the saved Health
+  duration excludes paused time either way), total elapsed time beside heart rate, one HealthKit
   workout, editable sRPE and optional productivity at finish, local-first outbox). A plan belongs
   to the iPhone/watch pairing; `owner_device_id` is provenance only, so the phone can log, rate
   form, substitute, add work and finish even when the watch started the session, including through
@@ -217,7 +219,7 @@ adds no server calls: the history detail/report reads are the ones those screens
 ## Home Screen Today widget
 
 A small/medium Home Screen widget shows the last Today state — no session yet, the issued
-session and its exercise count, a workout in progress, trained today, or unavailable — with the
+session and its exercise count, a workout in progress (including paused), trained today, or unavailable — with the
 server coaching cue and an updated-at line, so stale data reads as stale. It is read-only: the
 app publishes a small versioned snapshot (`TodayWidgetSnapshot`, schema v1) to the shared App
 Group (`group.com.georgesdibpersonalteam.StrengthApp`) after a Today refresh, a plan
@@ -231,7 +233,7 @@ that group for both bundle ids (`com.georgesdibpersonalteam.StrengthApp` and
 ## Watch Today complication
 
 Circular, rectangular and inline complications show the last watch Today status — not paired,
-no plan, the issued session and its exercise count, a workout in progress, trained today, or
+no plan, the issued session and its exercise count, a workout in progress (including paused), trained today, or
 offline (with the saved plan's label when there is one) — with an updated-at line, so stale
 data reads as stale; a ready/trained snapshot from an earlier day falls back to "Open
 Strength". It is read-only: the watch app publishes a small versioned snapshot

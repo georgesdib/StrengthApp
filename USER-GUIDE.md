@@ -207,10 +207,11 @@ server rejects it, the row stays visible as **Unresolved** rather than silently 
 
 ### Pause and resume
 
-**Pause workout** is on the active workout screen (and in the watch session sheet). Only the
-device that started the workout controls pause: a phone-started workout pauses and resumes on
-the phone, a watch-started workout on the watch. The other device mirrors the paused state when
-it is in sync and tells you where to resume; it has no pause control of its own.
+**Pause workout** is on the active workout screen (and in the watch session sheet). Both
+devices can pause and resume while they are connected: the device that started the workout
+owns the authoritative pause state and records the events, and the other device sends the
+request and mirrors the state. If the connection is lost, the non-owning device cannot pause
+or resume until it reconnects.
 
 While paused:
 
@@ -221,6 +222,8 @@ While paused:
 - set logging, set corrections and **Finish** are disabled, with copy saying to resume first.
   Abandoning/discarding the workout stays available;
 - paused time does not count as training time, in the app or on the server.
+
+While paused, the Home Screen Today widget and the watch Today complication show **Paused**.
 
 Pausing works fully offline and survives quitting and relaunching either app: a workout paused
 before a relaunch is still paused after it, with the same frozen rest. The pause and resume are
@@ -297,7 +300,7 @@ compliant.
 ### Home Screen widget
 
 The **Today** widget (small or medium) shows the last Today state the app saw: no session yet,
-the issued session with its exercise count, a workout in progress with its start time, trained
+the issued session with its exercise count, a workout in progress with its start time (or paused), trained
 today, or unavailable before the first refresh. The medium size adds the coaching cue. The
 **Updated** line at the bottom is when the app last published that state, so an old snapshot —
 after a day offline, say — reads as old rather than live; if it belongs to an earlier day it
@@ -309,7 +312,7 @@ Tapping the widget opens Today. It holds no illness, injury or health detail.
 
 The **Today** complication (circular, rectangular or inline) shows the last status the watch
 app saw: not paired, no plan, the issued session with its exercise count, a workout in
-progress, trained today, or offline — with the saved plan's name when there is one. The
+progress (including paused), trained today, or offline — with the saved plan's name when there is one. The
 rectangular size shows when it was last updated, and a plan or trained session from an
 earlier day reads as **Open Strength** rather than as today's. The complication never talks
 to the server itself: opening the watch app, or starting, finishing or abandoning a workout,
@@ -738,9 +741,9 @@ Xcode account settings) before a new install can carry a later date.
 
 ## 12. Known limitations
 
-- Pause is controlled only by the device that started the workout; the other device mirrors
-  the paused state but cannot pause or resume it. Time away from the app is not recorded as a
-  pause unless you pause first.
+- Pause and resume from the non-owning device need phone-to-watch connectivity; when the
+  devices are disconnected, only the owning device can control pause. Time away from the app
+  is not recorded as a pause unless you pause first.
 - Offline set events use a local identity until replayed; the server set ID is attached when
   available online.
 - Exercise completion is explicit on the phone (**End exercise**); on the watch it is the

@@ -162,7 +162,7 @@ struct ActiveWorkoutView: View {
                                         .foregroundStyle(.secondary)
                                 }
                             } else if !pause.isPaused {
-                                Text("This workout was started on Apple Watch, so pause is controlled there. This phone mirrors the paused state.")
+                                Text("Pause and resume work from either device while they are connected.")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }

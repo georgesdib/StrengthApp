@@ -60,8 +60,16 @@ final class WatchExecutionController: ObservableObject {
     /// restored session — once the rest of the published state has caught up, so the
     /// complication snapshot names the workout that actually changed phase.
     var onPhaseChanged: (() -> Void)?
+    /// Called from `sync()` when the pause state changes, so the complication snapshot can
+    /// reflect a paused workout without waiting for a phase change.
+    var onPauseChanged: (() -> Void)?
+    /// Sends a pause/resume request to the phone for a phone-owned session. The phone remains
+    /// the authoritative record and mirrors the resulting pause state back.
+    var onPauseControlRequest: ((PauseControlRequest) -> Void)?
     /// The last phase `onPhaseChanged` reported, so `sync()` only fires it on a change.
     private var lastNotifiedPhase: WatchExecutionPhase = .ready
+    /// The last pause state `onPauseChanged` reported.
+    private var lastNotifiedPause: WorkoutPauseState?
     /// A small status heartbeat so the phone can name this watch in `pending_devices`.
     var onStatusChanged: ((WatchWorkoutStatus) -> Void)?
     /// Fired once when a watch-owned Health save becomes unsaved, so the phone can write a
@@ -1082,20 +1090,27 @@ final class WatchExecutionController: ObservableObject {
     }
 
     var isPaused: Bool { pauseState?.isPaused ?? false }
-    var canControlPause: Bool { engine.canControlPause }
+    /// Both devices can initiate pause/resume while connected; the engine itself still applies a
+    /// transition only when this watch owns the pause.
+    var canControlPause: Bool { phase == .active }
 
     /// Copy naming who can resume, for the disabled controls while paused (#57).
     var pausedCopy: String {
-        pauseState?.owner == .phone
-            ? "Paused on iPhone — resume there to continue. Set logging, corrections and Finish are disabled while paused."
-            : "Workout paused — resume to continue. Set logging, corrections and Finish are disabled while paused."
+        "Workout paused — resume to continue. Set logging, corrections and Finish are disabled while paused."
     }
 
-    /// Pauses a watch-owned session (#57): the engine freezes the clocks and records the
-    /// event through the durable queue, and the HealthKit workout session pauses with it so
-    /// the saved workout excludes the paused time. Duplicate taps are no-ops. A mirrored
-    /// phone-owned pause never pauses this session; the phone save carries the segments.
+    /// Pauses the active session (#57): a watch-owned session applies the transition here (the
+    /// engine freezes the clocks and records the event through the durable queue, and the
+    /// HealthKit workout session pauses with it); a phone-owned session sends a request to the
+    /// phone, whose authoritative pause mirrors back. Duplicate taps are no-ops.
     func pauseWorkout() {
+        guard phase == .active, let state = pauseState, !state.isPaused else { return }
+        guard state.owner == .watch else {
+            onPauseControlRequest?(
+                PauseControlRequest(workoutId: state.workoutId, action: .pause)
+            )
+            return
+        }
         do {
             guard try engine.pauseWorkout() else { return }
         } catch {
@@ -1107,8 +1122,16 @@ final class WatchExecutionController: ObservableObject {
         startBackgroundFlush()
     }
 
-    /// Resumes a paused watch-owned session, continuing the rest with its remaining time.
+    /// Resumes a paused session, continuing the rest with its remaining time. A phone-owned
+    /// session sends the request to the phone instead of mutating locally.
     func resumeWorkout() {
+        guard phase == .active, let state = pauseState, state.isPaused else { return }
+        guard state.owner == .watch else {
+            onPauseControlRequest?(
+                PauseControlRequest(workoutId: state.workoutId, action: .resume)
+            )
+            return
+        }
         do {
             guard try engine.resumeWorkout() else { return }
         } catch {
@@ -1118,6 +1141,20 @@ final class WatchExecutionController: ObservableObject {
         anchor.resumeSession()
         sync()
         startBackgroundFlush()
+    }
+
+    /// Applies a pause/resume request from the phone to a watch-owned session. A stale request,
+    /// a different workout or a phone-owned session is ignored; the owner applies its normal
+    /// transition and records the event.
+    func handlePauseControl(_ request: PauseControlRequest) {
+        guard let workout = engine.workout, workout.workoutId == request.workoutId,
+              let state = engine.pauseState, state.owner == .watch else { return }
+        switch request.action {
+        case .pause:
+            pauseWorkout()
+        case .resume:
+            resumeWorkout()
+        }
     }
 
     // MARK: - Finish and discard
@@ -1909,6 +1946,10 @@ final class WatchExecutionController: ObservableObject {
         if phase != lastNotifiedPhase {
             lastNotifiedPhase = phase
             onPhaseChanged?()
+        }
+        if pauseState != lastNotifiedPause {
+            lastNotifiedPause = pauseState
+            onPauseChanged?()
         }
     }
 

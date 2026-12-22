@@ -124,6 +124,10 @@ private struct TodayComplicationView: View {
 
     private var snapshot: WatchTodayWidgetSnapshot? { entry.snapshot }
 
+    private var isPaused: Bool {
+        snapshot?.state == .inProgress && snapshot?.isPaused == true
+    }
+
     /// Nil when there is no snapshot, or the snapshot's ready/trained claim belongs to an
     /// earlier day: both read as the fallback, never as current.
     private var state: WatchTodayWidgetSnapshot.State? {
@@ -137,7 +141,7 @@ private struct TodayComplicationView: View {
         case .ready:
             return "figure.strengthtraining.traditional"
         case .inProgress:
-            return "figure.run"
+            return isPaused ? "pause.circle.fill" : "figure.run"
         case .trained:
             return "checkmark.circle.fill"
         case .noPlan:
@@ -154,7 +158,7 @@ private struct TodayComplicationView: View {
         case .ready:
             return "Ready"
         case .inProgress:
-            return "Training"
+            return isPaused ? "Paused" : "Training"
         case .trained:
             return "Trained"
         case .noPlan:
@@ -173,6 +177,9 @@ private struct TodayComplicationView: View {
         case .ready:
             return snapshot?.sessionLabel ?? "Session ready"
         case .inProgress:
+            if isPaused {
+                return snapshot?.sessionLabel.map { "\($0) paused" } ?? "Workout paused"
+            }
             return snapshot?.sessionLabel ?? "Workout in progress"
         case .trained:
             return "Trained today"
@@ -193,6 +200,7 @@ private struct TodayComplicationView: View {
             guard let count = snapshot?.exerciseCount else { return "Ready to start" }
             return count == 1 ? "1 exercise · ready" : "\(count) exercises · ready"
         case .inProgress:
+            if isPaused { return "Workout paused" }
             return "Workout in progress"
         case .trained:
             return snapshot?.sessionLabel
@@ -215,6 +223,9 @@ private struct TodayComplicationView: View {
         case .ready:
             return snapshot?.sessionLabel.map { "\($0) ready" } ?? "Session ready"
         case .inProgress:
+            if isPaused {
+                return snapshot?.sessionLabel.map { "\($0) paused" } ?? "Workout paused"
+            }
             return snapshot?.sessionLabel.map { "\($0) in progress" } ?? "Workout in progress"
         case .trained:
             return "Trained today"

@@ -1,13 +1,67 @@
 import Foundation
 
-/// The device that started (and therefore controls) a workout's pause state in v1 (#57).
+/// The device that started — and therefore owns the authoritative record of — a workout's pause
+/// state (#57).
 ///
-/// Only the execution-owning device issues Pause/Resume: the phone for a phone-owned session
-/// and the watch for a watch-owned session. The other device mirrors the state when it is in
-/// sync and offers no pause control of its own; cross-device pause control is a follow-up.
+/// Both devices can initiate Pause/Resume while they are connected: the non-owning device sends
+/// a `PauseControlRequest` and the owner applies the transition, records the event and mirrors
+/// the resulting state back. The owner is the only writer of pause intervals and server events.
 public enum PauseOwner: String, Codable, Equatable, Sendable {
     case phone
     case watch
+}
+
+/// A best-effort request from the non-owning device asking the owner to pause or resume an active
+/// workout (#57). The owner validates it against the current workout and own pause state before
+/// applying the same transition it would apply for a local tap; a stale request is ignored.
+public struct PauseControlRequest: Codable, Equatable, Sendable {
+    /// The requested transition.
+    public enum Action: String, Codable, Equatable, Sendable {
+        case pause
+        case resume
+    }
+
+    /// The `kind` value in the WatchConnectivity user-info message.
+    public static let messageKind = "pause_control"
+
+    public let requestId: String
+    public let workoutId: String
+    public let action: Action
+
+    public init(
+        requestId: String = UUID().uuidString.lowercased(),
+        workoutId: String,
+        action: Action
+    ) {
+        self.requestId = requestId
+        self.workoutId = workoutId
+        self.action = action
+    }
+
+    /// The queued WatchConnectivity user-info body. Direct primitive keys keep the message tiny
+    /// and let either side decode it without sharing a JSON fixture.
+    public var message: [String: Any] {
+        [
+            "kind": Self.messageKind,
+            "request_id": requestId,
+            "workout_id": workoutId,
+            "action": action.rawValue,
+        ]
+    }
+
+    /// Reads a request out of a user-info dictionary, returning nil for any other message or a
+    /// malformed one.
+    public static func decode(_ message: [String: Any]) -> PauseControlRequest? {
+        guard (message["kind"] as? String) == messageKind,
+              let requestId = message["request_id"] as? String,
+              let workoutId = message["workout_id"] as? String,
+              let actionRaw = message["action"] as? String,
+              let action = Action(rawValue: actionRaw),
+              !workoutId.isEmpty else { return nil }
+        return PauseControlRequest(
+            requestId: requestId, workoutId: workoutId, action: action
+        )
+    }
 }
 
 /// One pause interval. `endedAt` is nil while the pause is still open.

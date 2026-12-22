@@ -593,7 +593,14 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         restoreExerciseSession()
         pause.wire(restTimer: restTimer)
         pause.recordEvent = { [weak self] event in self?.recordExecutionEvent(event) ?? false }
-        pause.onStateChanged = { [weak self] in self?.watchHandoff.pushExecutionToWatch() }
+        pause.requestRemoteControl = { [weak self] request in
+            self?.watchPairing.pushPauseControl(request) ?? false
+        }
+        pause.onStateChanged = { [weak self] in
+            guard let self else { return }
+            self.watchHandoff.pushExecutionToWatch()
+            self.todayWidget.publish(from: self)
+        }
         pause.bind(workoutId: activeWorkout?.workoutId, ownerDeviceId: activeWorkout?.ownerDeviceId, watchDeviceId: watchPairing.watchDeviceID)
     }
 
@@ -1362,6 +1369,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                 await self?.watchHandoff.settleWatchReconciliation(status)
             }
         }
+        watchPairing.onPauseControl = { [weak self] request in
+            _ = self?.pause.handleControlRequest(request)
+        }
         watchPairing.onHealthUnsaved = { [weak self] report in
             Task { @MainActor in
                 await self?.saveWatchHealthFallback(report)
@@ -1718,6 +1728,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                 Task { @MainActor in
                     await self?.watchHandoff.settleWatchReconciliation(status)
                 }
+            }
+            watchPairing.onPauseControl = { [weak self] request in
+                _ = self?.pause.handleControlRequest(request)
             }
             watchPairing.onHealthUnsaved = { [weak self] report in
                 Task { @MainActor in

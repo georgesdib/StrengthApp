@@ -107,7 +107,7 @@ private struct WorkoutFooterView: View {
         if WorkoutCard.isPaused(state) {
             Label(
                 state.source == .watch
-                    ? "Paused on Apple Watch — resume there to continue"
+                    ? "Paused on Apple Watch — resume in Strength to continue"
                     : "Workout paused — resume in Strength to continue",
                 systemImage: "pause.circle"
             )

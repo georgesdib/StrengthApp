@@ -5,9 +5,10 @@ import StrengthCore
 /// Owns the phone's pause state for the active workout (#57), outside `AppModel` so the facade
 /// stays inside its structural budget.
 ///
-/// Only the execution-owning device controls pause in v1: this coordinator issues Pause/Resume
-/// for a phone-owned session and mirrors a watch-owned session's pause from the watch status
-/// heartbeat. Pausing freezes the elapsed clock (views read `activeElapsedSeconds`), the rest
+/// Both devices can initiate Pause/Resume while connected: this coordinator applies a phone-owned
+/// session's transition locally and forwards a watch-owned session's request to the watch, whose
+/// authoritative pause state mirrors back through the watch status heartbeat. Pausing freezes the
+/// elapsed clock (views read `activeElapsedSeconds`), the rest
 /// timer and its notification, and moves the Live Activity to its paused state; resuming
 /// continues all three with the time they had left. The state is persisted so a relaunch while
 /// paused restores the pause, and the `workout_paused`/`workout_resumed` events go through the
@@ -26,6 +27,9 @@ final class PauseCoordinator: ObservableObject {
     var recordEvent: ((ExecutionEvent) -> Bool)?
     /// Called after every state change so the host can push the mirror to the watch.
     var onStateChanged: (() -> Void)?
+    /// Sends a pause/resume request to the watch for a watch-owned session. Returns whether the
+    /// request was handed to the watch connection.
+    var requestRemoteControl: ((PauseControlRequest) -> Bool)?
 
     private let defaults: UserDefaults
     private weak var restTimer: RestTimerModel?
@@ -38,14 +42,12 @@ final class PauseCoordinator: ObservableObject {
 
     var isPaused: Bool { state?.isPaused ?? false }
 
-    /// Only a phone-owned session pauses from this phone (#57).
-    var canControl: Bool { state?.owner == .phone }
+    /// Both devices can initiate pause/resume while connected (#57).
+    var canControl: Bool { state != nil }
 
     /// Copy naming who can resume, for the disabled controls while paused.
     var pausedCopy: String {
-        state?.owner == .watch
-            ? "Paused on Apple Watch — resume there to continue. Set logging, corrections and Finish are disabled while paused."
-            : "Workout paused — resume to continue. Set logging, corrections and Finish are disabled while paused."
+        "Workout paused — resume to continue. Set logging, corrections and Finish are disabled while paused."
     }
 
     func wire(restTimer: RestTimerModel) {
@@ -75,11 +77,21 @@ final class PauseCoordinator: ObservableObject {
         persist()
     }
 
-    /// Pauses a phone-owned workout. Duplicate taps and watch-owned sessions are no-ops.
-    /// The event is recorded durably first; if that fails nothing changes.
+    /// Pauses the active workout. A phone-owned session applies the transition locally; a
+    /// watch-owned session sends the request to the watch, whose mirror updates this phone.
+    /// Duplicate taps are no-ops. The event is recorded durably first on the owning device; if
+    /// that fails nothing changes.
     @discardableResult
     func pause(at date: Date = Date()) -> Bool {
-        guard canControl, var next = state, next.pause(at: date) else { return false }
+        guard let current = state else { return false }
+        if current.owner == .watch {
+            guard !current.isPaused else { return false }
+            return requestRemoteControl?(
+                PauseControlRequest(workoutId: current.workoutId, action: .pause)
+            ) ?? false
+        }
+        var next = current
+        guard next.pause(at: date) else { return false }
         guard recordEvent?(next.event(paused: true, at: date)) ?? false else { return false }
         state = next
         persist()
@@ -89,10 +101,19 @@ final class PauseCoordinator: ObservableObject {
         return true
     }
 
-    /// Resumes a paused phone-owned workout, continuing the rest with its remaining time.
+    /// Resumes the active workout, continuing a frozen rest with its remaining time. A
+    /// watch-owned session sends the request to the watch; the mirror updates this phone.
     @discardableResult
     func resume(at date: Date = Date()) -> Bool {
-        guard canControl, var next = state, next.resume(at: date) else { return false }
+        guard let current = state else { return false }
+        if current.owner == .watch {
+            guard current.isPaused else { return false }
+            return requestRemoteControl?(
+                PauseControlRequest(workoutId: current.workoutId, action: .resume)
+            ) ?? false
+        }
+        var next = current
+        guard next.resume(at: date) else { return false }
         guard recordEvent?(next.event(paused: false, at: date)) ?? false else { return false }
         state = next
         persist()
@@ -106,6 +127,21 @@ final class PauseCoordinator: ObservableObject {
         }
         onStateChanged?()
         return true
+    }
+
+    /// Applies a pause/resume request sent by the watch to this phone-owned session. The owner
+    /// validates the workout and applies its normal local transition, recording the event; a
+    /// stale or wrong-owner request is ignored.
+    @discardableResult
+    func handleControlRequest(_ request: PauseControlRequest) -> Bool {
+        guard let current = state, current.workoutId == request.workoutId,
+              current.owner == .phone else { return false }
+        switch request.action {
+        case .pause:
+            return pause()
+        case .resume:
+            return resume()
+        }
     }
 
     /// Applies the watch's mirrored pause state to a watch-owned session (#57). The transition
@@ -129,6 +165,7 @@ final class PauseCoordinator: ObservableObject {
                 source: .watch, workoutId: mirrored.workoutId
             )
         }
+        onStateChanged?()
         return true
     }
 

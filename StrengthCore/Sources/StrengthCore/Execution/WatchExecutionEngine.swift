@@ -490,8 +490,8 @@ public final class WatchExecutionEngine {
     // MARK: - Pause (#57)
 
     /// The workout's pause state. A session recorded before pause existed carries none; its
-    /// owner is derived from provenance (the start device controls pause in v1) so the first
-    /// pause or mirror materialises a real state instead of guessing later.
+    /// owner is derived from provenance (the start device owns the authoritative pause record)
+    /// so the first pause or mirror materialises a real state instead of guessing later.
     public var pauseState: WorkoutPauseState? {
         guard let workout else { return nil }
         if let pause = sessionRecord?.pause, pause.workoutId == workout.workoutId {
@@ -515,8 +515,9 @@ public final class WatchExecutionEngine {
 
     public var isPaused: Bool { pauseState?.isPaused ?? false }
 
-    /// Only the execution-owning device controls pause in v1 (#57): a watch-owned session
-    /// pauses here, a phone-owned session only mirrors the phone's pause.
+    /// The engine itself applies a transition directly only for a watch-owned session (#57); a
+    /// phone-owned session mirrors the phone's pause, and the watch controller routes a local
+    /// pause/resume request to the phone instead.
     public var canControlPause: Bool {
         phase == .active && pauseState?.owner == .watch
     }

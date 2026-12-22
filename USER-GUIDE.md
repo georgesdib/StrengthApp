@@ -268,6 +268,17 @@ means later watch rests update it in the background with no notification tap.
 The timer is descriptive. It does not change the next prescription or declare the session
 compliant.
 
+### Home Screen widget
+
+The **Today** widget (small or medium) shows the last Today state the app saw: no session yet,
+the issued session with its exercise count, a workout in progress with its start time, trained
+today, or unavailable before the first refresh. The medium size adds the coaching cue. The
+**Updated** line at the bottom is when the app last published that state, so an old snapshot —
+after a day offline, say — reads as old rather than live; if it belongs to an earlier day it
+says which date it is for. The widget never talks to the server itself: opening the app,
+requesting a session, or starting, finishing or abandoning a workout is what updates it.
+Tapping the widget opens Today. It holds no illness, injury or health detail.
+
 ### Rest alerts
 
 The first rest timer asks for notification permission. If allowed, the app schedules a local

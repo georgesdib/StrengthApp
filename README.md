@@ -206,6 +206,20 @@ idempotent. A stale target falls back cleanly — no active workout means Today,
 the server no longer has (404) means the History list — and a malformed URL is ignored. Routing
 adds no server calls: the history detail/report reads are the ones those screens already make.
 
+## Home Screen Today widget
+
+A small/medium Home Screen widget shows the last Today state — no session yet, the issued
+session and its exercise count, a workout in progress, trained today, or unavailable — with the
+server coaching cue and an updated-at line, so stale data reads as stale. It is read-only: the
+app publishes a small versioned snapshot (`TodayWidgetSnapshot`, schema v1) to the shared App
+Group (`group.com.georgesdibpersonalteam.StrengthApp`) after a Today refresh, a plan
+issue/consume, a workout start/finish/abandon and the illness/coaching changes that arrive
+through refresh, then reloads the widget timeline; the widget makes no network or model call and
+holds no illness, injury, health or credential data. Tapping it opens `strengthapp://today`.
+Both the app and widget targets carry the App Group entitlement, so provisioning must enable
+that group for both bundle ids (`com.georgesdibpersonalteam.StrengthApp` and
+`com.georgesdibpersonalteam.StrengthApp.widgets`) before the widget can read the snapshot.
+
 ## Storage and networking
 
 - Token: `kSecClassGenericPassword`, service `com.georgesdibpersonalteam.StrengthApp`, account

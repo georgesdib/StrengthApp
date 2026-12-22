@@ -245,7 +245,7 @@ final class WorkoutPauseTests: XCTestCase {
 
     func testPhoneRelaunchWhilePausedRestoresTheFrozenRest() {
         let defaults = UserDefaults(suiteName: "pause-rest-\(UUID().uuidString)")!
-        let anchor = Date().addingTimeInterval(-3600)
+        let anchor = Date().addingTimeInterval(-30)
         let first = RestTimerModel(defaults: defaults)
         first.start(seconds: 120, startedAt: anchor, workoutId: "w1")
         first.pause(at: anchor.addingTimeInterval(30))
@@ -291,7 +291,9 @@ final class WorkoutPauseTests: XCTestCase {
     }
 
     private func makeEngine(owner: String) throws -> WatchExecutionEngine {
-        let workout = try JSONDecoder().decode(
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let workout = try decoder.decode(
             WorkoutDetail.self, from: Data(Self.workoutJSON(owner: owner).utf8)
         )
         _ = try store.setActiveWorkout(workout)

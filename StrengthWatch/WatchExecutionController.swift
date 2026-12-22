@@ -1939,8 +1939,8 @@ final class WatchExecutionController: ObservableObject {
             build: BuildStamp.current,
             visits: engine.sessionRecord?.exerciseVisits,
             ratings: engine.sessionRecord?.formRatings,
-            pause: engine.pauseState,
             handoffVersion: WatchHandoffProtocol.version,
+            pause: engine.pauseState,
             updatedAt: ServerClock.encodedISO(stamp)
         )
         onStatusChanged?(status)

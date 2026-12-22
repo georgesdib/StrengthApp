@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import StrengthCore
 import WidgetKit
@@ -10,7 +11,7 @@ import WidgetKit
 /// complication itself only reads the shared snapshot — no network, no credential, no
 /// training decision — so this coordinator is the only writer.
 @MainActor
-final class WatchComplicationCoordinator {
+final class WatchComplicationCoordinator: ObservableObject {
     private let defaults: UserDefaults?
     private let reloadTimelines: () -> Void
     private let now: () -> Date

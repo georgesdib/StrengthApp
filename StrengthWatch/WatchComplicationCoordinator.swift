@@ -47,7 +47,8 @@ final class WatchComplicationCoordinator: ObservableObject {
             // which is what lets a trained snapshot go stale the next day.
             serverDate: today.serverDate ?? execution.workout?.forDate,
             workoutLabel: execution.workout?.plan?.sessionLabel
-                ?? execution.workout?.sessionType
+                ?? execution.workout?.sessionType,
+            isPaused: execution.isPaused
         )
         if let previous = WatchTodayWidgetSnapshotStore.load(from: defaults),
            previous.state == .trained {

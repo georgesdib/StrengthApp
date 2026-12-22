@@ -81,6 +81,18 @@ final class TodayWidgetSnapshotTests: XCTestCase {
         XCTAssertNil(snapshot.activeWorkoutLabel)
     }
 
+    func testPausedRunningWorkoutCarriesPausedFlag() {
+        let snapshot = make(TodayWidgetSnapshotInputs(
+            serverDate: "2026-12-22",
+            activeWorkoutLabel: "Squat",
+            hasActiveWorkout: true,
+            isPaused: true
+        ))
+        XCTAssertEqual(snapshot.state, .inProgress)
+        XCTAssertEqual(snapshot.isPaused, true)
+        XCTAssertEqual(snapshot.activeWorkoutLabel, "Squat")
+    }
+
     func testReadyWinsOverTrainedAndTrainedAloneMaps() {
         let both = make(TodayWidgetSnapshotInputs(
             serverDate: "2026-12-22",
@@ -137,7 +149,7 @@ final class TodayWidgetSnapshotTests: XCTestCase {
         let allowedKeys: Set<String> = [
             "schemaVersion", "updatedAt", "serverDate", "state", "sessionLabel",
             "exerciseCount", "coachingTitle", "coachingBody", "activeWorkoutLabel",
-            "activeWorkoutStartedAt",
+            "activeWorkoutStartedAt", "isPaused",
         ]
         XCTAssertTrue(Set(object.keys).isSubset(of: allowedKeys))
         // The cue's reason code never crosses into the shared store, and neither does any
@@ -196,6 +208,7 @@ final class TodayWidgetSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.state, .ready)
         XCTAssertEqual(snapshot.sessionLabel, "Squat")
         XCTAssertNil(snapshot.activeWorkoutLabel)
+        XCTAssertNil(snapshot.isPaused)
     }
 
     // MARK: - Coordinator
@@ -277,6 +290,18 @@ final class TodayWidgetSnapshotTests: XCTestCase {
             snapshot?.activeWorkoutStartedAt,
             ServerClock.parse("2026-12-22T07:30:00Z")
         )
+    }
+
+    func testPausedActiveWorkoutPublishesPausedFlag() {
+        let coordinator = makeCoordinator(reloads: {})
+        coordinator.publish(TodayWidgetPublishState(
+            serverDate: "2026-12-22",
+            activeWorkout: workout(status: "in_progress"),
+            isPaused: true
+        ))
+        let snapshot = TodayWidgetSnapshotStore.load(from: defaults)
+        XCTAssertEqual(snapshot?.state, .inProgress)
+        XCTAssertEqual(snapshot?.isPaused, true)
     }
 
     func testClearDropsTheSnapshotAndReloads() {

@@ -112,6 +112,10 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
     /// The Health save the watch owns for a phone-finished session. Independent of `finish`,
     /// which is the watch's own server finish.
     public var remoteHealth: RemoteHealthFinalization?
+    /// The workout's pause state (#57), owned by the device that started the session and
+    /// mirrored by the other. Optional so a record written before pause existed still decodes;
+    /// the engine derives the owner for such a record on first use.
+    public var pause: WorkoutPauseState?
 
     public init(
         sessionUUID: String,
@@ -131,7 +135,8 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
         exerciseVisits: [ExerciseVisit]? = nil,
         formRatings: [ExerciseFormRating]? = nil,
         remotelyEndedStatus: String? = nil,
-        remoteHealth: RemoteHealthFinalization? = nil
+        remoteHealth: RemoteHealthFinalization? = nil,
+        pause: WorkoutPauseState? = nil
     ) {
         self.sessionUUID = sessionUUID
         self.deviceId = deviceId
@@ -151,6 +156,7 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
         self.execution = execution
         self.remotelyEndedStatus = remotelyEndedStatus
         self.remoteHealth = remoteHealth
+        self.pause = pause
     }
 
     public var clock: ServerClock? {
@@ -164,14 +170,20 @@ public struct WatchSessionRecord: Codable, Equatable, Sendable {
     }
 
     /// Elapsed session time measured in server-adjusted terms, so a fast or slow watch clock
-    /// cannot distort it (contract §8).
+    /// cannot distort it (contract §8), and excluding paused time (#57): the clock freezes
+    /// while the workout is paused.
     public func elapsedSeconds(at local: Date) -> TimeInterval {
-        max(0, serverNow(at: local).timeIntervalSince(startedAt))
+        let now = serverNow(at: local)
+        guard let pause else { return max(0, now.timeIntervalSince(startedAt)) }
+        return pause.activeElapsedSeconds(startedAt: startedAt, at: now)
     }
 
-    /// Duration of the set in progress, in the same clock domain as its `startedAt`.
+    /// Duration of the set in progress, in the same clock domain as its `startedAt`, excluding
+    /// any pause the set spanned (#57).
     public func setDuration(setStartedAt: Date, at local: Date) -> TimeInterval {
-        max(0, serverNow(at: local).timeIntervalSince(setStartedAt))
+        let now = serverNow(at: local)
+        let paused = pause?.pausedSeconds(from: setStartedAt, to: now, at: now) ?? 0
+        return max(0, now.timeIntervalSince(setStartedAt) - paused)
     }
 
     /// Remaining rest, measured against a server-adjusted now so a non-zero offset cannot finish

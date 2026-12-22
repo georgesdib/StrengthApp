@@ -16,10 +16,11 @@ public struct WorkoutActivityAttributes: ActivityAttributes {
         case watch
     }
 
-    /// Whether the card shows a rest countdown or the active session.
+    /// Whether the card shows a rest countdown, the active session, or a paused workout (#57).
     public enum Phase: String, Codable, Hashable, Sendable {
         case resting
         case active
+        case paused
     }
 
     /// The mutable part of the card: its phase, owner, and the rest the countdown is drawn from.
@@ -34,19 +35,25 @@ public struct WorkoutActivityAttributes: ActivityAttributes {
         public var endDate: Date?
         /// The movement rested after, or empty while the session is active.
         public var exerciseLabel: String
+        /// The frozen rest remaining while paused, rendered as still text rather than a system
+        /// countdown so the card stops counting (#57). Nil when no rest was open at the pause,
+        /// and absent on cards written before pause existed.
+        public var pausedRemainingSeconds: Int?
 
         public init(
             phase: Phase,
             source: Source,
             workoutId: String,
             endDate: Date? = nil,
-            exerciseLabel: String = ""
+            exerciseLabel: String = "",
+            pausedRemainingSeconds: Int? = nil
         ) {
             self.phase = phase
             self.source = source
             self.workoutId = workoutId
             self.endDate = endDate
             self.exerciseLabel = exerciseLabel
+            self.pausedRemainingSeconds = pausedRemainingSeconds
         }
     }
 

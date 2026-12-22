@@ -363,6 +363,9 @@ final class WatchPairingCoordinator: ObservableObject {
     /// Called when the watch reports its pending work, so a synced watch can settle an open
     /// reconciliation window instead of leaving it open for the full seven days.
     var onWatchStatus: ((WatchWorkoutStatus) -> Void)?
+    /// A pause/resume request from the watch for a phone-owned session (#57). The host validates
+    /// the workout and owner, applies the transition and records the event.
+    var onPauseControl: ((PauseControlRequest) -> Void)?
     /// A watch-owned Health save that became terminal. The phone writes a minimal fallback so
     /// the session is still recorded in Health.
     var onHealthUnsaved: ((WatchHealthUnsaved) -> Void)?
@@ -742,7 +745,8 @@ final class WatchPairingCoordinator: ObservableObject {
         execution: ExecutionView? = nil,
         visits: [ExerciseVisit]? = nil,
         ratings: [ExerciseFormRating]? = nil,
-        removedSetIds: [Int]? = nil
+        removedSetIds: [Int]? = nil,
+        pause: WorkoutPauseState? = nil
     ) -> [String: Any]? {
         guard let payload = RemoteExecutionPayload(
             workout: workout,
@@ -750,7 +754,8 @@ final class WatchPairingCoordinator: ObservableObject {
             execution: execution,
             visits: visits,
             ratings: ratings,
-            removedSetIds: removedSetIds
+            removedSetIds: removedSetIds,
+            pause: pause
         ),
         let json = payload.encodedString() else { return nil }
         return ["execution": json]
@@ -776,7 +781,8 @@ final class WatchPairingCoordinator: ObservableObject {
         execution: ExecutionView? = nil,
         visits: [ExerciseVisit]? = nil,
         ratings: [ExerciseFormRating]? = nil,
-        removedSetIds: [Int]? = nil
+        removedSetIds: [Int]? = nil,
+        pause: WorkoutPauseState? = nil
     ) -> Bool {
         // A mutation response may omit the plan revision. The recorded sets must still reach the
         // watch, and a zero revision can never move its plan backwards because only a newer
@@ -789,7 +795,8 @@ final class WatchPairingCoordinator: ObservableObject {
                 execution: execution,
                 visits: visits,
                 ratings: ratings,
-                removedSetIds: removedSetIds
+                removedSetIds: removedSetIds,
+                pause: pause
               ) else {
             return false
         }
@@ -812,6 +819,16 @@ final class WatchPairingCoordinator: ObservableObject {
             return false
         }
         connectivity.transferUserInfo(userInfo)
+        return true
+    }
+
+    /// Sends a pause/resume request to a watch-owned session (#57). Best effort over the queued
+    /// user-info channel; the watch validates it against its own active session before applying
+    /// the transition and mirroring the authoritative state back.
+    @discardableResult
+    func pushPauseControl(_ request: PauseControlRequest) -> Bool {
+        guard let connectivity = handoffConnectivity() else { return false }
+        connectivity.transferUserInfo(request.message)
         return true
     }
 
@@ -2664,6 +2681,10 @@ extension WatchPairingCoordinator: WatchConnectivitySessionDelegate {
         }
         if kind == WatchHandoffProtocol.Kind.acknowledgement {
             // The phone sends acknowledgements; a stray one from the watch carries nothing.
+            return
+        }
+        if let request = PauseControlRequest.decode(userInfo) {
+            onPauseControl?(request)
             return
         }
         if let status = WatchWorkoutStatus.decode(userInfo) {

@@ -42,6 +42,8 @@ final class WatchSessionController: NSObject, ObservableObject {
     var onHandoffAck: ((WatchHandoffAck) -> Void)?
     /// Called when the phone advertises or withdraws durable handoff support.
     var onHandoffCapabilityChanged: ((Bool) -> Void)?
+    /// Called when the phone sends a pause/resume request for a watch-owned session (#57).
+    var onPauseControl: ((PauseControlRequest) -> Void)?
 
     private let store: WatchCredentialStore
     private var session: WCSession?
@@ -166,6 +168,7 @@ final class WatchSessionController: NSObject, ObservableObject {
         let visits: String
         let ratings: String
         let handoffVersion: Int?
+        let pause: WorkoutPauseState?
     }
 
     private var lastSentStatus: StatusKey?
@@ -181,7 +184,8 @@ final class WatchSessionController: NSObject, ObservableObject {
             healthKitActive: status.healthKitActive ?? false,
             visits: Self.visitSignature(status.visits),
             ratings: Self.ratingSignature(status.ratings),
-            handoffVersion: status.handoffVersion
+            handoffVersion: status.handoffVersion,
+            pause: status.pause
         )
         guard lastSentStatus == nil
                 || lastSentStatus! != key else {
@@ -253,6 +257,14 @@ final class WatchSessionController: NSObject, ObservableObject {
         if let message = snapshot.message {
             session.transferUserInfo(message)
         }
+    }
+
+    /// Sends a best-effort pause/resume request to the phone for a phone-owned session (#57).
+    /// The phone validates it and applies the authoritative transition; the resulting pause
+    /// state mirrors back through the normal status/heartbeat path.
+    func sendPauseControlRequest(_ request: PauseControlRequest) {
+        guard let session, session.activationState == .activated else { return }
+        session.transferUserInfo(request.message)
     }
 
     private func flushPendingRest() {
@@ -736,6 +748,10 @@ extension WatchSessionController: WCSessionDelegate {
             }
             if let end = WatchSessionEnd.decode(userInfo) {
                 self?.onSessionEnd?(end)
+                return
+            }
+            if let request = PauseControlRequest.decode(userInfo) {
+                self?.onPauseControl?(request)
                 return
             }
             self?.onExecutionPayload?(userInfo)

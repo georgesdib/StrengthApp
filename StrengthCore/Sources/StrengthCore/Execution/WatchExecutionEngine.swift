@@ -487,6 +487,122 @@ public final class WatchExecutionEngine {
         sessionRecord?.activeSet
     }
 
+    // MARK: - Pause (#57)
+
+    /// The workout's pause state. A session recorded before pause existed carries none; its
+    /// owner is derived from provenance (the start device owns the authoritative pause record)
+    /// so the first pause or mirror materialises a real state instead of guessing later.
+    public var pauseState: WorkoutPauseState? {
+        guard let workout else { return nil }
+        if let pause = sessionRecord?.pause, pause.workoutId == workout.workoutId {
+            return pause
+        }
+        let owner: PauseOwner
+        if let ownerId = workout.ownerDeviceId, let deviceId = sessionRecord?.deviceId {
+            owner = ownerId == deviceId ? .watch : .phone
+        } else {
+            // No provenance to read: this watch holds the session record, so it controls pause
+            // rather than leaving the workout unpausable. The phone derives the same way from
+            // its side only when it also has no owner to read.
+            owner = .watch
+        }
+        return WorkoutPauseState(
+            workoutId: workout.workoutId,
+            owner: owner,
+            updatedAt: sessionRecord?.startedAt ?? now()
+        )
+    }
+
+    public var isPaused: Bool { pauseState?.isPaused ?? false }
+
+    /// The engine itself applies a transition directly only for a watch-owned session (#57); a
+    /// phone-owned session mirrors the phone's pause, and the watch controller routes a local
+    /// pause/resume request to the phone instead.
+    public var canControlPause: Bool {
+        phase == .active && pauseState?.owner == .watch
+    }
+
+    /// Pauses the workout: freezes the elapsed clock and any open rest, and appends the
+    /// `workout_paused` event in the same durable write, so the state and its event can never
+    /// disagree across a relaunch. Works fully offline; the event replays through the existing
+    /// outbox/handoff/relay with its original id. A duplicate tap, a phone-owned session and a
+    /// non-active phase are all no-ops returning false.
+    @discardableResult
+    public func pauseWorkout() throws -> Bool {
+        guard canControlPause, let workout, var pause = pauseState, !pause.isPaused else {
+            return false
+        }
+        let stamp = stampedNow()
+        guard pause.pause(at: stamp) else { return false }
+        try mutate { capture in
+            guard var record = capture.session else { return }
+            record.pause = pause
+            if var rest = record.rest, rest.isOpen {
+                rest.pause(at: stamp)
+                record.rest = rest
+            }
+            capture.session = record
+            try self.append(
+                [pause.event(paused: true, at: stamp)], to: &capture, workout: workout
+            )
+        }
+        return true
+    }
+
+    /// Resumes a paused workout: the elapsed clock and the frozen rest continue with the time
+    /// they had left, and `workout_resumed` is appended in the same durable write. A duplicate
+    /// tap, a phone-owned session and a non-active phase are all no-ops returning false.
+    @discardableResult
+    public func resumeWorkout() throws -> Bool {
+        guard canControlPause, let workout, var pause = pauseState, pause.isPaused else {
+            return false
+        }
+        let stamp = stampedNow()
+        guard pause.resume(at: stamp) else { return false }
+        try mutate { capture in
+            guard var record = capture.session else { return }
+            record.pause = pause
+            if var rest = record.rest, rest.isOpen {
+                rest.resume(at: stamp)
+                record.rest = rest
+            }
+            capture.session = record
+            try self.append(
+                [pause.event(paused: false, at: stamp)], to: &capture, workout: workout
+            )
+        }
+        return true
+    }
+
+    /// Applies the phone's mirrored pause state to a phone-owned session (#57). The transition
+    /// freezes or resumes this watch's open rest at the pause's own timestamps, and no event is
+    /// emitted here: the owning device already recorded it. Stale, duplicate and own-state
+    /// deliveries change nothing.
+    @discardableResult
+    private func applyMirroredPause(_ mirrored: WorkoutPauseState?) -> Bool {
+        guard phase == .active, let mirrored, let current = pauseState,
+              current.shouldMirror(mirrored, as: .watch) else { return false }
+        do {
+            try mutate { capture in
+                guard var record = capture.session else { return }
+                record.pause = mirrored
+                if var rest = record.rest, rest.isOpen {
+                    if mirrored.isPaused, let pausedAt = mirrored.pausedAt {
+                        rest.pause(at: pausedAt)
+                    } else if let resumedAt = mirrored.intervals.last?.endedAt {
+                        rest.resume(at: resumedAt)
+                    }
+                    record.rest = rest
+                }
+                capture.session = record
+            }
+        } catch {
+            lastError = message(for: error)
+            return false
+        }
+        return true
+    }
+
     public var exerciseItemIndex: Int? {
         sessionRecord?.exerciseItemIndex
     }
@@ -624,7 +740,7 @@ public final class WatchExecutionEngine {
     /// A set handed to WatchConnectivity may already be on its way to the phone, so it is no
     /// longer cancellable locally even before the acknowledgement arrives.
     public var canUndoLastSet: Bool {
-        pending.contains {
+        !isPaused && pending.contains {
             $0.kind == .addSet && $0.attemptedAt == nil
                 && handedOffOperations[$0.operationId] == nil
         }
@@ -661,6 +777,12 @@ public final class WatchExecutionEngine {
         velocityMps: Double?,
         session: IOSSession?
     ) async -> WatchFlushStop {
+        guard !isPaused else {
+            return .conflict(
+                code: "paused",
+                message: "This workout is paused. Resume it before correcting a set."
+            )
+        }
         guard phase == .active || phase == .finishing else {
             return .conflict(code: "not_active", message: "This session cannot take corrections.")
         }
@@ -716,6 +838,12 @@ public final class WatchExecutionEngine {
     /// - Returns: The stop of the flush attempt started by the append.
     @discardableResult
     public func removeLastSet(session: IOSSession?) async -> WatchFlushStop {
+        guard !isPaused else {
+            return .conflict(
+                code: "paused",
+                message: "This workout is paused. Resume it before removing a set."
+            )
+        }
         guard phase == .active || phase == .finishing else {
             return .conflict(code: "not_active", message: "This session cannot take removals.")
         }
@@ -848,6 +976,7 @@ public final class WatchExecutionEngine {
         let visitsApplied = mergeRemoteVisits(payload.visits)
         let ratingsApplied = mergeRemoteRatings(payload.ratings)
         let executionApplied = applyExecutionIfNeeded(payload.execution)
+        let pauseApplied = applyMirroredPause(payload.pause)
         // A phone-pushed completed payload is an authoritative completion: a finish the phone
         // owned becomes server-committed and no longer reports as waiting to sync.
         if payload.status.lowercased() == "completed",
@@ -856,6 +985,7 @@ public final class WatchExecutionEngine {
         }
         guard payload.planRevision > (sessionRecord?.planRevision ?? 0) else {
             return setsApplied || visitsApplied || ratingsApplied || executionApplied
+                || pauseApplied
         }
         guard activeSet == nil else {
             deferredPlan = (payload.planRevision, payload.plan)
@@ -873,7 +1003,7 @@ public final class WatchExecutionEngine {
         rating: Int,
         session: IOSSession?
     ) async -> WatchFlushStop {
-        guard phase == .active, let workout, (1...5).contains(rating) else {
+        guard phase == .active, !isPaused, let workout, (1...5).contains(rating) else {
             return .conflict(code: "not_active", message: "This session cannot take a rating.")
         }
         let operation = OfflineOperation(
@@ -981,7 +1111,10 @@ public final class WatchExecutionEngine {
             clockOffsetSeconds: clock?.offset,
             execution: payload.execution,
             exerciseVisits: payload.visits,
-            formRatings: payload.ratings
+            formRatings: payload.ratings,
+            pause: payload.pause ?? WorkoutPauseState(
+                workoutId: payload.workoutId, owner: .phone, updatedAt: receivedAt
+            )
         )
         let detail = WorkoutDetail(
             workoutId: payload.workoutId,
@@ -1518,7 +1651,10 @@ public final class WatchExecutionEngine {
                 deviceId: session.deviceID,
                 startedAt: derived?.serverNow(from: receivedAt) ?? receivedAt,
                 planRevision: 0,
-                clockOffsetSeconds: derived?.offset
+                clockOffsetSeconds: derived?.offset,
+                pause: WorkoutPauseState(
+                    workoutId: detail.workoutId, owner: .watch, updatedAt: receivedAt
+                )
             )
             handedOffOperations.removeAll()
             forceHandoffOnNextFlush = false
@@ -1579,7 +1715,10 @@ public final class WatchExecutionEngine {
             deviceId: deviceID,
             startedAt: startedAt,
             planRevision: 0,
-            clockOffsetSeconds: clock?.offset ?? 0
+            clockOffsetSeconds: clock?.offset ?? 0,
+            pause: WorkoutPauseState(
+                workoutId: cache.executionId, owner: .watch, updatedAt: receivedAt
+            )
         )
         let detail = WorkoutDetail(
             workoutId: cache.executionId,
@@ -1669,7 +1808,7 @@ public final class WatchExecutionEngine {
         loadKg: Double? = nil,
         reps: Int? = nil
     ) throws {
-        guard phase == .active, let workout, !exerciseId.isEmpty else { return }
+        guard phase == .active, !isPaused, let workout, !exerciseId.isEmpty else { return }
         let setIndex = nextSetIndex(exerciseId: exerciseId, rir: nil)
         let stamp = stampedNow()
         let token = UUID().uuidString.lowercased()
@@ -1705,7 +1844,7 @@ public final class WatchExecutionEngine {
     /// The lifter says the current exercise is finished. Nothing is sent when no exercise was
     /// started, because there would be no start to pair with.
     public func doneWithExercise() throws {
-        guard let workout else { return }
+        guard !isPaused, let workout else { return }
         let stamp = stampedNow()
         try mutate { capture in
             try self.closeRest(in: &capture, at: stamp, workout: workout)
@@ -1734,6 +1873,9 @@ public final class WatchExecutionEngine {
         public let dismissed: Bool
         public let effortState: EffortDeliveryState?
         public let effortAttempts: Int?
+        /// The session's pause intervals, so a minimal save or phone fallback can carry the
+        /// pause/resume segments when the live builder is gone (#57).
+        public let pauseIntervals: [PauseInterval]
     }
 
     public func healthKitInput() -> HealthKitInput? {
@@ -1748,7 +1890,8 @@ public final class WatchExecutionEngine {
                 attempts: finish.hkAttempts ?? 0,
                 dismissed: finish.hkNoticeDismissed ?? false,
                 effortState: finish.effortState,
-                effortAttempts: finish.effortAttempts
+                effortAttempts: finish.effortAttempts,
+                pauseIntervals: record.pause?.intervals ?? []
             )
         }
         guard let health = record.remoteHealth else { return nil }
@@ -1761,7 +1904,8 @@ public final class WatchExecutionEngine {
             attempts: health.hkAttempts ?? 0,
             dismissed: health.noticeDismissed ?? false,
             effortState: health.effortState,
-            effortAttempts: health.effortAttempts
+            effortAttempts: health.effortAttempts,
+            pauseIntervals: record.pause?.intervals ?? []
         )
     }
 
@@ -1903,7 +2047,7 @@ public final class WatchExecutionEngine {
     /// Ends an open rest at this instant, because starting or logging the next set is what
     /// really ends recovery (contract §13; owner decision 2026-11-11).
     public func endRest() throws {
-        guard let workout else { return }
+        guard !isPaused, let workout else { return }
         let stamp = stampedNow()
         try mutate { capture in
             try self.closeRest(in: &capture, at: stamp, workout: workout)
@@ -1915,7 +2059,7 @@ public final class WatchExecutionEngine {
     /// skip: one deliberate terminal event, `rest_skipped`. The watch has no separate skip
     /// control, so the −15 s control bound for zero is that command (owner decision 2026-11-18).
     public func skipRest() throws {
-        guard let workout else { return }
+        guard !isPaused, let workout else { return }
         let stamp = stampedNow()
         try mutate { capture in
             try self.closeRest(in: &capture, at: stamp, workout: workout, outcome: .skipped)
@@ -1962,6 +2106,15 @@ public final class WatchExecutionEngine {
             return CaptureResult(
                 persisted: false,
                 stop: .conflict(code: "not_active", message: "This session cannot take sets.")
+            )
+        }
+        guard !isPaused else {
+            return CaptureResult(
+                persisted: false,
+                stop: .conflict(
+                    code: "paused",
+                    message: "This workout is paused. Resume it before logging a set."
+                )
             )
         }
         guard let workout else {
@@ -2045,7 +2198,7 @@ public final class WatchExecutionEngine {
     /// post-sync correction).
     @discardableResult
     public func undoLastPendingSet() -> Bool {
-        guard let operation = pending.last(where: {
+        guard !isPaused, let operation = pending.last(where: {
             $0.kind == .addSet && $0.attemptedAt == nil
                 && handedOffOperations[$0.operationId] == nil
         }) else { return false }
@@ -2070,7 +2223,7 @@ public final class WatchExecutionEngine {
         planItemIndex: Int? = nil,
         startedAt: Date? = nil
     ) throws {
-        guard seconds > 0, let workout else { return }
+        guard seconds > 0, !isPaused, let workout else { return }
         let stamp = startedAt ?? stampedNow()
         try mutate { capture in
             guard var record = capture.session else { return }
@@ -2092,7 +2245,7 @@ public final class WatchExecutionEngine {
 
     /// Shortens the open rest by up to `seconds`, for the watch's −15s control.
     public func shortenRest(by seconds: Int) throws {
-        guard seconds > 0 else { return }
+        guard seconds > 0, !isPaused else { return }
         try mutate { capture in
             guard var record = capture.session, var rest = record.rest, rest.isOpen else { return }
             rest.shorten(by: seconds, at: stampedNow())
@@ -2102,7 +2255,7 @@ public final class WatchExecutionEngine {
     }
 
     public func extendRest(by seconds: Int) throws {
-        guard seconds > 0, let workout else { return }
+        guard seconds > 0, !isPaused, let workout else { return }
         let stamp = stampedNow()
         try mutate { capture in
             guard var record = capture.session, var rest = record.rest, rest.isOpen else { return }
@@ -2127,6 +2280,12 @@ public final class WatchExecutionEngine {
         productivity: Int? = nil,
         session: IOSSession?
     ) async -> WatchFlushStop {
+        guard !isPaused else {
+            return .conflict(
+                code: "paused",
+                message: "This workout is paused. Resume it before finishing."
+            )
+        }
         guard phase == .active || phase == .finishing, sessionRecord != nil else {
             return .conflict(code: "not_active", message: "This session cannot be finished.")
         }

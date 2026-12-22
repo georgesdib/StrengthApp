@@ -49,6 +49,9 @@ public struct TodayWidgetSnapshot: Codable, Equatable, Sendable {
     public let activeWorkoutLabel: String?
     /// When the running workout started, while `state` is `inProgress`.
     public let activeWorkoutStartedAt: Date?
+    /// True while the running workout is paused (#57). Nil/absent on snapshots written before
+    /// pause existed; the widget treats that as not paused.
+    public let isPaused: Bool?
 
     public init(
         schemaVersion: Int = TodayWidgetSnapshot.currentSchemaVersion,
@@ -60,7 +63,8 @@ public struct TodayWidgetSnapshot: Codable, Equatable, Sendable {
         coachingTitle: String?,
         coachingBody: String?,
         activeWorkoutLabel: String?,
-        activeWorkoutStartedAt: Date?
+        activeWorkoutStartedAt: Date?,
+        isPaused: Bool? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
@@ -72,6 +76,7 @@ public struct TodayWidgetSnapshot: Codable, Equatable, Sendable {
         self.coachingBody = coachingBody
         self.activeWorkoutLabel = activeWorkoutLabel
         self.activeWorkoutStartedAt = activeWorkoutStartedAt
+        self.isPaused = isPaused
     }
 
     /// The same snapshot stamped at a different write time. The coordinator compares content with
@@ -87,7 +92,8 @@ public struct TodayWidgetSnapshot: Codable, Equatable, Sendable {
             coachingTitle: coachingTitle,
             coachingBody: coachingBody,
             activeWorkoutLabel: activeWorkoutLabel,
-            activeWorkoutStartedAt: activeWorkoutStartedAt
+            activeWorkoutStartedAt: activeWorkoutStartedAt,
+            isPaused: isPaused
         )
     }
 }
@@ -114,6 +120,8 @@ public struct TodayWidgetSnapshotInputs: Equatable, Sendable {
     public var trainedLabel: String?
     /// Whether a session was already trained on the server date, label or not.
     public var hasTrainedToday: Bool
+    /// Whether the running workout is paused (#57). Only meaningful while a workout is active.
+    public var isPaused: Bool
 
     public init(
         serverDate: String? = nil,
@@ -124,7 +132,8 @@ public struct TodayWidgetSnapshotInputs: Equatable, Sendable {
         activeWorkoutStartedAt: Date? = nil,
         hasActiveWorkout: Bool = false,
         trainedLabel: String? = nil,
-        hasTrainedToday: Bool = false
+        hasTrainedToday: Bool = false,
+        isPaused: Bool = false
     ) {
         self.serverDate = serverDate
         self.coaching = coaching
@@ -135,6 +144,7 @@ public struct TodayWidgetSnapshotInputs: Equatable, Sendable {
         self.hasActiveWorkout = hasActiveWorkout
         self.trainedLabel = trainedLabel
         self.hasTrainedToday = hasTrainedToday
+        self.isPaused = isPaused
     }
 }
 
@@ -182,7 +192,8 @@ extension TodayWidgetSnapshot {
             coachingTitle: cleaned(inputs.coaching?.title),
             coachingBody: cleaned(inputs.coaching?.body),
             activeWorkoutLabel: state == .inProgress ? cleaned(inputs.activeWorkoutLabel) : nil,
-            activeWorkoutStartedAt: state == .inProgress ? inputs.activeWorkoutStartedAt : nil
+            activeWorkoutStartedAt: state == .inProgress ? inputs.activeWorkoutStartedAt : nil,
+            isPaused: state == .inProgress && inputs.isPaused ? true : nil
         )
     }
 

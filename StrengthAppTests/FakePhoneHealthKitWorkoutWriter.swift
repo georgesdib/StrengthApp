@@ -1,4 +1,5 @@
 import Foundation
+import StrengthCore
 @testable import StrengthApp
 
 @MainActor
@@ -8,6 +9,7 @@ final class FakePhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
         let externalUUID: String
         let startedAt: Date
         let endedAt: Date
+        var pauseIntervals: [PauseInterval] = []
     }
 
     private(set) var saves: [Save] = []
@@ -18,13 +20,15 @@ final class FakePhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
         workoutID: String,
         externalUUID: String,
         startedAt: Date,
-        endedAt: Date
+        endedAt: Date,
+        pauseIntervals: [PauseInterval]
     ) async -> PhoneHealthKitWorkoutSave {
         saves.append(Save(
             workoutID: workoutID,
             externalUUID: externalUUID,
             startedAt: startedAt,
-            endedAt: endedAt
+            endedAt: endedAt,
+            pauseIntervals: pauseIntervals
         ))
         return result
     }

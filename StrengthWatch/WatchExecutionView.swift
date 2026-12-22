@@ -141,6 +141,32 @@ struct WatchSessionSheet: View {
                 }
                 WatchConflictReviewButton(execution: execution)
                 WatchSceneNotice(execution: execution)
+                if execution.isPaused {
+                    Label("Workout paused", systemImage: "pause.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("watch-workout-paused")
+                    Text(execution.pausedCopy)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if execution.canControlPause {
+                    Button(execution.isPaused ? "Resume workout" : "Pause workout") {
+                        if execution.isPaused {
+                            execution.resumeWorkout()
+                        } else {
+                            execution.pauseWorkout()
+                        }
+                    }
+                    .font(.footnote)
+                    .accessibilityIdentifier(
+                        execution.isPaused ? "watch-resume-workout" : "watch-pause-workout"
+                    )
+                } else if !execution.isPaused {
+                    Text("Pause and resume work from either device while they are connected.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 Button("Refresh") {
                     Task { await execution.reconcileNow() }
                 }
@@ -153,6 +179,7 @@ struct WatchSessionSheet: View {
                 if execution.canUndo {
                     Button("Undo last set") { execution.undoLastSet() }
                         .font(.footnote)
+                        .disabled(execution.isPaused)
                 }
                 if let set = execution.lastConfirmedSet {
                     Button("Correct set \(set.setIndex ?? 0)") {
@@ -163,15 +190,18 @@ struct WatchSessionSheet: View {
                         showingCorrection = true
                     }
                     .font(.footnote)
+                    .disabled(execution.isPaused)
                     .accessibilityIdentifier("watch-correct-last-set")
                     Button("Remove set \(set.setIndex ?? 0)", role: .destructive) {
                         Task { await execution.removeLastSet() }
                     }
                     .font(.footnote)
+                    .disabled(execution.isPaused)
                     .accessibilityIdentifier("watch-remove-last-set")
                 }
                 Button("Finish") { showingFinish = true }
                     .buttonStyle(.borderedProminent)
+                    .disabled(execution.isPaused)
                     .accessibilityIdentifier("watch-open-finish")
             }
         }
@@ -201,7 +231,7 @@ struct WatchSessionSheet: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(execution.isWorking)
+                    .disabled(execution.isWorking || execution.isPaused)
                     Button("Cancel") { showingCorrection = false }
                 }
                 .padding(.horizontal, 4)
@@ -277,6 +307,32 @@ struct WatchFinishProgressView: View {
                 }
                 WatchConflictReviewButton(execution: execution)
                 WatchSceneNotice(execution: execution)
+                if execution.isPaused {
+                    Label("Workout paused", systemImage: "pause.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("watch-workout-paused")
+                    Text(execution.pausedCopy)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if execution.canControlPause {
+                    Button(execution.isPaused ? "Resume workout" : "Pause workout") {
+                        if execution.isPaused {
+                            execution.resumeWorkout()
+                        } else {
+                            execution.pauseWorkout()
+                        }
+                    }
+                    .font(.footnote)
+                    .accessibilityIdentifier(
+                        execution.isPaused ? "watch-resume-workout" : "watch-pause-workout"
+                    )
+                } else if !execution.isPaused {
+                    Text("Pause and resume work from either device while they are connected.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 WatchHealthKitStatus(execution: execution)
                 Button("Retry sync") {
                     Task { await execution.flushNow() }

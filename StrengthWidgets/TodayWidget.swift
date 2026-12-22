@@ -104,11 +104,18 @@ private struct TodayWidgetView: View {
 
     private var snapshot: TodayWidgetSnapshot? { entry.snapshot }
 
+    private var isPaused: Bool {
+        snapshot?.state == .inProgress && snapshot?.isPaused == true
+    }
+
     private var headline: String {
         switch snapshot?.state {
         case .ready:
             return snapshot?.sessionLabel ?? "Session ready"
         case .inProgress:
+            if isPaused {
+                return snapshot?.activeWorkoutLabel.map { "\($0) paused" } ?? "Workout paused"
+            }
             return snapshot?.activeWorkoutLabel ?? "Workout in progress"
         case .trained:
             return "Trained today"
@@ -126,6 +133,7 @@ private struct TodayWidgetView: View {
             guard let count = snapshot.exerciseCount else { return "Ready to start" }
             return count == 1 ? "1 exercise · ready" : "\(count) exercises · ready"
         case .inProgress:
+            if isPaused { return "Workout paused" }
             if let startedAt = snapshot.activeWorkoutStartedAt {
                 return "In progress · started \(startedAt.formatted(date: .omitted, time: .shortened))"
             }

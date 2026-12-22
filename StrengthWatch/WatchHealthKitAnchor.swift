@@ -107,6 +107,22 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
         clearSession()
     }
 
+    /// Pauses the live HealthKit workout session for a watch-owned pause (#57), so the saved
+    /// workout's duration excludes the paused time. A no-op without a running session; the
+    /// delegate's `.paused` transition is expected and never read as a failure.
+    func pauseSession() {
+        guard session?.state == .running else { return }
+        session?.pause()
+    }
+
+    /// Resumes a paused HealthKit workout session. A no-op unless it is paused.
+    func resumeSession() {
+        guard session?.state == .paused else { return }
+        session?.resume()
+    }
+
+    var isSessionPaused: Bool { session?.state == .paused }
+
     // MARK: - Saving
 
     /// Only true while a builder created for this session in this process can still finish.
@@ -162,7 +178,8 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
     func saveMinimalWorkout(
         externalUUID: String,
         startedAt: Date,
-        endedAt: Date
+        endedAt: Date,
+        pauseIntervals: [PauseInterval] = []
     ) async throws {
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = .traditionalStrengthTraining
@@ -173,6 +190,20 @@ final class WatchHealthKitRecorder: NSObject, WatchLivenessAnchor, HealthKitSavi
         do {
             try await builder.beginCollection(at: startedAt)
             try await builder.addMetadata([HKMetadataKeyExternalUUID: externalUUID])
+            // The live session that would have recorded the pause segments is gone, so the
+            // minimal save carries them as workout events instead (#57).
+            let pauseEvents = HealthKitPauseEventPlan.events(
+                intervals: pauseIntervals, startedAt: startedAt, endedAt: endedAt
+            ).map { event in
+                HKWorkoutEvent(
+                    type: event.kind == .pause ? .pause : .resume,
+                    dateInterval: DateInterval(start: event.date, end: event.date),
+                    metadata: nil
+                )
+            }
+            if !pauseEvents.isEmpty {
+                try await builder.addWorkoutEvents(pauseEvents)
+            }
             try await builder.endCollection(at: endedAt)
             guard let _ = try await builder.finishWorkout() else {
                 throw HealthKitSaveFailure.transient("Health did not return a saved workout.")

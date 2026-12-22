@@ -33,6 +33,16 @@ struct WatchExerciseListView: View {
                     .accessibilityIdentifier("watch-session")
                 }
 
+                if execution.isPaused {
+                    Label("Workout paused", systemImage: "pause.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("watch-workout-paused")
+                    Text(execution.pausedCopy)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
                 if execution.planItems.isEmpty {
                     Text("No exercises in this plan.")
                         .font(.footnote)

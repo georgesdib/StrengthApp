@@ -18,6 +18,11 @@ public struct WatchRestSnapshot: Codable, Equatable, Sendable {
     public let endsAt: Date?
     public let exerciseLabel: String?
     public let workoutId: String?
+    /// True when the workout is paused and this rest is frozen (#57): `endsAt` is nil and
+    /// `pausedRemainingSeconds` is the remaining time the phone card should hold still.
+    /// Optional so a snapshot from an older watch still decodes.
+    public let isPaused: Bool?
+    public let pausedRemainingSeconds: Int?
 
     public init(
         launchId: String,
@@ -25,7 +30,9 @@ public struct WatchRestSnapshot: Codable, Equatable, Sendable {
         sessionId: String,
         endsAt: Date?,
         exerciseLabel: String? = nil,
-        workoutId: String? = nil
+        workoutId: String? = nil,
+        isPaused: Bool? = nil,
+        pausedRemainingSeconds: Int? = nil
     ) {
         self.launchId = launchId
         self.sequence = sequence
@@ -33,6 +40,8 @@ public struct WatchRestSnapshot: Codable, Equatable, Sendable {
         self.endsAt = endsAt
         self.exerciseLabel = exerciseLabel
         self.workoutId = workoutId
+        self.isPaused = isPaused
+        self.pausedRemainingSeconds = pausedRemainingSeconds
     }
 
     /// The queued WatchConnectivity message. A user-info transfer survives an unreachable phone
@@ -61,6 +70,8 @@ public enum WatchRestMirrorPolicy {
     public enum Action: Equatable, Sendable {
         /// Start or refresh the mirrored Live Activity.
         case show(endDate: Date, label: String)
+        /// Hold the mirrored card still: the workout is paused and the rest is frozen (#57).
+        case paused(remainingSeconds: Int?, label: String)
         /// Close the mirrored Live Activity.
         case dismiss
         /// Nothing to do: a duplicate, a phone-owned rest, or a rest that is already over.
@@ -102,6 +113,16 @@ public enum WatchRestMirrorPolicy {
         // is not recorded, so the wrist's next transition is still evaluated on its own.
         if phoneOwnsActivity {
             return Decision(action: .ignore, recordSequence: false)
+        }
+        if snapshot.isPaused == true {
+            let label = snapshot.exerciseLabel.flatMap { $0.isEmpty ? nil : $0 } ?? "Rest"
+            return Decision(
+                action: .paused(
+                    remainingSeconds: snapshot.pausedRemainingSeconds,
+                    label: label
+                ),
+                recordSequence: true
+            )
         }
         guard let endsAt = snapshot.endsAt, endsAt > now else {
             // No rest, or one that ended before the delivery landed. Close only what we own.

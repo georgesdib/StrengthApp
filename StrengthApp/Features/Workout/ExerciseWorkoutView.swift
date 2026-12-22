@@ -5,6 +5,7 @@ import StrengthCore
 /// Prescribed loads and targets are the server's; the screen only captures what was performed.
 struct ExerciseWorkoutView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var pause: PauseCoordinator
     @ObservedObject private var offline: OfflineCaptureCoordinator
     @ObservedObject private var mutations: PendingMutationCoordinator
     let exerciseId: String
@@ -47,6 +48,7 @@ struct ExerciseWorkoutView: View {
         drafts: WorkoutDraftStore
     ) {
         _model = ObservedObject(wrappedValue: model)
+        _pause = ObservedObject(wrappedValue: model.pause)
         _offline = ObservedObject(wrappedValue: model.offline)
         _mutations = ObservedObject(wrappedValue: model.mutations)
         self.exerciseId = exerciseId
@@ -174,6 +176,21 @@ struct ExerciseWorkoutView: View {
 
     var body: some View {
         Form {
+            if pause.isPaused {
+                Section {
+                    Label("Workout paused", systemImage: "pause.circle.fill")
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("workout-paused")
+                    Text(pause.pausedCopy)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if pause.canControl {
+                        Button("Resume workout") { pause.resume() }
+                            .accessibilityIdentifier("resume-workout")
+                    }
+                }
+            }
+
             if offline.captureActive {
                 Section {
                     Label(
@@ -255,6 +272,7 @@ struct ExerciseWorkoutView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                            .disabled(pause.isPaused)
                             .accessibilityIdentifier("log-warmup-\(index)")
                         }
                         .accessibilityIdentifier("warmup-\(index)")
@@ -272,11 +290,17 @@ struct ExerciseWorkoutView: View {
                             "Exercise time",
                             value: Self.durationLabel(
                                 context.date.timeIntervalSince(active.startedAt)
+                                    - (pause.state?.pausedSeconds(
+                                        from: active.startedAt,
+                                        to: context.date,
+                                        at: context.date
+                                    ) ?? 0)
                             )
                         )
                         .monospacedDigit()
                     }
                     Button("End exercise") { showingEndExercise = true }
+                        .disabled(pause.isPaused)
                         .accessibilityIdentifier("end-exercise")
                     if let endError {
                         Text(endError).foregroundStyle(.red)
@@ -318,6 +342,7 @@ struct ExerciseWorkoutView: View {
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
+                                .disabled(pause.isPaused)
                                 .accessibilityIdentifier("log-planned-set-\(index)")
                             }
                         }
@@ -354,11 +379,13 @@ struct ExerciseWorkoutView: View {
                             }
                             HStack(spacing: 12) {
                                 Button("Edit") { beginEdit(set) }
+                                    .disabled(pause.isPaused)
                                     .font(.caption)
                                     .accessibilityIdentifier("edit-set-\(set.setId ?? 0)")
                                 Button("Remove set", role: .destructive) {
                                     pendingRemoval = set
                                 }
+                                .disabled(pause.isPaused)
                                 .font(.caption)
                                 .accessibilityIdentifier("remove-set-\(set.setId ?? 0)")
                             }
@@ -381,7 +408,7 @@ struct ExerciseWorkoutView: View {
                     Label("Start another set", systemImage: "plus")
                 }
                 .accessibilityIdentifier("exercise-add-set")
-                .disabled(model.isSaving)
+                .disabled(model.isSaving || pause.isPaused)
             }
 
             Section {
@@ -473,7 +500,7 @@ struct ExerciseWorkoutView: View {
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") { Task { await saveEdit(set) } }
-                            .disabled(model.isSaving)
+                            .disabled(model.isSaving || pause.isPaused)
                     }
                 }
             }

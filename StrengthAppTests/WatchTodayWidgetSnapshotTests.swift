@@ -109,6 +109,19 @@ final class WatchTodayWidgetSnapshotTests: XCTestCase {
         }
     }
 
+    func testPausedRunningWorkoutCarriesPausedFlag() {
+        let snapshot = make(WatchTodayWidgetSnapshotInputs(
+            todayState: .noPlan,
+            phase: .active,
+            serverDate: "2026-12-22",
+            workoutLabel: "Squat",
+            isPaused: true
+        ))
+        XCTAssertEqual(snapshot?.state, .inProgress)
+        XCTAssertEqual(snapshot?.isPaused, true)
+        XCTAssertEqual(snapshot?.sessionLabel, "Squat")
+    }
+
     func testFinishedAndCompletedElsewhereAreTrained() {
         for phase in [WatchExecutionPhase.finished, .ended(.completed)] {
             let snapshot = make(WatchTodayWidgetSnapshotInputs(

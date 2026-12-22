@@ -1,5 +1,6 @@
 import Foundation
 import HealthKit
+import StrengthCore
 import OSLog
 
 /// What one phone-side save produced. The caller shows the reason: a silent skip is how a
@@ -21,7 +22,8 @@ protocol PhoneHealthKitWorkoutWriting: AnyObject {
         workoutID: String,
         externalUUID: String,
         startedAt: Date,
-        endedAt: Date
+        endedAt: Date,
+        pauseIntervals: [PauseInterval]
     ) async -> PhoneHealthKitWorkoutSave
 }
 
@@ -29,13 +31,15 @@ extension PhoneHealthKitWorkoutWriting {
     func save(
         workoutID: String,
         startedAt: Date,
-        endedAt: Date
+        endedAt: Date,
+        pauseIntervals: [PauseInterval] = []
     ) async -> PhoneHealthKitWorkoutSave {
         await save(
             workoutID: workoutID,
             externalUUID: workoutID,
             startedAt: startedAt,
-            endedAt: endedAt
+            endedAt: endedAt,
+            pauseIntervals: pauseIntervals
         )
     }
 }
@@ -66,7 +70,8 @@ final class PhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
         workoutID: String,
         externalUUID: String,
         startedAt: Date,
-        endedAt: Date
+        endedAt: Date,
+        pauseIntervals: [PauseInterval] = []
     ) async -> PhoneHealthKitWorkoutSave {
         guard HKHealthStore.isHealthDataAvailable() else {
             return .skipped("Health data is not available on this iPhone.")
@@ -108,6 +113,22 @@ final class PhoneHealthKitWorkoutWriter: PhoneHealthKitWorkoutWriting {
             )
             try await builder.beginCollection(at: startedAt)
             try await builder.addMetadata([HKMetadataKeyExternalUUID: externalUUID])
+            // Pause/resume segments (#57): the builder has no live session to pause, so the
+            // workout events are how the saved workout's duration excludes paused time,
+            // matching the server's active-time semantics. No pauses means no events and the
+            // save is exactly the legacy wall-clock save.
+            let pauseEvents = HealthKitPauseEventPlan.events(
+                intervals: pauseIntervals, startedAt: startedAt, endedAt: endedAt
+            ).map { event in
+                HKWorkoutEvent(
+                    type: event.kind == .pause ? .pause : .resume,
+                    dateInterval: DateInterval(start: event.date, end: event.date),
+                    metadata: nil
+                )
+            }
+            if !pauseEvents.isEmpty {
+                try await builder.addWorkoutEvents(pauseEvents)
+            }
             try await builder.endCollection(at: endedAt)
             guard try await builder.finishWorkout() != nil else {
                 throw PhoneHealthKitWriteError.noWorkout

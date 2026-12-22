@@ -205,6 +205,31 @@ server rejects it, the row stays visible as **Unresolved** rather than silently 
 - Removing a set records the correction; it does not rewrite history.
 - Unplanned exercises and repeated occurrences of the same exercise are supported.
 
+### Pause and resume
+
+**Pause workout** is on the active workout screen (and in the watch session sheet). Both
+devices can pause and resume while they are connected: the device that started the workout
+owns the authoritative pause state and records the events, and the other device sends the
+request and mirrors the state. If the connection is lost, the non-owning device cannot pause
+or resume until it reconnects.
+
+While paused:
+
+- the elapsed clock and any running rest timer freeze, the rest-end notification is cancelled
+  and the Lock Screen card shows **Paused** with the frozen rest remaining instead of counting
+  down; **Resume workout** continues the rest with exactly the time it had left and reschedules
+  the notification;
+- set logging, set corrections and **Finish** are disabled, with copy saying to resume first.
+  Abandoning/discarding the workout stays available;
+- paused time does not count as training time, in the app or on the server.
+
+While paused, the Home Screen Today widget and the watch Today complication show **Paused**.
+
+Pausing works fully offline and survives quitting and relaunching either app: a workout paused
+before a relaunch is still paused after it, with the same frozen rest. The pause and resume are
+recorded as events and sync with the rest of the workout when a connection returns, including
+pauses captured offline or on the watch and replayed later.
+
 ### Rest timer
 
 The timer uses the prescription's rest seconds when available.
@@ -224,6 +249,8 @@ The timer uses the prescription's rest seconds when available.
   while the app is in front, and plays when it is not.
 - The interval survives a relaunch: a rest that ended while the app was closed is recorded at the
   time it actually ended, not when the app next opened.
+- Pausing the workout freezes the countdown (see **Pause and resume**); the rest's actual
+  duration excludes the paused time.
 
 ### Lock Screen and Control Center
 
@@ -249,7 +276,9 @@ the Apple Watch uses one extra step for the first rest:
 - the card ends when the workout finishes or is abandoned, and a phone-owned rest takes precedence
   over a watch rest.
 
-The card is not a substitute for the watch: the wrist still shows and ends its own rest. If
+While the workout is paused the card shows **Paused** and holds the frozen rest remaining as
+still text, with no **+15 s**/**Skip** controls; resuming restores the countdown. The card is
+not a substitute for the watch: the wrist still shows and ends its own rest. If
 notifications are denied, the phone has no way to prompt you, but the watch notification and the
 watch screen still work.
 
@@ -271,7 +300,7 @@ compliant.
 ### Home Screen widget
 
 The **Today** widget (small or medium) shows the last Today state the app saw: no session yet,
-the issued session with its exercise count, a workout in progress with its start time, trained
+the issued session with its exercise count, a workout in progress with its start time (or paused), trained
 today, or unavailable before the first refresh. The medium size adds the coaching cue. The
 **Updated** line at the bottom is when the app last published that state, so an old snapshot —
 after a day offline, say — reads as old rather than live; if it belongs to an earlier day it
@@ -283,7 +312,7 @@ Tapping the widget opens Today. It holds no illness, injury or health detail.
 
 The **Today** complication (circular, rectangular or inline) shows the last status the watch
 app saw: not paired, no plan, the issued session with its exercise count, a workout in
-progress, trained today, or offline — with the saved plan's name when there is one. The
+progress (including paused), trained today, or offline — with the saved plan's name when there is one. The
 rectangular size shows when it was last updated, and a plan or trained session from an
 earlier day reads as **Open Strength** rather than as today's. The complication never talks
 to the server itself: opening the watch app, or starting, finishing or abandoning a workout,
@@ -303,7 +332,8 @@ cannot start the workout card:
   timer also lives. A watch-rest notification does the same. If the workout has already finished,
   the tap lands on Today instead;
 - extension reschedules the notification;
-- skip/finish cancels it.
+- skip/finish cancels it;
+- pausing the workout cancels it, and resuming reschedules it for the remaining rest.
 
 While the app is active, completion also uses an in-app haptic and a two-note chime. The chime
 plays through the media volume even when the Ring/Silent switch is silent, so it is audible in a
@@ -315,7 +345,9 @@ rest-completion event is fabricated.
 
 The app keeps the active workout and pending operations on the phone before acknowledging them.
 
-- Sets, form ratings, finish operations and execution events can be queued.
+- Sets, form ratings, finish operations and execution events can be queued, including
+  pause/resume: pausing offline freezes the clocks on the device and the event replays later
+  with its original time.
 - Exercise setup-note edits are journaled separately from the workout: they stay visible
   offline, survive finishing or discarding the workout, and replay when the server is reachable.
 - Recorded-activity HealthKit uploads retry from their saved cursor rather than filling the
@@ -463,6 +495,13 @@ from Health. The watch briefly holds **Try again** while the phone's save is ack
 says **Saved on iPhone without heart rate** rather than **Saved to Health**. If both devices finish
 independently before either knows, two records are possible; the app never deletes or merges them,
 and training data still comes from the server's recorded sets.
+
+Paused time is excluded from the saved Health workout on both paths: a watch-started session
+pauses its HealthKit workout session with the workout, and a phone-saved workout carries the
+pause/resume segments (including pauses captured offline or on the watch and replayed, when the
+intervals reach the phone before the save), so its duration reflects active time like the
+server's. Apple Health/Fitness may still display the session's start-to-end span in some views;
+the workout's duration itself is the active time.
 
 ## 9. Settings and maintenance
 
@@ -702,7 +741,9 @@ Xcode account settings) before a new install can carry a later date.
 
 ## 12. Known limitations
 
-- No workout pause/resume UI; time away from the app is not recorded as a pause.
+- Pause and resume from the non-owning device need phone-to-watch connectivity; when the
+  devices are disconnected, only the owning device can control pause. Time away from the app
+  is not recorded as a pause unless you pause first.
 - Offline set events use a local identity until replayed; the server set ID is attached when
   available online.
 - Exercise completion is explicit on the phone (**End exercise**); on the watch it is the

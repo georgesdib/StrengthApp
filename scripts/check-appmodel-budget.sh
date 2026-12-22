@@ -19,10 +19,10 @@
 set -euo pipefail
 
 # Pinned 2026-12-19 after #23; lowered after #27, #28, #29, #30, #31 (both slices), the item #34
-# loader guards, and the #42 poll-cadence extraction. Lower only.
-CODE_LINE_BUDGET=4344
+# loader guards, the #42 poll-cadence extraction, and the #54 deep-link extraction. Lower only.
+CODE_LINE_BUDGET=4326
 PUBLISHED_BUDGET=85
-FUNC_BUDGET=231
+FUNC_BUDGET=229
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$script_dir/.." && pwd)"

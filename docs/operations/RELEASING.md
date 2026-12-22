@@ -1,7 +1,7 @@
 # Releasing and versioning
 
-**Status:** policy adopted 2026-12-19 (#24). Latest release tag: `v2.2` (2026-12-18).
-`MARKETING_VERSION` on `development` is `2.2`; release prep raises it to the next `X.Y`.
+**Status:** policy adopted 2026-12-19 (#24). Latest release tag: `v2.3` (2026-12-22).
+`MARKETING_VERSION` on `development` is `2.3`; release prep raises it to the next `X.Y`.
 
 `scripts/version.sh --check` runs in `scripts/ci.sh`; `scripts/test-version.sh` covers the
 script. Release tags are annotated `vX.Y` tags on `main`; `--check` enforces the annotated form
@@ -16,8 +16,9 @@ and, when a `main` ref is present, that the tagged commit is on `main`.
 | `STRENGTH_BUILD_STAMP` (phone) | UTC time + commit + optional `-dirty` | `scripts/install-iphone.sh` | Identifies the installed phone build |
 | `STRENGTH_WATCH_STAMP` (watch) | `w<content hash>` | `scripts/watch-build-identity.sh` | Identifies the installed watch content |
 
-- **Marketing version.** `MARKETING_VERSION` is the same on `StrengthApp`, `StrengthWatch` and
-  `StrengthWidgets`. It is the release version: tag `v2.2` means `MARKETING_VERSION = 2.2`. It is
+- **Marketing version.** `MARKETING_VERSION` is the same on `StrengthApp`, `StrengthWatch`,
+  `StrengthWidgets` and `StrengthWatchWidgets`. It is the release version: tag `v2.2` means
+  `MARKETING_VERSION = 2.2`. It is
   shown in Settings -> App version and in the diagnostics summary.
 - **Build number.** The project default stays `1`. `scripts/install-iphone.sh` and
   `scripts/install-watch.sh` pass `1.<commits touching watch paths>` from
@@ -38,7 +39,7 @@ and, when a `main` ref is present, that the tagged commit is on `main`.
 
 ## Version scheme and tags
 
-- Tags use `vMAJOR.MINOR` (`v2.2`, next `v2.3`). `scripts/version.sh --check` rejects any other
+- Tags use `vMAJOR.MINOR` (`v2.3`, next `v2.4`). `scripts/version.sh --check` rejects any other
   `v*` tag format.
 - A release tag is an annotated tag on the `main` merge commit that integrates `development`.
   Message: `StrengthApp vX.Y — iPhone and watchOS client`. `--check` rejects a lightweight tag and

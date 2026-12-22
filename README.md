@@ -33,8 +33,8 @@ The A1c `AppModel` offline/sync coordinator decomposition (#22, #25–#31) is co
 (2026-12-19); `AppModel` remains the `ObservableObject` facade and state host, and the
 structural budget guard runs in `scripts/ci.sh`.
 
-Release versions match annotated `vMAJOR.MINOR` tags on `main`: `MARKETING_VERSION` is `2.2`
-(the latest release, `v2.2`) and is raised to the next `X.Y` at release prep. Device installs keep
+Release versions match annotated `vMAJOR.MINOR` tags on `main`: `MARKETING_VERSION` is `2.3`
+(the latest release, `v2.3`) and is raised to the next `X.Y` at release prep. Device installs keep
 the scripted watch build number as `CFBundleVersion`. See
 [docs/operations/RELEASING.md](docs/operations/RELEASING.md).
 

@@ -20,6 +20,7 @@ write_project() {
     { "name": "StrengthWatch", "build-settings": { "SWIFT_VERSION": "6.0" } },
     { "name": "StrengthWatchUITests", "build-settings": { "SWIFT_VERSION": "6.0" } },
     { "name": "StrengthWidgets", "build-settings": { "SWIFT_VERSION": "6.0" } },
+    { "name": "StrengthWatchWidgets", "build-settings": { "SWIFT_VERSION": "6.0" } },
   ],
 }
 JSON

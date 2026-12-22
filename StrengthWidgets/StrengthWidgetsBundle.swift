@@ -5,6 +5,7 @@ import WidgetKit
 @main
 struct StrengthWidgetsBundle: WidgetBundle {
     var body: some Widget {
+        TodayWidget()
         WorkoutLiveActivityWidget()
         RestControl()
         WorkoutCardControl()

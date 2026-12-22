@@ -293,6 +293,7 @@
         },
       ],
       "build-settings": {
+        "CODE_SIGN_ENTITLEMENTS": "Support/StrengthWidgets.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
         "CURRENT_PROJECT_VERSION": "1",
         "ENABLE_PREVIEWS": "YES",
@@ -307,6 +308,7 @@
         "MARKETING_VERSION": "2.2",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.georgesdibpersonalteam.StrengthApp.widgets",
         "PRODUCT_NAME": "$(TARGET_NAME)",
+        "REGISTER_APP_GROUPS": "YES",
         "SDKROOT": "iphoneos",
         "SKIP_INSTALL": "YES",
         "SUPPORTED_PLATFORMS": "iphonesimulator iphoneos",

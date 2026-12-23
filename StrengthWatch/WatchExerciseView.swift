@@ -23,6 +23,20 @@ struct WatchExerciseView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
+                if execution.isPaused {
+                    Label("Workout paused", systemImage: "pause.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("watch-workout-paused")
+                    Text(execution.pausedCopy)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    if execution.canControlPause {
+                        Button("Resume workout") { execution.resumeWorkout() }
+                            .font(.footnote)
+                            .accessibilityIdentifier("watch-resume-workout")
+                    }
+                }
                 if let row = execution.selectedRow {
                     header(row)
                     if execution.activeSet != nil {
@@ -207,6 +221,7 @@ struct WatchExerciseView: View {
                     Text("Add set").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(execution.isPaused)
                 .accessibilityIdentifier("watch-add-set")
             } else {
                 Button {
@@ -215,12 +230,14 @@ struct WatchExerciseView: View {
                     Text("Start set").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(execution.isPaused)
                 .accessibilityIdentifier("watch-start-set")
             }
             Button("End exercise") {
                 showingForm = true
             }
             .font(.footnote)
+            .disabled(execution.isPaused)
             .accessibilityIdentifier("watch-end-exercise")
         }
     }
@@ -241,7 +258,7 @@ struct WatchExerciseView: View {
                 Text("End set").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(logging || execution.isSavingSet)
+            .disabled(logging || execution.isSavingSet || execution.isPaused)
             .accessibilityIdentifier("watch-end-set")
         }
     }
@@ -270,7 +287,7 @@ struct WatchExerciseView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .disabled(execution.isWorking)
+                    .disabled(execution.isWorking || execution.isPaused)
                     .accessibilityIdentifier("watch-log-warmup-\(index)")
                 }
                 Text("Log a warm-up as a normal set and record RIR 6.")
@@ -573,15 +590,21 @@ struct WatchRestBar: View {
                     Text("Rest complete").font(.subheadline)
                 } else {
                     let remaining = Int((execution.restRemaining(at: context.date) ?? 0).rounded(.up))
-                    Text("Rest \(remaining / 60):\(String(format: "%02d", remaining % 60))")
+                    Text("\(rest.isPaused ? "Rest paused" : "Rest") \(remaining / 60):\(String(format: "%02d", remaining % 60))")
                         .font(.subheadline)
                         .monospacedDigit()
                 }
-                HStack {
-                    Button("+15s") { execution.extendRest(by: 15) }
-                    Button("−15s") { execution.shortenRest(by: 15) }
+                if rest.isPaused {
+                    Text("Resume the workout to continue the rest.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else {
+                    HStack {
+                        Button("+15s") { execution.extendRest(by: 15) }
+                        Button("−15s") { execution.shortenRest(by: 15) }
+                    }
+                    .font(.caption2)
                 }
-                .font(.caption2)
             }
             // The timer is a local clock; buzz the wrist the moment it reaches zero.
             .onChange(of: complete) { _, isComplete in

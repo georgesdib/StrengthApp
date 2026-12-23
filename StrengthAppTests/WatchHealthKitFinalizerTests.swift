@@ -31,11 +31,15 @@ final class WatchHealthKitFinalizerTests: XCTestCase {
             if let liveFailure { throw liveFailure }
         }
 
+        var lastMinimalPauseIntervals: [PauseInterval] = []
+
         func saveMinimalWorkout(
-            externalUUID: String, startedAt: Date, endedAt: Date
+            externalUUID: String, startedAt: Date, endedAt: Date,
+            pauseIntervals: [PauseInterval]
         ) async throws {
             minimalCalls += 1
             lastMinimalStart = startedAt
+            lastMinimalPauseIntervals = pauseIntervals
             if let minimalFailure { throw minimalFailure }
         }
 

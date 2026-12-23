@@ -55,7 +55,8 @@ final class WatchHandoffCoordinatorTests: XCTestCase {
 
         func handoffHostObserveWatchStatus(
             visits: [ExerciseVisit]?,
-            ratings: [ExerciseFormRating]?
+            ratings: [ExerciseFormRating]?,
+            pause: WorkoutPauseState?
         ) {
             observedVisits.append(visits ?? [])
             observedRatings.append(ratings ?? [])

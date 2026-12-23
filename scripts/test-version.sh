@@ -44,6 +44,14 @@ write_project() {
         "MARKETING_VERSION": "$3",
         "CURRENT_PROJECT_VERSION": "$4",
       },
+    }, {
+      "name": "StrengthWatchWidgets",
+      "id": "EEEE",
+      "product": "Products/StrengthWatchWidgets.appex",
+      "build-settings": {
+        "MARKETING_VERSION": "$2",
+        "CURRENT_PROJECT_VERSION": "$4",
+      },
     },
   ],
   "build-settings": {},
@@ -73,7 +81,7 @@ git -C "$root" tag -a v2 -m "v2"
 if "$here/version.sh" --check "$root" >/dev/null 2>&1; then fail "malformed v2 tag passed"; fi
 git -C "$root" tag -d v2 >/dev/null
 
-# Version mismatch across the three bundle targets fails.
+# Version mismatch across the four bundle targets fails.
 write_project 2.2 2.1 2.2 1
 git -C "$root" commit -qam "mismatched watch version"
 if "$here/version.sh" --check "$root" >/dev/null 2>&1; then fail "target version mismatch passed"; fi
@@ -97,8 +105,8 @@ if "$here/version.sh" --bump 2.3.0 "$root" >/dev/null 2>&1; then fail "bump acce
 if "$here/version.sh" --bump 02.3 "$root" >/dev/null 2>&1; then fail "bump accepted a leading zero"; fi
 "$here/version.sh" --bump 2.3 "$root" >/dev/null || fail "bump 2.2 -> 2.3 failed"
 for value in "$root/StrengthApp.xcodeproj/project.xcproj"; do
-  [[ "$(grep -c '"MARKETING_VERSION": "2.3"' "$value")" == "3" ]] || fail "bump did not update three targets"
-  [[ "$(grep -c '"CURRENT_PROJECT_VERSION": "1"' "$value")" == "3" ]] || fail "bump changed the build default"
+  [[ "$(grep -c '"MARKETING_VERSION": "2.3"' "$value")" == "4" ]] || fail "bump did not update four targets"
+  [[ "$(grep -c '"CURRENT_PROJECT_VERSION": "1"' "$value")" == "4" ]] || fail "bump changed the build default"
 done
 [[ "$("$here/version.sh" --print "$root")" == "2.3" ]] || fail "--print after bump did not read 2.3"
 git -C "$root" commit -qam "release: 2.3"

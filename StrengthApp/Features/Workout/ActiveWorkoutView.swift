@@ -11,6 +11,7 @@ private struct WorkoutReportTarget: Identifiable {
 /// the finish or abandon flow.
 struct ActiveWorkoutView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var pause: PauseCoordinator
     @ObservedObject private var offline: OfflineCaptureCoordinator
     @ObservedObject private var mutations: PendingMutationCoordinator
     @Environment(\.dismiss) private var dismiss
@@ -48,6 +49,7 @@ struct ActiveWorkoutView: View {
 
     init(model: AppModel) {
         _model = ObservedObject(wrappedValue: model)
+        _pause = ObservedObject(wrappedValue: model.pause)
         _offline = ObservedObject(wrappedValue: model.offline)
         _mutations = ObservedObject(wrappedValue: model.mutations)
     }
@@ -111,8 +113,58 @@ struct ActiveWorkoutView: View {
                             LabeledContent("Session", value: Self.label(workout.sessionType ?? "workout"))
                             LabeledContent("Date", value: workout.forDate ?? "—")
                             LabeledContent("Status", value: Self.label(workout.status))
-                            if let elapsed = workout.elapsedSeconds {
+                            if let startedAt = workout.startedAt.flatMap(ServerClock.parse) {
+                                TimelineView(.periodic(from: .now, by: 1)) { context in
+                                    LabeledContent(
+                                        pause.isPaused ? "Elapsed (paused)" : "Elapsed",
+                                        value: Self.elapsedLabel(Int(
+                                            pause.activeElapsedSeconds(
+                                                startedAt: startedAt, at: context.date
+                                            )
+                                        ))
+                                    )
+                                    .monospacedDigit()
+                                }
+                            } else if let elapsed = workout.elapsedSeconds {
                                 LabeledContent("Elapsed", value: Self.durationLabel(elapsed))
+                            }
+                        }
+
+                        Section(pause.isPaused ? "Paused" : "Pause") {
+                            if pause.isPaused {
+                                Label("Workout paused", systemImage: "pause.circle.fill")
+                                    .foregroundStyle(.orange)
+                                    .accessibilityIdentifier("workout-paused")
+                                Text(pause.pausedCopy)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if pause.canControl {
+                                Button {
+                                    if pause.isPaused {
+                                        pause.resume()
+                                    } else {
+                                        pause.pause()
+                                    }
+                                } label: {
+                                    Label(
+                                        pause.isPaused ? "Resume workout" : "Pause workout",
+                                        systemImage: pause.isPaused ? "play.circle" : "pause.circle"
+                                    )
+                                }
+                                .accessibilityIdentifier(
+                                    pause.isPaused ? "resume-workout" : "pause-workout"
+                                )
+                                .disabled(model.isSaving)
+                                if !pause.isPaused {
+                                    Text("Pausing freezes the elapsed clock and any rest timer. Paused time does not count as training time.")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else if !pause.isPaused {
+                                Text("Pause and resume work from either device while they are connected.")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
                             }
                         }
 
@@ -255,7 +307,7 @@ struct ActiveWorkoutView: View {
                                                 substituteTarget = ExecutionTarget(id: identity)
                                             }
                                             .disabled(
-                                                model.isSaving || exercise.isEmpty
+                                                model.isSaving || pause.isPaused || exercise.isEmpty
                                                     || (workout.sets ?? []).contains {
                                                         $0.planItemIndex == identity
                                                             || $0.substitutesPlanItemIndex == identity
@@ -264,7 +316,7 @@ struct ActiveWorkoutView: View {
                                             Button("Add extra work after…") {
                                                 additionTarget = ExecutionTarget(id: identity)
                                             }
-                                            .disabled(model.isSaving || exercise.isEmpty)
+                                            .disabled(model.isSaving || pause.isPaused || exercise.isEmpty)
                                         } label: {
                                             Image(systemName: "ellipsis.circle")
                                                 .accessibilityLabel("Exercise options")
@@ -416,7 +468,7 @@ struct ActiveWorkoutView: View {
                             } label: {
                                 Label("Log an exercise not in the plan", systemImage: "plus.circle")
                             }
-                            .disabled(model.isSaving)
+                            .disabled(model.isSaving || pause.isPaused)
                             .accessibilityIdentifier("log-outside-exercise")
                             Text("The set is recorded as performed work without changing the prescription.")
                                 .font(.footnote)
@@ -459,7 +511,7 @@ struct ActiveWorkoutView: View {
                                                 Task { await removePendingSet(localId) }
                                             }
                                             .font(.caption)
-                                            .disabled(model.isSaving)
+                                            .disabled(model.isSaving || pause.isPaused)
                                         }
                                         if let summary = set.repSummary {
                                             Text("Per-rep \(summary.count) reps · \(String(format: "%.2f", summary.first)) → \(String(format: "%.2f", summary.last)) m/s · loss \(String(format: "%.2f", summary.lossAbs)) m/s")
@@ -509,7 +561,12 @@ struct ActiveWorkoutView: View {
                                 }
                             }
                             .accessibilityIdentifier("finish-workout")
-                            .disabled(model.isSaving)
+                            .disabled(model.isSaving || pause.isPaused)
+                            if pause.isPaused {
+                                Text(pause.pausedCopy)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
                             if let error = finishError, !showingFinish {
                                 Text(error).foregroundStyle(.red)
                             }
@@ -684,7 +741,7 @@ struct ActiveWorkoutView: View {
                         }
                     }
                     .accessibilityIdentifier("confirm-finish")
-                    .disabled(model.isSaving)
+                    .disabled(model.isSaving || pause.isPaused)
                 }
             }
             .navigationTitle("Finish session")
@@ -863,6 +920,11 @@ struct ActiveWorkoutView: View {
     private static func durationLabel(_ seconds: Int) -> String {
         let minutes = seconds / 60
         return "\(minutes) min"
+    }
+
+    /// Elapsed with seconds, so a paused clock visibly holds still (#57).
+    private static func elapsedLabel(_ seconds: Int) -> String {
+        String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }
 

@@ -206,6 +206,9 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
     /// The durable handoff protocol version this watch supports. Optional: a watch built before
     /// the handoff existed omits it, and the phone then keeps using the live relay.
     public let handoffVersion: Int?
+    /// The workout's pause state (#57). The phone mirrors it when the watch owns the pause and
+    /// ignores its own state echoed back. Optional: a watch built before pause existed omits it.
+    public let pause: WorkoutPauseState?
     public let updatedAt: String
 
     public init(
@@ -220,6 +223,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         visits: [ExerciseVisit]? = nil,
         ratings: [ExerciseFormRating]? = nil,
         handoffVersion: Int? = nil,
+        pause: WorkoutPauseState? = nil,
         updatedAt: String = ExecutionEvent.nowISO()
     ) {
         self.workoutId = workoutId
@@ -233,6 +237,7 @@ public struct WatchWorkoutStatus: Codable, Equatable, Sendable {
         self.visits = visits
         self.ratings = ratings
         self.handoffVersion = handoffVersion
+        self.pause = pause
         self.updatedAt = updatedAt
     }
 
@@ -338,19 +343,24 @@ public struct WatchHealthUnsaved: Codable, Equatable, Sendable {
     public let startedAt: String
     public let endedAt: String
     public let failure: String?
+    /// The session's pause intervals, so the phone fallback save carries the pause/resume
+    /// segments (#57). Optional: an older watch omits them.
+    public let pauseIntervals: [PauseInterval]?
 
     public init(
         workoutID: String,
         sessionID: String?,
         startedAt: String,
         endedAt: String,
-        failure: String?
+        failure: String?,
+        pauseIntervals: [PauseInterval]? = nil
     ) {
         self.workoutID = workoutID
         self.sessionID = sessionID
         self.startedAt = startedAt
         self.endedAt = endedAt
         self.failure = failure
+        self.pauseIntervals = pauseIntervals
     }
 
     /// The HealthKit external UUID this report's fallback must use. It is the watch session's

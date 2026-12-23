@@ -36,6 +36,9 @@ scoring. The client displays and records; it must not invent plan content or com
   Critique Workout facts/generators) lives in the `StrengthIntelligence` SwiftPM target, which
   only the app links. Do not add it back to `StrengthCore`, which watchOS and the widgets also
   compile.
+- Questions about which model/prompt produces client-generated text (Today summary, daily
+  reminder, review nudges) are answered and maintained in `docs/technical/FAQ.md`. Add or
+  update the entry there in the same change as the answer.
 
 ## Build warnings
 

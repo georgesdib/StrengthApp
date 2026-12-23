@@ -4,48 +4,6 @@ import OSLog
 import StrengthCore
 import StrengthIntelligence
 
-/// A replay that collided with a different workout already active on the server. The athlete must
-/// choose which workout continues; nothing is discarded automatically.
-struct OfflineRecoveryConflict: Equatable {
-    let currentWorkoutID: String
-    let recoveredWorkoutID: String
-    let pendingOperationCount: Int
-}
-
-/// A phone-authored plan change the server refused. The journal entry is already gone, so the
-/// message has to outlive the replay attempt for the workout screen to explain the outcome.
-struct ExecutionChangeRejection: Equatable {
-    let workoutID: String
-    let message: String
-}
-
-/// The result of requesting a finish: the mutation is durably queued locally and the drain
-/// commits it when the server is reachable. The server's acknowledgement arrives asynchronously.
-enum WorkoutCompletionOutcome {
-    case durablyQueued
-}
-
-/// A finished session that did not reach Apple Health. The server record is unaffected; this is
-/// shown beside the report so a missing Health workout is never silent.
-struct HealthKitWorkoutNotice: Equatable, Identifiable {
-    let workoutID: String
-    let message: String
-    let isFailure: Bool
-
-    var id: String { workoutID }
-}
-
-/// Top-level destinations in the iPhone interface.
-enum AppTab: Hashable {
-    case today
-    case history
-    case progress
-    case explain
-    /// The active paired server's web UI, displayed inside the app.
-    case web
-    case settings
-}
-
 /// Coordinates pairing, server refresh, workout state, offline replay, and shared UI state.
 ///
 /// Server responses remain authoritative. This model may cache and optimistically
@@ -140,6 +98,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             exerciseVisits.clear()
             formRatings.clear()
             persistActiveExercises()
+            pause.bind(workoutId: activeWorkout?.workoutId, ownerDeviceId: activeWorkout?.ownerDeviceId, watchDeviceId: watchPairing.watchDeviceID)
         }
     }
     /// Exercises the lifter started and has not ended. Supersets keep more than one open, and a
@@ -317,6 +276,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     }
     /// One rest interval for the whole app; the tab shell renders it on every screen.
     let restTimer = RestTimerModel()
+    /// Pause/resume state for the active workout (#57); see `PauseCoordinator`.
+    let pause = PauseCoordinator()
     @Published var selectedTab: AppTab = .today
     /// Daily reminder. The time is stored as hour and minute so a DST change follows the device clock.
     @Published var reminderEnabled: Bool = UserDefaults.standard.bool(forKey: "nudge.enabled") {
@@ -434,6 +395,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private let healthKitDefaults: UserDefaults
     private let pageSize = 50
     private let loaders = LoaderGuards()
+    /// Publishes the Home Screen Today widget snapshot (#55); see `TodayWidgetCoordinator`.
+    let todayWidget = TodayWidgetCoordinator()
     private var session: IOSSession? {
         didSet {
             loaders.sessionChanged()
@@ -454,7 +417,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     private var networkMonitor: NetworkMonitor?
     private var restDoneCancellable: AnyCancellable?
     private var restActivityCancellable: AnyCancellable?
-    private var nudgeTapCancellable: AnyCancellable?
     private var nudgeRefreshTask: Task<Void, Never>?
     private let nudges = NudgeScheduler.shared
     /// Short-lived evidence that the server could not be reached, so the next action can take its
@@ -604,14 +566,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                     self?.handleRestNotificationDone()
                 }
             }
-        nudgeTapCancellable = NotificationCenter.default
-            .publisher(for: NudgeRouter.tapped)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.handlePendingNudgeTap()
-                }
-            }
         quarantinedActivityWorkoutKeys = activity.quarantinedWorkoutKeys
         quarantinedActivitySampleKeys = activity.quarantinedSampleKeys
         if let issue = Self.loadActivitySyncIssue(from: healthKitDefaults) {
@@ -637,6 +591,17 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         credentials.host = self
         credentials.capture = offlineCoordinator
         restoreExerciseSession()
+        pause.wire(restTimer: restTimer)
+        pause.recordEvent = { [weak self] event in self?.recordExecutionEvent(event) ?? false }
+        pause.requestRemoteControl = { [weak self] request in
+            self?.watchPairing.pushPauseControl(request) ?? false
+        }
+        pause.onStateChanged = { [weak self] in
+            guard let self else { return }
+            self.watchHandoff.pushExecutionToWatch()
+            self.todayWidget.publish(from: self)
+        }
+        pause.bind(workoutId: activeWorkout?.workoutId, ownerDeviceId: activeWorkout?.ownerDeviceId, watchDeviceId: watchPairing.watchDeviceID)
     }
 
     var hasMoreHistory: Bool {
@@ -1404,6 +1369,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                 await self?.watchHandoff.settleWatchReconciliation(status)
             }
         }
+        watchPairing.onPauseControl = { [weak self] request in
+            _ = self?.pause.handleControlRequest(request)
+        }
         watchPairing.onHealthUnsaved = { [weak self] report in
             Task { @MainActor in
                 await self?.saveWatchHealthFallback(report)
@@ -1761,6 +1729,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                     await self?.watchHandoff.settleWatchReconciliation(status)
                 }
             }
+            watchPairing.onPauseControl = { [weak self] request in
+                _ = self?.pause.handleControlRequest(request)
+            }
             watchPairing.onHealthUnsaved = { [weak self] report in
                 Task { @MainActor in
                     await self?.saveWatchHealthFallback(report)
@@ -1806,7 +1777,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         if phase == .paired, let session {
             await watchPairing.foreground(session: session, homeBaseURL: store.homeServerURL)
         }
-        handlePendingNudgeTap()
         scheduleNudgeRefresh()
     }
 
@@ -1824,17 +1794,6 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             if let hour = components.hour { reminderHour = hour }
             if let minute = components.minute { reminderMinute = minute }
         }
-    }
-
-    func handlePendingNudgeTap() {
-        guard NudgeRouter.shared.consume() else { return }
-        handleNudgeTap()
-    }
-
-    /// A reminder tap lands on Today.
-    func handleNudgeTap() {
-        guard phase == .paired else { return }
-        selectedTab = .today
     }
 
     func refreshNudges() async {
@@ -2201,6 +2160,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             scheduleNudgeRefresh()
             settleHealthKitState()
             errorMessage = nil
+            todayWidget.publish(from: self)
             return .success
         } catch {
             offline.setOffline(true)
@@ -2209,6 +2169,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             if activeWorkout == nil, let cached = offlineCapture?.activeWorkout {
                 _ = apply(.activeWorkoutChanged(cached))
             }
+            todayWidget.publishIfActive(from: self)
             handle(error)
             return .failure(message(for: error))
         }
@@ -2318,6 +2279,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                     workoutId: workout.workoutId
                 )
             }
+            todayWidget.publish(from: self)
             return
         }
         // The watch finished or abandoned the session; no local workout is active any more. A
@@ -2329,6 +2291,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             clearConsumedPlanState()
         }
         offline.persistActiveWorkout()
+        todayWidget.publish(from: self, finishedWorkout: workout.status == "completed" ? workout : nil)
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.refresh()
@@ -2370,6 +2333,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
               workout.status == "in_progress",
               !offlineFinishPending else { return false }
         guard !WorkoutLiveActivityController.shared.isStartingCard else { return true }
+        if pause.isPaused { pause.showPausedCard(); return true }
         guard !WorkoutLiveActivityController.shared.hasActivity else { return true }
         if let endDate = restTimer.endDate, restTimer.isRunning {
             return WorkoutLiveActivityController.shared.startRest(
@@ -2525,24 +2489,16 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     }
 
     /// Ask AppModel to schedule the serialized offline drain.
-    func pendingHostScheduleOfflineDrain() {
-        drain.scheduleOfflineDrain()
-    }
+    func pendingHostScheduleOfflineDrain() { drain.scheduleOfflineDrain() }
 
     /// Persist optimistic execution-change rows through AppModel.
-    func pendingHostPersistLocalExecutionChanges(_ changes: [ExecutionChange]) {
-        persistLocalExecutionChanges(changes)
-    }
+    func pendingHostPersistLocalExecutionChanges(_ changes: [ExecutionChange]) { persistLocalExecutionChanges(changes) }
 
     /// Mark one optimistic execution-change row rejected.
-    func pendingHostMarkLocalExecutionChange(operationId: String, state: String) {
-        markLocalExecutionChange(operationId: operationId, state: state)
-    }
+    func pendingHostMarkLocalExecutionChange(operationId: String, state: String) { markLocalExecutionChange(operationId: operationId, state: state) }
 
     /// Remove one optimistic execution-change row.
-    func pendingHostRemoveLocalExecutionChange(operationId: String) {
-        removeLocalExecutionChange(operationId: operationId)
-    }
+    func pendingHostRemoveLocalExecutionChange(operationId: String) { removeLocalExecutionChange(operationId: operationId) }
 
     // MARK: Watch handoff coordinator host (A1c #30)
 
@@ -2570,9 +2526,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     }
 
     /// Show or retry the workout card after a held start creates the active workout.
-    func handoffHostEnsureWorkoutCard() {
-        ensureWorkoutCard()
-    }
+    func handoffHostEnsureWorkoutCard() { ensureWorkoutCard() }
 
     /// Record a watch form rating in the shared rating ledger and persist it when it changed.
     func handoffHostRecordWatchFormRating(exerciseId: String, rating: Int) {
@@ -2617,8 +2571,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     /// Adopt the watch's visit and form-rating ledgers from a status heartbeat.
     func handoffHostObserveWatchStatus(
         visits: [ExerciseVisit]?,
-        ratings: [ExerciseFormRating]?
+        ratings: [ExerciseFormRating]?,
+        pause mirroredPause: WorkoutPauseState?
     ) {
+        pause.applyMirror(mirroredPause)
         // The wrist's exercise visits gate this phone's start/end telemetry, so an exercise it
         // already closed is not recorded twice.
         if let visits, !visits.isEmpty {
@@ -2645,7 +2601,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             execution: effectiveExecutionView,
             visits: exerciseVisits.all,
             ratings: formRatings.all,
-            removedSetIds: removedSetIds
+            removedSetIds: removedSetIds,
+            pause: pause.state
         )
     }
 
@@ -2686,9 +2643,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     }
 
     /// Apply AppModel's own authentication handling for a replay refusal.
-    func replayHostHandle(_ error: Error) {
-        handle(error)
-    }
+    func replayHostHandle(_ error: Error) { handle(error) }
 
     /// Clear the AppModel-owned presentation of a workout the server just completed.
     func replayHostFinishCompletedWorkout(workoutId: String) {
@@ -2706,14 +2661,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     }
 
     /// Mark one optimistic execution-change row rejected after a definitive refusal.
-    func replayHostMarkLocalExecutionChange(operationId: String, state: String) {
-        markLocalExecutionChange(operationId: operationId, state: state)
-    }
+    func replayHostMarkLocalExecutionChange(operationId: String, state: String) { markLocalExecutionChange(operationId: operationId, state: state) }
 
     /// Ask AppModel to schedule the serialized offline retry.
-    func replayHostScheduleOfflineRetry() {
-        drain.scheduleOfflineRetry()
-    }
+    func replayHostScheduleOfflineRetry() { drain.scheduleOfflineRetry() }
 
     // MARK: Offline drain coordinator host (A1c #31)
 
@@ -2779,24 +2730,16 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     }
 
     /// Apply AppModel's own authentication handling for a refused start.
-    func drainHostHandle(_ error: Error) {
-        handle(error)
-    }
+    func drainHostHandle(_ error: Error) { handle(error) }
 
     /// Retire the cached issued plan after a refused start.
-    func drainHostClearCachedPlan() {
-        clearCachedPlan()
-    }
+    func drainHostClearCachedPlan() { clearCachedPlan() }
 
     /// Show or retry the workout card after a bound start creates the workout.
-    func drainHostEnsureWorkoutCard() {
-        ensureWorkoutCard()
-    }
+    func drainHostEnsureWorkoutCard() { ensureWorkoutCard() }
 
     /// Remove one optimistic execution-change row after a discarded plan change.
-    func drainHostRemoveLocalExecutionChange(operationId: String) {
-        removeLocalExecutionChange(operationId: operationId)
-    }
+    func drainHostRemoveLocalExecutionChange(operationId: String) { removeLocalExecutionChange(operationId: operationId) }
 
     private func acquireImportLock() async {
         if !importLockBusy {
@@ -2839,6 +2782,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             historyOffset = sessions.count
             hasLoadedHistory = true
             errorMessage = nil
+            todayWidget.publish(from: self)
         } catch {
             guard loaders.isCurrent(ticket) else { return }
             handle(error)
@@ -2955,7 +2899,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     /// The first set starts the exercise; a warm-up counts, because RIR 6 classifies the set, it
     /// does not decide whether an exercise is under way.
     func startExercise(planItemIndex: Int?, exerciseId: String, at date: Date = Date()) {
-        guard activeWorkout != nil else { return }
+        guard !pause.isPaused, activeWorkout != nil else { return }
         let key = ActiveExercise.key(planItemIndex: planItemIndex, exerciseId: exerciseId)
         guard !activeExercises.contains(where: { $0.key == key }) else { return }
         activeExercises.append(
@@ -2985,6 +2929,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     @discardableResult
     func endExercise(planItemIndex: Int?, exerciseId: String, at date: Date = Date()) -> Bool {
+        guard !pause.isPaused else { return false }
         let key = ActiveExercise.key(planItemIndex: planItemIndex, exerciseId: exerciseId)
         guard let position = activeExercises.firstIndex(where: { $0.key == key }) else {
             return false
@@ -3143,7 +3088,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         exerciseId: String?,
         startedAt: Date? = nil
     ) {
-        guard seconds > 0 else { return }
+        guard seconds > 0, !pause.isPaused else { return }
         restTimer.start(
             seconds: seconds,
             planItemIndex: planItemIndex,
@@ -3596,6 +3541,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             handleMutation(error)
             prescriptionState = .failed(message(for: error))
         }
+        todayWidget.publish(from: self)
     }
 
     func clearPrescription() {
@@ -3603,6 +3549,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         prescriptionState = .idle
         mutations.setMutationError(nil)
         mutations.setMutationFailureAmbiguous(false)
+        todayWidget.publish(from: self)
     }
 
     func clearMutationError() {
@@ -3728,6 +3675,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             }
             clearCachedPlan()
         }
+        todayWidget.publish(from: self)
     }
 
     private func cacheIssuedPlan(_ issued: IssuedPlanResponse) {
@@ -3772,6 +3720,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         prescriptionState = .idle
         clearCachedPlan()
         mutations.setMutationError("The start window for this plan closed. Request a new workout.")
+        todayWidget.publish(from: self)
     }
 
     private var planElapsedSettingsID: String {
@@ -3882,6 +3831,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
                 _ = watchPairing.pushStartedWorkout(workout)
             }
             await automation.handle(.started, sessionID: executionID)
+            todayWidget.publish(from: self)
             RestNotificationManager.shared.requestAuthorizationIfNeeded()
             drain.scheduleOfflineDrain()
             return true
@@ -3892,6 +3842,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     }
 
     func addSet(_ body: AddSetRequest, idempotencyKey: String) async -> Bool {
+        guard !pause.isPaused else { mutations.setMutationError(pause.pausedCopy); return false }
         guard !isSaving, let deviceID = captureDeviceID else { return false }
         let body = body.withOriginDeviceId(deviceID)
         guard let workout = activeWorkout else { return false }
@@ -3927,6 +3878,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         body: UpdateSetRequest,
         idempotencyKey: String
     ) async -> Bool {
+        guard !pause.isPaused else { mutations.setMutationError(pause.pausedCopy); return false }
         guard !isSaving, let deviceID = captureDeviceID else { return false }
         guard let workout = activeWorkout, workout.workoutId == workoutId else {
             mutations.setMutationError("This workout is no longer active on this phone.")
@@ -3964,6 +3916,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         setId: Int,
         idempotencyKey: String
     ) async -> Bool {
+        guard !pause.isPaused else { mutations.setMutationError(pause.pausedCopy); return false }
         guard !isSaving, let deviceID = captureDeviceID else { return false }
         guard let workout = activeWorkout, workout.workoutId == workoutId else {
             mutations.setMutationError("This workout is no longer active on this phone.")
@@ -3995,6 +3948,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     }
 
     func rateForm(_ body: FormRatingRequest, idempotencyKey: String) async -> Bool {
+        guard !pause.isPaused else { mutations.setMutationError(pause.pausedCopy); return false }
         guard !isSaving, let deviceID = captureDeviceID else { return false }
         // The first rating of an exercise wins. A rating the watch already recorded is kept and
         // this one is not sent, so the session has one value instead of two competing rows.
@@ -4682,6 +4636,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         _ request: CompleteWorkoutRequest,
         idempotencyKey: String
     ) async -> WorkoutCompletionOutcome? {
+        guard !pause.isPaused else { mutations.setMutationError(pause.pausedCopy); return nil }
         guard !isSaving, let workout = activeWorkout else { return nil }
         guard !mutations.offlineRecoveryBlocksWrites() else { return nil }
         // If the watch is unreachable or still holds unsent work, this finish must not declare
@@ -4726,6 +4681,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         watchOwnsHealth: Bool,
         owedCompletions: [ExecutionEvent] = []
     ) async -> Bool {
+        guard !pause.isPaused else { mutations.setMutationError(pause.pausedCopy); return false }
         let queued = mutations.queueFinish(body, idempotencyKey: idempotencyKey, workout: workout)
         guard queued else { return false }
         // The finish is durable, so a completion it could not record can still be queued against
@@ -4748,6 +4704,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         restTimer.dismiss()
         WorkoutLiveActivityController.shared.endWorkout(workout.workoutId)
         nudges.recordSessionCompleted()
+        todayWidget.publish(from: self, finishedWorkout: workout)
         drain.scheduleOfflineDrain()
         return true
     }
@@ -4784,7 +4741,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             workoutID: report.workoutID,
             externalUUID: report.healthKitExternalUUID,
             startedAt: started,
-            endedAt: ended
+            endedAt: ended,
+            pauseIntervals: report.pauseIntervals ?? pause.pauseIntervals(forWorkoutId: report.workoutID)
         )
         switch result {
         case .saved:
@@ -4829,7 +4787,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         let result = await phoneHealthKitWriter.save(
             workoutID: workout.workoutId,
             startedAt: started,
-            endedAt: max(ended, started)
+            endedAt: max(ended, started),
+            pauseIntervals: pause.pauseIntervals(forWorkoutId: workout.workoutId)
         )
         switch result {
         case .saved:
@@ -4888,6 +4847,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             persistActiveExercises()
             offline.clearPendingSetCorrections()
             clearConsumedPlanState()
+            todayWidget.publish(from: self)
             drain.scheduleOfflineDrain()
             return true
         } catch {
@@ -5082,7 +5042,8 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
 
     /// Correct a set that is still waiting in the offline queue.
     func correctPendingSet(localSetId: Int, body: UpdateSetRequest) -> Bool {
-        mutations.correctPendingSet(localSetId: localSetId, body: body)
+        guard !pause.isPaused else { mutations.setMutationError(pause.pausedCopy); return false }
+        return mutations.correctPendingSet(localSetId: localSetId, body: body)
     }
 
     /// The server id a watch-logged set was committed as, if the phone recorded it.
@@ -5267,6 +5228,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
     }
 
     func cancelOfflineSet(localSetId: Int) async -> Bool {
+        guard !pause.isPaused else { mutations.setMutationError(pause.pausedCopy); return false }
         guard let operation = pendingOfflineOperations.first(where: {
             $0.localSetId == localSetId
         }) else { return false }
@@ -5369,6 +5331,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         bootstrap = nil; today = nil; reviewNudges = []; sessions = []
         historyTotal = 0; historyOffset = 0; hasLoadedHistory = false; isLoadingHistory = false
         WorkoutLiveActivityController.shared.endAll(); activeWorkout = nil
+        todayWidget.clear()
     }
 
     /// Clear exercise catalogue, detail and history state.

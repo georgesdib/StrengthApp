@@ -47,7 +47,7 @@ root = Path(sys.argv[1]).resolve()
 excluded_dirs = {".git", ".build", "DerivedData", "build", ".swiftpm", "dist", "private", "Pods"}
 expected_xcode_targets = {
     "StrengthApp", "StrengthAppTests", "StrengthAppUITests",
-    "StrengthWatch", "StrengthWatchUITests", "StrengthWidgets",
+    "StrengthWatch", "StrengthWatchUITests", "StrengthWidgets", "StrengthWatchWidgets",
 }
 expected_package_targets = {"StrengthCore", "StrengthIntents", "StrengthIntelligence"}
 

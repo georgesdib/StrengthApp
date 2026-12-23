@@ -50,6 +50,11 @@ final class RestTimerModel: ObservableObject {
     @Published private(set) var addedSeconds = 0
     @Published private(set) var planItemIndex: Int?
     @Published private(set) var exerciseId: String?
+    /// True while the workout pause has frozen this rest (#57): the countdown, the rest-end
+    /// notification and the Live Activity all hold still until resume.
+    @Published private(set) var isPaused = false
+    private var pausedAt: Date?
+    private var pausedSeconds: Double = 0
 
     /// Called exactly once when an interval ends, whichever path ended it. AppModel records the
     /// execution event from here so completion does not depend on the visible screen.
@@ -88,6 +93,9 @@ final class RestTimerModel: ObservableObject {
         self.planItemIndex = planItemIndex
         self.exerciseId = exerciseId
         self.workoutId = workoutId
+        isPaused = false
+        pausedAt = nil
+        pausedSeconds = 0
         persist()
         RestNotificationManager.shared.scheduleRestEnd(after: remainingSeconds)
         WorkoutLiveActivityController.shared.startRest(
@@ -107,15 +115,32 @@ final class RestTimerModel: ObservableObject {
             RestActivityStore.clear(from: defaults)
             return nil
         }
-        let end = state.startedAt.addingTimeInterval(
-            TimeInterval(state.prescribedSeconds + state.addedSeconds)
-        )
+        let end = state.endsAt
+        if let frozenAt = state.pausedAt {
+            // Relaunch while paused (#57): restore the frozen countdown exactly as it was,
+            // with no notification and no ticker, however long the app was gone.
+            startedAt = state.startedAt
+            prescribedSeconds = state.prescribedSeconds
+            addedSeconds = state.addedSeconds
+            planItemIndex = state.planItemIndex
+            exerciseId = state.exerciseId
+            self.workoutId = state.workoutId
+            endDate = end
+            isComplete = false
+            isPaused = true
+            pausedAt = frozenAt
+            pausedSeconds = state.pausedSeconds ?? 0
+            remainingSeconds = max(0, Int(state.remaining(at: now).rounded(.up)))
+            return nil
+        }
         guard end > now else {
             RestActivityStore.clear(from: defaults)
             return RestTimerResult(
                 startedAt: state.startedAt,
                 endedAt: end,
                 prescribedSeconds: state.prescribedSeconds,
+                // The end already sits past the paused time, so the active rest is the
+                // prescribed plus added seconds exactly.
                 actualSeconds: max(0, state.prescribedSeconds + state.addedSeconds),
                 addedSeconds: state.addedSeconds,
                 outcome: "completed",
@@ -131,6 +156,9 @@ final class RestTimerModel: ObservableObject {
         self.workoutId = state.workoutId
         endDate = end
         isComplete = false
+        isPaused = false
+        pausedAt = nil
+        pausedSeconds = state.pausedSeconds ?? 0
         remainingSeconds = max(0, Int(end.timeIntervalSince(now).rounded(.up)))
         RestNotificationManager.shared.scheduleRestEnd(after: remainingSeconds)
         WorkoutLiveActivityController.shared.startRest(
@@ -163,14 +191,56 @@ final class RestTimerModel: ObservableObject {
                 prescribedSeconds: prescribedSeconds,
                 addedSeconds: addedSeconds,
                 planItemIndex: planItemIndex,
-                exerciseId: exerciseId
+                exerciseId: exerciseId,
+                pausedAt: pausedAt,
+                pausedSeconds: pausedSeconds > 0 ? pausedSeconds : nil
             ),
             to: defaults
         )
     }
 
+    /// Freezes the countdown for a workout pause (#57): ticker stopped, pending rest-end
+    /// notification cancelled, remaining time held. The Live Activity is moved to its paused
+    /// state by `PauseCoordinator`, which owns the card transition. A duplicate pause, or a
+    /// rest that already completed, is a no-op.
+    func pause(at date: Date = Date()) {
+        guard endDate != nil, !isComplete, !isPaused else { return }
+        isPaused = true
+        pausedAt = date
+        remainingSeconds = max(0, Int(endDate!.timeIntervalSince(date).rounded(.up)))
+        ticker?.cancel()
+        ticker = nil
+        RestNotificationManager.shared.cancel()
+        persist()
+    }
+
+    /// Resumes a frozen rest with exactly the remaining time it froze with: the end moves out
+    /// by the paused duration, the notification is rescheduled and the ticker restarts.
+    func resume(at date: Date = Date()) {
+        guard isPaused, let frozenAt = pausedAt, let endDate else { return }
+        let frozen = max(0, date.timeIntervalSince(frozenAt))
+        pausedSeconds += frozen
+        self.endDate = endDate.addingTimeInterval(frozen)
+        isPaused = false
+        pausedAt = nil
+        // A mirrored resume can arrive after the fact: the end shifts by the true paused
+        // duration above, but the countdown and notification measure from now.
+        remainingSeconds = max(0, Int(self.endDate!.timeIntervalSinceNow.rounded(.up)))
+        persist()
+        if remainingSeconds > 0 {
+            RestNotificationManager.shared.scheduleRestEnd(after: remainingSeconds)
+            WorkoutLiveActivityController.shared.startRest(
+                source: .phone,
+                endDate: self.endDate!,
+                exerciseLabel: WorkoutLiveActivityController.label(forExerciseId: exerciseId),
+                workoutId: workoutId ?? ""
+            )
+        }
+        startTicker()
+    }
+
     func extend(by seconds: Int) {
-        guard let endDate, seconds > 0 else { return }
+        guard let endDate, seconds > 0, !isPaused else { return }
         self.endDate = endDate.addingTimeInterval(TimeInterval(seconds))
         remainingSeconds = max(0, remainingSeconds + seconds)
         addedSeconds += seconds
@@ -195,12 +265,14 @@ final class RestTimerModel: ObservableObject {
         endedAt: Date = Date(),
         keepRestAlert: Bool = false
     ) -> RestTimerResult? {
-        guard let startedAt, let prescribedSeconds else { return nil }
+        guard !isPaused, let startedAt, let prescribedSeconds else { return nil }
         let result = RestTimerResult(
             startedAt: startedAt,
             endedAt: endedAt,
             prescribedSeconds: prescribedSeconds,
-            actualSeconds: max(0, Int(endedAt.timeIntervalSince(startedAt))),
+            actualSeconds: max(
+                0, Int(endedAt.timeIntervalSince(startedAt) - pausedSeconds)
+            ),
             addedSeconds: addedSeconds,
             outcome: outcome,
             planItemIndex: planItemIndex,
@@ -220,8 +292,11 @@ final class RestTimerModel: ObservableObject {
             RestNotificationManager.shared.cancel()
         }
         // The card is workout-scoped: the rest is over, but the session is not. The workout's
-        // finish/abandon path ends the activity itself.
-        WorkoutLiveActivityController.shared.setActive(source: .phone)
+        // finish/abandon path ends the activity itself. A paused card stays paused until that
+        // path ends it (#57).
+        if !isPaused {
+            WorkoutLiveActivityController.shared.setActive(source: .phone)
+        }
         RestActivityStore.clear(from: defaults)
         clearPublishedState()
     }
@@ -237,6 +312,9 @@ final class RestTimerModel: ObservableObject {
         addedSeconds = 0
         planItemIndex = nil
         exerciseId = nil
+        isPaused = false
+        pausedAt = nil
+        pausedSeconds = 0
     }
 
     /// Applies a change the Live Activity made while the app was elsewhere, and consumes a rest
@@ -252,7 +330,13 @@ final class RestTimerModel: ObservableObject {
                 startedAt: completion.startedAt,
                 endedAt: completion.endedAt,
                 prescribedSeconds: completion.prescribedSeconds,
-                actualSeconds: max(0, Int(completion.endedAt.timeIntervalSince(completion.startedAt))),
+                actualSeconds: max(
+                    0,
+                    Int(
+                        completion.endedAt.timeIntervalSince(completion.startedAt)
+                            - (completion.pausedSeconds ?? 0)
+                    )
+                ),
                 addedSeconds: completion.addedSeconds,
                 outcome: completion.outcome,
                 planItemIndex: completion.planItemIndex,
@@ -260,7 +344,8 @@ final class RestTimerModel: ObservableObject {
             )
         }
         guard let state = RestActivityStore.load(from: defaults) else { return nil }
-        if !state.isComplete(at: now) {
+        // A frozen rest stays frozen: an external change cannot restart its countdown (#57).
+        if !isPaused, state.pausedAt == nil, !state.isComplete(at: now) {
             apply(state, now: now)
         }
         return nil
@@ -277,6 +362,7 @@ final class RestTimerModel: ObservableObject {
         workoutId = state.workoutId
         endDate = state.endsAt
         isComplete = false
+        pausedSeconds = state.pausedSeconds ?? 0
         remainingSeconds = max(0, Int(state.endsAt.timeIntervalSince(now).rounded(.up)))
         RestNotificationManager.shared.scheduleRestEnd(after: remainingSeconds)
         startTicker()
@@ -289,7 +375,7 @@ final class RestTimerModel: ObservableObject {
     /// Recomputes the countdown at `now` and finishes centrally when it has elapsed. Exposed for
     /// deterministic tests; the ticker calls it once per second.
     func refresh(now: Date = Date()) {
-        guard let endDate else { return }
+        guard !isPaused, let endDate else { return }
         let remaining = Int(endDate.timeIntervalSince(now).rounded(.up))
         if remaining <= 0 {
             // The Lock Screen can extend the rest while the ticker is between ticks; trust the
@@ -319,23 +405,35 @@ struct RestTimerBar: View {
         if timer.endDate != nil {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 12) {
-                    Image(systemName: timer.isComplete ? "checkmark.circle.fill" : "timer")
+                    Image(systemName: timer.isComplete
+                        ? "checkmark.circle.fill"
+                        : timer.isPaused ? "pause.circle.fill" : "timer")
                         .foregroundStyle(timer.isComplete ? .green : .orange)
-                    Text(timer.isComplete ? "Rest complete" : "Rest \(Self.format(timer.remainingSeconds))")
+                    Text(timer.isComplete
+                        ? "Rest complete"
+                        : timer.isPaused
+                            ? "Rest paused \(Self.format(timer.remainingSeconds))"
+                            : "Rest \(Self.format(timer.remainingSeconds))")
                         .font(.headline)
                     Spacer()
-                    if !timer.isComplete {
+                    if !timer.isComplete && !timer.isPaused {
                         Button("+15s") {
                             timer.extend(by: 15)
                         }
                         .font(.footnote)
                     }
-                    Button(timer.isComplete ? "Done" : "Skip") {
-                        _ = timer.finish(outcome: timer.isComplete ? "completed" : "skipped")
+                    if !timer.isPaused {
+                        Button(timer.isComplete ? "Done" : "Skip") {
+                            _ = timer.finish(outcome: timer.isComplete ? "completed" : "skipped")
+                        }
+                        .font(.footnote)
                     }
-                    .font(.footnote)
                 }
-                if let prescribed = timer.prescribedSeconds {
+                if timer.isPaused {
+                    Text("Workout paused — resume to continue the rest.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else if let prescribed = timer.prescribedSeconds {
                     Text(timer.addedSeconds > 0
                          ? "Prescribed \(prescribed)s · extended \(timer.addedSeconds)s"
                          : "Prescribed \(prescribed)s")

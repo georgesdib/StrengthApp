@@ -244,6 +244,7 @@ private final class StubRestPresenter: WatchRestPresenting {
     }
 
     var shown: [Shown] = []
+    var pausedShown: [Int?] = []
     var dismissCount = 0
     var isShowingPhoneRest = false
     private(set) var isShowingWatchRest = false
@@ -256,6 +257,15 @@ private final class StubRestPresenter: WatchRestPresenting {
                 workoutId: snapshot.workoutId ?? snapshot.sessionId
             )
         )
+        isShowingWatchRest = true
+    }
+
+    func showWatchPaused(
+        _ snapshot: WatchRestSnapshot,
+        remainingSeconds: Int?,
+        label: String
+    ) {
+        pausedShown.append(remainingSeconds)
         isShowingWatchRest = true
     }
 

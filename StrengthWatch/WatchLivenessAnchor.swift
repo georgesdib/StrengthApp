@@ -34,6 +34,12 @@ protocol WatchLivenessAnchor {
     var authorizationDetail: WatchHealthKitAuthorizationStatus { get }
     func begin(at date: Date) async throws
     func end(at date: Date) async
+    /// Pauses/resumes the HealthKit workout session with a watch-owned workout pause (#57),
+    /// so the saved workout excludes paused time. A phone-owned mirrored pause never calls
+    /// these: the phone save carries the segments instead.
+    func pauseSession()
+    func resumeSession()
+    var isSessionPaused: Bool { get }
 }
 
 extension WatchLivenessAnchor {
@@ -46,6 +52,7 @@ extension WatchLivenessAnchor {
 @MainActor
 final class NoopLivenessAnchor: WatchLivenessAnchor {
     private(set) var isRunning = false
+    private(set) var isSessionPaused = false
 
     func authorizationStatus() async -> LivenessAuthorization { .unavailable }
     func requestAuthorization() async -> LivenessAuthorization { .unavailable }
@@ -56,5 +63,14 @@ final class NoopLivenessAnchor: WatchLivenessAnchor {
 
     func end(at date: Date) async {
         isRunning = false
+        isSessionPaused = false
+    }
+
+    func pauseSession() {
+        if isRunning { isSessionPaused = true }
+    }
+
+    func resumeSession() {
+        isSessionPaused = false
     }
 }

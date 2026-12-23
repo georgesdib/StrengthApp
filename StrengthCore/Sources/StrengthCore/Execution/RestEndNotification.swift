@@ -82,7 +82,9 @@ public enum RestEndNotification {
         content.interruptionLevel = .timeSensitive
         content.threadIdentifier = categoryIdentifier
         content.categoryIdentifier = categoryIdentifier
-        content.userInfo = ["kind": "rest_end"]
+        var userInfo = ["kind": "rest_end"]
+        userInfo.merge(AppRoute.workout.notificationUserInfo) { _, new in new }
+        content.userInfo = userInfo
         let trigger = UNTimeIntervalNotificationTrigger(
             timeInterval: TimeInterval(max(1, seconds)),
             repeats: false

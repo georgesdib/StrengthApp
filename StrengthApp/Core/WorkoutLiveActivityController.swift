@@ -190,6 +190,9 @@ final class WorkoutLiveActivityController: ObservableObject {
     var isShowingWatchRest: Bool {
         activity != nil && currentState?.phase == .resting && currentState?.source == .watch
     }
+    var isShowingPaused: Bool {
+        activity != nil && currentState?.phase == .paused
+    }
 
     /// The workout the current card was last told about.
     var workoutId: String? {
@@ -431,6 +434,28 @@ final class WorkoutLiveActivityController: ObservableObject {
         Task { @MainActor in await current.update(content) }
     }
 
+    /// Moves the card to its paused state (#57): no system countdown, the frozen rest
+    /// remaining held as still text. Starts the card when the app is in the foreground, like
+    /// `startActive`, so pausing from the workout screen always shows on the Lock Screen.
+    @discardableResult
+    func setPaused(
+        source: WorkoutActivityAttributes.Source,
+        workoutId: String,
+        remainingSeconds: Int?,
+        exerciseLabel: String = ""
+    ) -> Bool {
+        guard !workoutId.isEmpty else { return false }
+        return show(
+            WorkoutActivityAttributes.ContentState(
+                phase: .paused,
+                source: source,
+                workoutId: workoutId,
+                exerciseLabel: exerciseLabel,
+                pausedRemainingSeconds: remainingSeconds
+            )
+        )
+    }
+
     // MARK: - Ending
 
     /// Ends the card when the workout it represents is over. A workout id mismatch leaves the
@@ -479,7 +504,7 @@ final class WorkoutLiveActivityController: ObservableObject {
         switch state.phase {
         case .resting:
             staleDate = (state.endDate ?? Date()).addingTimeInterval(600)
-        case .active:
+        case .active, .paused:
             staleDate = Date().addingTimeInterval(8 * 60 * 60)
         }
         return ActivityContent(state: state, staleDate: staleDate)

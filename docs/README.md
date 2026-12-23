@@ -35,6 +35,9 @@ A new document goes in its shelf directory. [`scripts/check-docs-taxonomy.sh`](.
 
 ## Technical
 
+- [FAQ.md](technical/FAQ.md) — which model writes Today and reminder text, the exact prompts,
+  how the model and fallback are chosen, and how the server's review nudge and coaching cue
+  are determined. Add new answers of this kind there.
 - [HEALTHKIT.md](technical/HEALTHKIT.md) — what the phone and watch read from and write to HealthKit
   today, the exactly-once workout save rule and the privacy limits (denied read is indistinguishable
   from no data) that constrain every future import. Read it before changing any HealthKit code.

@@ -32,6 +32,10 @@ public struct RemoteExecutionPayload: Codable, Sendable {
     /// the phone names the rows and the watch drops exactly those (review P2). Optional and
     /// additive: an older phone sends none, and an older watch ignores the key.
     public let removedSetIds: [Int]?
+    /// The workout's pause state (#57). The watch mirrors it when the phone owns the pause and
+    /// ignores its own state echoed back. Optional and additive: an older phone sends none,
+    /// and an older watch ignores the key.
+    public let pause: WorkoutPauseState?
 
     public init(
         workoutId: String,
@@ -44,7 +48,8 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         sets: [WorkoutSet]? = nil,
         visits: [ExerciseVisit]? = nil,
         ratings: [ExerciseFormRating]? = nil,
-        removedSetIds: [Int]? = nil
+        removedSetIds: [Int]? = nil,
+        pause: WorkoutPauseState? = nil
     ) {
         self.schema = Self.schemaVersion
         self.workoutId = workoutId
@@ -58,6 +63,7 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         self.visits = visits
         self.ratings = ratings
         self.removedSetIds = removedSetIds
+        self.pause = pause
     }
 
     public init?(
@@ -66,7 +72,8 @@ public struct RemoteExecutionPayload: Codable, Sendable {
         execution: ExecutionView? = nil,
         visits: [ExerciseVisit]? = nil,
         ratings: [ExerciseFormRating]? = nil,
-        removedSetIds: [Int]? = nil
+        removedSetIds: [Int]? = nil,
+        pause: WorkoutPauseState? = nil
     ) {
         guard let plan = workout.plan else { return nil }
         self.init(
@@ -82,7 +89,8 @@ public struct RemoteExecutionPayload: Codable, Sendable {
             sets: workout.sets?.filter { !$0.isPendingLocal },
             visits: visits,
             ratings: ratings,
-            removedSetIds: removedSetIds
+            removedSetIds: removedSetIds,
+            pause: pause
         )
     }
 

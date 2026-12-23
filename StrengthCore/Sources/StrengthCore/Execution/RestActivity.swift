@@ -13,6 +13,11 @@ public struct RestActivityState: Codable, Equatable, Sendable {
     public var addedSeconds: Int
     public var planItemIndex: Int?
     public var exerciseId: String?
+    /// When the workout pause froze this rest, or nil while it is counting (#57). Optional so
+    /// an interval persisted before pause existed still decodes.
+    public var pausedAt: Date?
+    /// Paused time this rest has already spanned, excluded from its actual duration.
+    public var pausedSeconds: Double?
 
     public init(
         workoutId: String?,
@@ -20,7 +25,9 @@ public struct RestActivityState: Codable, Equatable, Sendable {
         prescribedSeconds: Int,
         addedSeconds: Int = 0,
         planItemIndex: Int? = nil,
-        exerciseId: String? = nil
+        exerciseId: String? = nil,
+        pausedAt: Date? = nil,
+        pausedSeconds: Double? = nil
     ) {
         self.workoutId = workoutId
         self.startedAt = startedAt
@@ -28,14 +35,25 @@ public struct RestActivityState: Codable, Equatable, Sendable {
         self.addedSeconds = addedSeconds
         self.planItemIndex = planItemIndex
         self.exerciseId = exerciseId
+        self.pausedAt = pausedAt
+        self.pausedSeconds = pausedSeconds
     }
 
+    /// The wall-clock end, pushed out by any paused time the rest has spanned (#57) so the
+    /// remaining countdown survives a pause and a relaunch.
     public var endsAt: Date {
-        startedAt.addingTimeInterval(TimeInterval(prescribedSeconds + addedSeconds))
+        startedAt.addingTimeInterval(
+            TimeInterval(prescribedSeconds + addedSeconds) + (pausedSeconds ?? 0)
+        )
     }
 
     public func isComplete(at date: Date) -> Bool {
-        date >= endsAt
+        pausedAt == nil && date >= endsAt
+    }
+
+    /// Remaining rest, frozen at the pause instant while the workout is paused (#57).
+    public func remaining(at date: Date) -> TimeInterval {
+        max(0, endsAt.timeIntervalSince(pausedAt ?? date))
     }
 
     /// A readable movement name for the Lock Screen and the Dynamic Island.
@@ -59,6 +77,8 @@ public struct RestActivityCompletion: Codable, Equatable, Sendable {
     public let planItemIndex: Int?
     public let exerciseId: String?
     public let outcome: String
+    /// Paused time the interval spanned, excluded from its actual duration (#57).
+    public let pausedSeconds: Double?
 
     public init(
         workoutId: String?,
@@ -68,7 +88,8 @@ public struct RestActivityCompletion: Codable, Equatable, Sendable {
         addedSeconds: Int,
         planItemIndex: Int?,
         exerciseId: String?,
-        outcome: String
+        outcome: String,
+        pausedSeconds: Double? = nil
     ) {
         self.workoutId = workoutId
         self.startedAt = startedAt
@@ -78,6 +99,7 @@ public struct RestActivityCompletion: Codable, Equatable, Sendable {
         self.planItemIndex = planItemIndex
         self.exerciseId = exerciseId
         self.outcome = outcome
+        self.pausedSeconds = pausedSeconds
     }
 }
 
@@ -108,15 +130,17 @@ public enum RestActivityStore {
         defaults.removeObject(forKey: stateKey)
     }
 
-    /// Adds time to the open interval. Returns nil when nothing is running, or when the rest has
-    /// already elapsed — the in-app +15 s button is hidden in that state, so the activity matches.
+    /// Adds time to the open interval. Returns nil when nothing is running, when the rest has
+    /// already elapsed, or while the workout is paused (#57) — the in-app +15 s button is
+    /// hidden in those states, so the activity matches.
     @discardableResult
     public static func extend(
         by seconds: Int,
         now: Date = Date(),
         in defaults: UserDefaults = .standard
     ) -> RestActivityState? {
-        guard seconds > 0, var state = load(from: defaults), !state.isComplete(at: now) else {
+        guard seconds > 0, var state = load(from: defaults), state.pausedAt == nil,
+              !state.isComplete(at: now) else {
             return nil
         }
         state.addedSeconds += seconds
@@ -127,13 +151,13 @@ public enum RestActivityStore {
     }
 
     /// Ends the interval early and leaves the completion for the app to record. Returns nil when
-    /// there is nothing to skip.
+    /// there is nothing to skip, or while the workout is paused (#57): resume first.
     @discardableResult
     public static func skip(
         at date: Date = Date(),
         in defaults: UserDefaults = .standard
     ) -> RestActivityCompletion? {
-        guard let state = load(from: defaults) else { return nil }
+        guard let state = load(from: defaults), state.pausedAt == nil else { return nil }
         let completion = RestActivityCompletion(
             workoutId: state.workoutId,
             startedAt: state.startedAt,
@@ -142,7 +166,8 @@ public enum RestActivityStore {
             addedSeconds: state.addedSeconds,
             planItemIndex: state.planItemIndex,
             exerciseId: state.exerciseId,
-            outcome: "skipped"
+            outcome: "skipped",
+            pausedSeconds: state.pausedSeconds
         )
         if let data = try? JSONEncoder().encode(completion) {
             defaults.set(data, forKey: completionKey)

@@ -11,6 +11,7 @@ struct StrengthWatchApp: App {
     @StateObject private var session: WatchSessionController
     @StateObject private var today: WatchTodayController
     @StateObject private var execution: WatchExecutionController
+    @StateObject private var complication: WatchComplicationCoordinator
 
     init() {
 #if DEBUG
@@ -25,9 +26,25 @@ struct StrengthWatchApp: App {
         let today = WatchTodayController(
             onCredentialsMissing: { session.markCredentialsMissing() }
         )
+        let complication = WatchComplicationCoordinator()
         _session = StateObject(wrappedValue: session)
         _today = StateObject(wrappedValue: today)
         _execution = StateObject(wrappedValue: execution)
+        _complication = StateObject(wrappedValue: complication)
+        // The complication snapshot follows Today and the execution phase; it is never
+        // polled and the extension never reads anything but the published snapshot.
+        today.onStateChanged = { [weak today, weak execution] in
+            guard let today, let execution else { return }
+            complication.publish(today: today, execution: execution)
+        }
+        execution.onPhaseChanged = { [weak today, weak execution] in
+            guard let today, let execution else { return }
+            complication.publish(today: today, execution: execution)
+        }
+        execution.onPauseChanged = { [weak today, weak execution] in
+            guard let today, let execution else { return }
+            complication.publish(today: today, execution: execution)
+        }
         // Intents run in this process: give them the live controllers and the read-only provider.
         WatchIntentBridge.today = today
         WatchIntentBridge.execution = execution
@@ -84,6 +101,12 @@ struct StrengthWatchApp: App {
         session.canApplyConfig = { [weak execution] in
             guard let execution else { return false }
             return execution.phase == .ready && execution.pendingCount == 0
+        }
+        execution.onPauseControlRequest = { [weak session] request in
+            session?.sendPauseControlRequest(request)
+        }
+        session.onPauseControl = { [weak execution] request in
+            execution?.handlePauseControl(request)
         }
     }
 

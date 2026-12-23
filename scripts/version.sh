@@ -2,7 +2,8 @@
 # Marketing version and release-tag checks for StrengthApp.
 #
 # MARKETING_VERSION (CFBundleShortVersionString) is the user-visible release version: it equals
-# the release tag without its leading v, on StrengthApp, StrengthWatch and StrengthWidgets.
+# the release tag without its leading v, on StrengthApp, StrengthWatch, StrengthWidgets and
+# StrengthWatchWidgets.
 # CURRENT_PROJECT_VERSION (CFBundleVersion) stays at the Xcode default 1; device installers
 # override it with scripts/watch-build-number.sh. It is a monotonic compatibility field, not the
 # release version, and version bumps must not change it.
@@ -19,7 +20,7 @@ Usage: scripts/version.sh [--print] [repo-root]
 
   --print  print the current marketing version (default)
   --check  validate the three bundle versions, the build-number default and the tag at HEAD
-  --bump   raise MARKETING_VERSION to X.Y on the three bundle targets; needs a clean
+  --bump   raise MARKETING_VERSION to X.Y on the four bundle targets; needs a clean
            development tree and no tag at HEAD
 EOF
 }
@@ -69,7 +70,7 @@ root = Path(sys.argv[1]).resolve()
 mode = sys.argv[2]
 new_version = sys.argv[3]
 project_path = root / "StrengthApp.xcodeproj" / "project.xcproj"
-bundle_targets = ("StrengthApp", "StrengthWatch", "StrengthWidgets")
+bundle_targets = ("StrengthApp", "StrengthWatch", "StrengthWidgets", "StrengthWatchWidgets")
 version_pattern = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 
 
@@ -262,7 +263,8 @@ if mode == "bump":
     project_path.write_text(updated, encoding="utf-8")
     print(
         f"MARKETING_VERSION: {current} -> {new_version} "
-        "(StrengthApp, StrengthWatch, StrengthWidgets); build default unchanged at 1"
+        "(StrengthApp, StrengthWatch, StrengthWidgets, StrengthWatchWidgets); "
+        "build default unchanged at 1"
     )
     print(
         f"next: review, run scripts/ci.sh, commit on development, merge into main and "

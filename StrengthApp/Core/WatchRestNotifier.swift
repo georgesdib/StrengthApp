@@ -95,7 +95,9 @@ final class WatchRestNotifier {
         content.categoryIdentifier = Self.categoryIdentifier
         content.interruptionLevel = .timeSensitive
         content.threadIdentifier = Self.categoryIdentifier
-        content.userInfo = ["kind": "watch_rest"]
+        var userInfo = ["kind": "watch_rest"]
+        userInfo.merge(AppRoute.workout.notificationUserInfo) { _, new in new }
+        content.userInfo = userInfo
         let request = UNNotificationRequest(
             identifier: identifier,
             content: content,

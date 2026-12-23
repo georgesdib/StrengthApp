@@ -33,8 +33,8 @@ The A1c `AppModel` offline/sync coordinator decomposition (#22, #25–#31) is co
 (2026-12-19); `AppModel` remains the `ObservableObject` facade and state host, and the
 structural budget guard runs in `scripts/ci.sh`.
 
-Release versions match annotated `vMAJOR.MINOR` tags on `main`: `MARKETING_VERSION` is `2.2`
-(the latest release, `v2.2`) and is raised to the next `X.Y` at release prep. Device installs keep
+Release versions match annotated `vMAJOR.MINOR` tags on `main`: `MARKETING_VERSION` is `2.3`
+(the latest release, `v2.3`) and is raised to the next `X.Y` at release prep. Device installs keep
 the scripted watch build number as `CFBundleVersion`. See
 [docs/operations/RELEASING.md](docs/operations/RELEASING.md).
 
@@ -139,7 +139,14 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
   optional form rating and lets two exercises overlap as a superset, and a rest interval that
   survives relaunch with a Lock Screen/Dynamic Island countdown and a Control Center control,
   additive plan
-  editing (add/swap/remove and set count), finish with one sRPE picker (Not recorded or 1–10),
+  editing (add/swap/remove and set count), pause/resume from either device while connected
+  (the device that started the workout owns the authoritative pause state and records the
+  events; the other device requests the transition and mirrors the state; pausing freezes the
+  elapsed clock, the rest timer,
+  its notification and the Live Activity countdown, disables set logging, corrections and Finish
+  until resume, persists across relaunch and works offline, emitting `workout_paused` /
+  `workout_resumed` through the existing outbox/handoff/relay), finish with one sRPE picker
+  (Not recorded or 1–10),
   optional productivity (Not recorded or 1–5), abandon with confirmation.
 - **Session report** — after an acknowledged completion, the iPhone shows the AFC-2 completed-workout
   report: prescription adherence, VBT/velocity, session feedback, quality flags and evidence.
@@ -163,7 +170,10 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
   plan is started, logged and finished on the watch (working sets and warm-ups logged as ordinary
   RIR-6 sets,
   form rating, mean velocity for external-load work even without a target, rest with +15s/−15s
-  and a local end-of-rest notification, total elapsed time beside heart rate, one HealthKit
+  and a local end-of-rest notification, pause/resume from either device while connected (a
+  watch-owned pause pauses the HealthKit workout session with it; a phone-owned pause mirrors to
+  the watch and the phone's Health save carries the pause/resume segments, so the saved Health
+  duration excludes paused time either way), total elapsed time beside heart rate, one HealthKit
   workout, editable sRPE and optional productivity at finish, local-first outbox). A plan belongs
   to the iPhone/watch pairing; `owner_device_id` is provenance only, so the phone can log, rate
   form, substitute, add work and finish even when the watch started the session, including through
@@ -180,6 +190,62 @@ rate, active energy, VO₂max estimates, steps per day and sitting time (derived
 stand time) for the last completed calendar week. There is no sleep import, review/rubric or Apple Intelligence/PCC UI. All phone
 execution mutations go through one local-first capture path; substitutions and additions are
 queued optimistically with catalogue prefill, while other plan editing remains server-side.
+
+## Deep links and notification routing
+
+The app registers the `strengthapp` URL scheme (`Support/Info.plist`) and routes links and
+notification taps through one coordinator (`DeepLinkRouter`, outside `AppModel`), so a widget,
+watch complication or notification tap lands on the intended screen, including from a cold launch:
+
+- `strengthapp://today` — the Today tab (the widget/complication target), even mid-workout.
+- `strengthapp://workout` — the active workout / rest surface, or Today when no workout is running.
+- `strengthapp://history` — the History list.
+- `strengthapp://history/<sessionId>` — that session's detail.
+- `strengthapp://history/<sessionId>/report` — that session with its coaching report open.
+
+Notification taps carry the same target in `content.userInfo`: the daily reminder opens the
+active workout when one exists and Today otherwise; the rest-end and watch-rest notifications open
+the active workout / rest surface on a default tap, while the rest notification's **Done** action
+still only records the rest, without navigating. A future offline-report notification stamps the
+history-report target and lands on the session report. Notifications scheduled by an older build,
+without target metadata, are routed by category.
+
+A route that arrives before pairing or the first refresh completes is held (and persisted across a
+process death, for up to an hour) and applied once the model is paired and settled; consumption is
+idempotent. A stale target falls back cleanly — no active workout means Today, a history session
+the server no longer has (404) means the History list — and a malformed URL is ignored. Routing
+adds no server calls: the history detail/report reads are the ones those screens already make.
+
+## Home Screen Today widget
+
+A small/medium Home Screen widget shows the last Today state — no session yet, the issued
+session and its exercise count, a workout in progress (including paused), trained today, or unavailable — with the
+server coaching cue and an updated-at line, so stale data reads as stale. It is read-only: the
+app publishes a small versioned snapshot (`TodayWidgetSnapshot`, schema v1) to the shared App
+Group (`group.com.georgesdibpersonalteam.StrengthApp`) after a Today refresh, a plan
+issue/consume, a workout start/finish/abandon and the illness/coaching changes that arrive
+through refresh, then reloads the widget timeline; the widget makes no network or model call and
+holds no illness, injury, health or credential data. Tapping it opens `strengthapp://today`.
+Both the app and widget targets carry the App Group entitlement, so provisioning must enable
+that group for both bundle ids (`com.georgesdibpersonalteam.StrengthApp` and
+`com.georgesdibpersonalteam.StrengthApp.widgets`) before the widget can read the snapshot.
+
+## Watch Today complication
+
+Circular, rectangular and inline complications show the last watch Today status — not paired,
+no plan, the issued session and its exercise count, a workout in progress (including paused), trained today, or
+offline (with the saved plan's label when there is one) — with an updated-at line, so stale
+data reads as stale; a ready/trained snapshot from an earlier day falls back to "Open
+Strength". It is read-only: the watch app publishes a small versioned snapshot
+(`WatchTodayWidgetSnapshot`, schema v1) to the shared App Group after a Today refresh, a
+plan-cache application, credential loss and a workout start/finish/abandon, then reloads the
+complication timeline; the extension makes no network call and holds no heart-rate, health,
+credential or coaching data. Tapping it opens the watch app. The group id is the same one the
+iPhone side uses, but the iOS and watchOS containers are separate per platform, so nothing
+crosses between phone and watch through it; provisioning must enable that group for the watch
+app and complication bundle ids (`com.georgesdibpersonalteam.StrengthApp.watchkitapp` and
+`com.georgesdibpersonalteam.StrengthApp.watchkitapp.widgets`) before the complication can
+read the snapshot.
 
 ## Storage and networking
 
@@ -268,8 +334,9 @@ The repository tracks `project.xcproj` rather than a `project.pbxproj`; Xcode 27
 `xcodebuild` reads it directly, so there is nothing to generate first.
 
 ```bash
-# What exists: six targets (StrengthApp, StrengthAppTests, StrengthAppUITests, StrengthWatch,
-# StrengthWatchUITests, StrengthWidgets) and two shared schemes (StrengthApp, StrengthWatch).
+# What exists: seven targets (StrengthApp, StrengthAppTests, StrengthAppUITests, StrengthWatch,
+# StrengthWatchUITests, StrengthWidgets, StrengthWatchWidgets) and two shared schemes
+# (StrengthApp, StrengthWatch).
 xcodebuild -list -project StrengthApp.xcodeproj
 
 Every command below reuses one shared derived-data path, `.build/DerivedData` (defined by

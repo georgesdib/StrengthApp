@@ -197,7 +197,7 @@ final class PlanSuggestionTests: XCTestCase {
             issuedPlanID: "plan-1",
             client: client,
             session: { self.session },
-            refresh: { refreshFlag.value = true }
+            refresh: { refreshFlag.value = true; return .success }
         )
 
         model.consent = true
@@ -243,7 +243,7 @@ final class PlanSuggestionTests: XCTestCase {
             issuedPlanID: "plan-1",
             client: client,
             session: { self.session },
-            refresh: {}
+            refresh: { .success }
         )
 
         model.prompt = "Use fewer sets."
@@ -269,7 +269,7 @@ final class PlanSuggestionTests: XCTestCase {
             issuedPlanID: "plan-1",
             client: client,
             session: { self.session },
-            refresh: {}
+            refresh: { .success }
         )
 
         model.consent = true
@@ -303,7 +303,7 @@ final class PlanSuggestionTests: XCTestCase {
             issuedPlanID: "plan-1",
             client: client,
             session: { self.session },
-            refresh: { refreshFlag.value = true }
+            refresh: { refreshFlag.value = true; return .success }
         )
 
         model.consent = true
@@ -313,6 +313,137 @@ final class PlanSuggestionTests: XCTestCase {
         XCTAssertFalse(accepted)
         XCTAssertTrue(refreshFlag.value)
         XCTAssertEqual(model.errorMessage, "a newer issued plan replaced this one")
+    }
+
+    private func isolatedDefaults() -> UserDefaults {
+        let suite = "plan-suggestion-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return defaults
+    }
+
+    func testTransportFailureRetriesWithSameKeyAndReconciles() async throws {
+        let plan = try planFixture()
+        let responseData = try suggestionPayload(
+            reply: "Fewer sets it is.",
+            operations: operations,
+            proposal: proposalPayload(plan: plan)
+        )
+        let amendData = Data("""
+        {"issued_plan_id":"plan-2","execution_id":"execution-2",
+         "amended_from_issued_plan_id":"plan-1",
+         "plan_expires_at":"2026-11-07T17:00:00+00:00","changes":[]}
+        """.utf8)
+        var amendAttempts = 0
+        let transport = StubTransport { request in
+            if request.url?.path == "/api/ios/v1/plans/amend" {
+                amendAttempts += 1
+                if amendAttempts == 1 {
+                    throw APIError.transport("timed out")
+                }
+                return (200, amendData)
+            }
+            return (200, responseData)
+        }
+        let client = IOSAPIClient(transport: transport)
+        let refreshFlag = RefreshFlag()
+        let defaults = isolatedDefaults()
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: { refreshFlag.value = true; return .success },
+            defaults: defaults
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        let first = await model.accept()
+        XCTAssertFalse(first)
+        XCTAssertTrue(model.amendOutcomeUnknown)
+        XCTAssertTrue(refreshFlag.value, "ambiguous failure must refresh to reconcile")
+        XCTAssertNotNil(defaults.string(forKey: "planSuggestion.amendKey.plan-1"))
+
+        let second = await model.accept()
+        XCTAssertTrue(second)
+        let amendKeys = transport.requests
+            .filter { $0.url?.path == "/api/ios/v1/plans/amend" }
+            .map { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        XCTAssertEqual(amendKeys.count, 2)
+        XCTAssertNotNil(amendKeys[0])
+        XCTAssertEqual(amendKeys[0], amendKeys[1], "retry must reuse the same key")
+        XCTAssertNil(defaults.string(forKey: "planSuggestion.amendKey.plan-1"))
+    }
+
+    func testRefreshFailureAfterAmendIsSurfacedNotSuccess() async throws {
+        let plan = try planFixture()
+        let responseData = try suggestionPayload(
+            reply: "Fewer sets it is.",
+            operations: operations,
+            proposal: proposalPayload(plan: plan)
+        )
+        let amendData = Data("""
+        {"issued_plan_id":"plan-2","execution_id":"execution-2",
+         "amended_from_issued_plan_id":"plan-1",
+         "plan_expires_at":"2026-11-07T17:00:00+00:00","changes":[]}
+        """.utf8)
+        let transport = StubTransport { request in
+            request.url?.path == "/api/ios/v1/plans/amend"
+                ? (200, amendData) : (200, responseData)
+        }
+        let client = IOSAPIClient(transport: transport)
+        var refreshAttempts = 0
+        let defaults = isolatedDefaults()
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: {
+                refreshAttempts += 1
+                return refreshAttempts == 1 ? .failure("offline") : .success
+            },
+            defaults: defaults
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        let first = await model.accept()
+        XCTAssertFalse(first, "refresh failure must not report success")
+        XCTAssertTrue(model.errorMessage?.contains("applied") ?? false)
+        XCTAssertNotNil(defaults.string(forKey: "planSuggestion.amendKey.plan-1"))
+
+        let second = await model.accept()
+        XCTAssertTrue(second)
+        let amendKeys = transport.requests
+            .filter { $0.url?.path == "/api/ios/v1/plans/amend" }
+            .map { $0.value(forHTTPHeaderField: "Idempotency-Key") }
+        XCTAssertEqual(amendKeys.count, 2)
+        XCTAssertEqual(amendKeys[0], amendKeys[1])
+        XCTAssertNil(defaults.string(forKey: "planSuggestion.amendKey.plan-1"))
+    }
+
+    func testPersistedKeySurvivesRelaunchAndReconciles() async throws {
+        let defaults = isolatedDefaults()
+        defaults.set("persisted-key", forKey: "planSuggestion.amendKey.plan-1")
+        let transport = StubTransport { _ in (200, Data()) }
+        let client = IOSAPIClient(transport: transport)
+        let refreshFlag = RefreshFlag()
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: { refreshFlag.value = true; return .success },
+            defaults: defaults
+        )
+
+        XCTAssertTrue(model.amendOutcomeUnknown)
+        await model.reconcileUnreconciledAmendment()
+        XCTAssertTrue(refreshFlag.value)
+        XCTAssertFalse(model.amendOutcomeUnknown)
+        XCTAssertNil(defaults.string(forKey: "planSuggestion.amendKey.plan-1"))
+        XCTAssertNotNil(model.errorMessage)
     }
 
     func testProposalOnlyWarningsAreShownOnce() async throws {
@@ -333,7 +464,7 @@ final class PlanSuggestionTests: XCTestCase {
             issuedPlanID: "plan-1",
             client: client,
             session: { self.session },
-            refresh: {}
+            refresh: { .success }
         )
 
         model.consent = true
@@ -360,7 +491,7 @@ final class PlanSuggestionTests: XCTestCase {
             issuedPlanID: "plan-1",
             client: client,
             session: { self.session },
-            refresh: { refreshFlag.value = true }
+            refresh: { refreshFlag.value = true; return .success }
         )
 
         model.consent = true
@@ -387,7 +518,7 @@ final class PlanSuggestionTests: XCTestCase {
             issuedPlanID: "plan-1",
             client: client,
             session: { self.session },
-            refresh: { refreshFlag.value = true }
+            refresh: { refreshFlag.value = true; return .success }
         )
 
         model.consent = true

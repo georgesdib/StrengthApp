@@ -39,20 +39,70 @@ final class PlanSuggestionModel: ObservableObject {
 
     private let client: IOSAPIClient
     private let session: @MainActor () -> IOSSession?
-    private let refresh: @MainActor () async -> Void
+    private let refresh: @MainActor () async -> AppModel.RefreshOutcome
+    private let defaults: UserDefaults
     private var operations: [JSONValue] = []
     private var amendKey: String?
+    /// True when an amend attempt's outcome is unknown (transport failure) or a previous
+    /// sheet/app launch left a persisted key behind. The key is kept until a refresh
+    /// reconciles the plan, so a retry replays the same amendment instead of applying
+    /// the change twice.
+    private(set) var amendOutcomeUnknown = false
 
     init(
         issuedPlanID: String,
         client: IOSAPIClient,
         session: @escaping @MainActor () -> IOSSession?,
-        refresh: @escaping @MainActor () async -> Void
+        refresh: @escaping @MainActor () async -> AppModel.RefreshOutcome,
+        defaults: UserDefaults = .standard
     ) {
         self.issuedPlanID = issuedPlanID
         self.client = client
         self.session = session
         self.refresh = refresh
+        self.defaults = defaults
+        // A key persisted by an earlier sheet or app launch means an amend may have
+        // committed without this device seeing the result.
+        if let persisted = defaults.string(forKey: Self.amendKeyDefaultsKey(issuedPlanID)) {
+            amendKey = persisted
+            amendOutcomeUnknown = true
+        }
+    }
+
+    private static func amendKeyDefaultsKey(_ issuedPlanID: String) -> String {
+        "planSuggestion.amendKey.\(issuedPlanID)"
+    }
+
+    private func persistAmendKey(_ key: String?) {
+        let defaultsKey = Self.amendKeyDefaultsKey(issuedPlanID)
+        if let key {
+            defaults.set(key, forKey: defaultsKey)
+        } else {
+            defaults.removeObject(forKey: defaultsKey)
+        }
+    }
+
+    private func clearAmendKey() {
+        amendKey = nil
+        amendOutcomeUnknown = false
+        persistAmendKey(nil)
+    }
+
+    /// Reconciles an amend left unreconciled by an earlier sheet or app launch: refresh
+    /// so the preview shows the server's current plan, then drop the persisted key. The
+    /// proposal that produced it is gone, so nothing can re-apply it; if it committed,
+    /// the refreshed preview already shows the amended plan.
+    func reconcileUnreconciledAmendment() async {
+        guard amendOutcomeUnknown, proposal == nil, !isApplying else { return }
+        let outcome = await refresh()
+        if outcome.succeeded {
+            clearAmendKey()
+            errorMessage = "A previous plan change may have been applied; "
+                + "the plan has been refreshed. Close and reopen to ask again."
+        } else {
+            errorMessage = "A previous plan change may have been applied, but refreshing "
+                + "failed: \(outcome.message ?? "unknown error")"
+        }
     }
 
     var canAsk: Bool {
@@ -102,7 +152,10 @@ final class PlanSuggestionModel: ObservableObject {
             }
             warnings = mergedWarnings
             modelLabel = response.model
-            amendKey = nil
+            // A successful suggest against this plan proves any earlier ambiguous amend
+            // did not commit (a committed amend would have superseded this plan and the
+            // suggest would have been refused), so its key can be dropped.
+            clearAmendKey()
             if let errorCode = response.errorCode {
                 // The server validated the model's operations and refused them; the
                 // refusal message arrives as the sole warning. Surface it as the error
@@ -112,13 +165,16 @@ final class PlanSuggestionModel: ObservableObject {
                     ?? "The server could not apply that suggestion."
                 warnings = Array(mergedWarnings.dropFirst())
                 operations = []
-                if Self.isPlanChangedCode(errorCode) { await refresh() }
+                if Self.isPlanChangedCode(errorCode) { _ = await refresh() }
             } else if response.proposal == nil, mergedWarnings.isEmpty {
                 errorMessage = "The model proposed no change. Try asking a different way."
             }
         } catch {
             errorMessage = Self.message(for: error)
-            if Self.isPlanChanged(error) { await refresh() }
+            if Self.isPlanChanged(error) {
+                clearAmendKey()
+                _ = await refresh()
+            }
         }
     }
 
@@ -129,7 +185,9 @@ final class PlanSuggestionModel: ObservableObject {
         operations = []
         warnings = []
         errorMessage = nil
-        amendKey = nil
+        // Keep an unreconciled key: the discarded amendment may already have committed,
+        // and the next sheet must reconcile before asking again.
+        if !amendOutcomeUnknown { clearAmendKey() }
     }
 
     /// Applies the latest proposal, then refreshes the issued plan from the server.
@@ -145,9 +203,12 @@ final class PlanSuggestionModel: ObservableObject {
         errorMessage = nil
         isApplying = true
         defer { isApplying = false }
-        // Keep the same key across retries so a lost response replays the committed plan.
+        // Keep the same key across retries so a lost response replays the committed
+        // plan, and persist it before the call so it survives the sheet being dismissed
+        // or the app being killed mid-apply.
         let key = amendKey ?? UUID().uuidString.lowercased()
         amendKey = key
+        persistAmendKey(key)
         do {
             _ = try await client.amendPlan(
                 issuedPlanId: issuedPlanID,
@@ -155,11 +216,39 @@ final class PlanSuggestionModel: ObservableObject {
                 session: session,
                 idempotencyKey: key
             )
-            await refresh()
+            let outcome = await refresh()
+            guard outcome.succeeded else {
+                // The amendment committed but the preview still shows the old plan.
+                // Stay open and say so; Accept retries with the same key, which the
+                // server replays, then refreshes again.
+                amendOutcomeUnknown = true
+                errorMessage = "The change was applied, but refreshing the plan failed: "
+                    + "\(outcome.message ?? "unknown error") Tap Accept to retry."
+                return false
+            }
+            clearAmendKey()
             return true
         } catch {
-            errorMessage = Self.message(for: error)
-            if Self.isPlanChanged(error) { await refresh() }
+            if Self.isPlanChanged(error) {
+                clearAmendKey()
+                errorMessage = Self.message(for: error)
+                _ = await refresh()
+            } else if Self.isAmbiguous(error) {
+                // The server may have committed before the response was lost. Refresh
+                // to reconcile the preview, and keep the persisted key so a retry
+                // replays this amendment rather than applying the change twice.
+                amendOutcomeUnknown = true
+                let outcome = await refresh()
+                errorMessage = outcome.succeeded
+                    ? "The connection was lost; the change may already have been applied "
+                        + "and the plan has been refreshed. Tap Accept to confirm safely — "
+                        + "it will not apply twice."
+                    : "The connection was lost and the change may already have been "
+                        + "applied, but refreshing failed: "
+                        + "\(outcome.message ?? "unknown error") Tap Accept to retry safely."
+            } else {
+                errorMessage = Self.message(for: error)
+            }
             return false
         }
     }
@@ -169,6 +258,17 @@ final class PlanSuggestionModel: ObservableObject {
             return description
         }
         return error.localizedDescription
+    }
+
+    /// True when the amend may have committed but the response never arrived.
+    private static func isAmbiguous(_ error: Error) -> Bool {
+        guard let api = error as? APIError else { return true }
+        switch api {
+        case .transport, .decoding:
+            return true
+        default:
+            return false
+        }
     }
 
     private static func isPlanChangedCode(_ code: String) -> Bool {

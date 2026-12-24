@@ -36,9 +36,14 @@ struct PlanSuggestionSheet: View {
                 composerSection
             }
             .navigationTitle("Modify with AI")
+            // Dismissing mid-apply would return to a preview whose Start races the
+            // amendment; keep the sheet until the apply settles.
+            .interactiveDismissDisabled(state.isApplying)
+            .task { await state.reconcileUnreconciledAmendment() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
+                        .disabled(state.isApplying)
                 }
             }
         }

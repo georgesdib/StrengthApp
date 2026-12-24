@@ -28,7 +28,8 @@ private func suggestionPayload(
     reply: String,
     operations: [[String: Any]],
     proposal: [String: Any]? = nil,
-    warnings: [String] = []
+    warnings: [String] = [],
+    errorCode: String? = nil
 ) throws -> Data {
     var payload: [String: Any] = [
         "reply": reply,
@@ -38,6 +39,7 @@ private func suggestionPayload(
         "tokens": 12,
     ]
     if let proposal { payload["proposal"] = proposal }
+    if let errorCode { payload["error_code"] = errorCode }
     return try JSONSerialization.data(withJSONObject: payload)
 }
 
@@ -311,5 +313,87 @@ final class PlanSuggestionTests: XCTestCase {
         XCTAssertFalse(accepted)
         XCTAssertTrue(refreshFlag.value)
         XCTAssertEqual(model.errorMessage, "a newer issued plan replaced this one")
+    }
+
+    func testProposalOnlyWarningsAreShownOnce() async throws {
+        let plan = try planFixture()
+        // The warning exists only inside the proposal; the top level repeats a
+        // different one and duplicates the proposal's, which must not double up.
+        var proposal = proposalPayload(plan: plan)
+        proposal["warnings"] = ["Proposal-only warning", "Shared warning"]
+        let responseData = try suggestionPayload(
+            reply: "Fewer sets it is.",
+            operations: operations,
+            proposal: proposal,
+            warnings: ["Shared warning", "Top-level warning"]
+        )
+        let transport = StubTransport { _ in (200, responseData) }
+        let client = IOSAPIClient(transport: transport)
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: {}
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        XCTAssertEqual(
+            model.warnings,
+            ["Shared warning", "Top-level warning", "Proposal-only warning"]
+        )
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testARefusedSuggestionSurfacesTheErrorCodeMessage() async throws {
+        let responseData = try suggestionPayload(
+            reply: "Swapping that exercise.",
+            operations: operations,
+            warnings: ["unknown exercise: mystery_lift"],
+            errorCode: "validation_failed"
+        )
+        let transport = StubTransport { _ in (200, responseData) }
+        let client = IOSAPIClient(transport: transport)
+        let refreshFlag = RefreshFlag()
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: { refreshFlag.value = true }
+        )
+
+        model.consent = true
+        model.prompt = "Swap the squat."
+        await model.ask()
+        XCTAssertNil(model.proposal)
+        XCTAssertFalse(model.canAccept)
+        XCTAssertEqual(model.errorMessage, "unknown exercise: mystery_lift")
+        XCTAssertTrue(model.warnings.isEmpty)
+        XCTAssertFalse(refreshFlag.value)
+    }
+
+    func testAPlanChangedErrorCodeRefreshesThePlan() async throws {
+        let responseData = try suggestionPayload(
+            reply: "Fewer sets it is.",
+            operations: operations,
+            warnings: ["a newer issued plan replaced this one"],
+            errorCode: "plan_superseded"
+        )
+        let transport = StubTransport { _ in (200, responseData) }
+        let client = IOSAPIClient(transport: transport)
+        let refreshFlag = RefreshFlag()
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: { refreshFlag.value = true }
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        XCTAssertEqual(model.errorMessage, "a newer issued plan replaced this one")
+        XCTAssertTrue(refreshFlag.value)
     }
 }

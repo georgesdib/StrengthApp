@@ -207,6 +207,19 @@ can price are offered when that catalogue is present.
 
 ![Extra work after the plan](docs/images/extra-work.png)
 
+### Modifying the plan with AI
+
+Before a workout starts, **Review workout** offers **Modify with AI…**. Ask the server's configured
+model for a change in words, for example “swap the main lift” or “fewer accessory sets”. The
+server sends the current plan, applicable constraints and suitability to that model only after you
+tick the consent switch; the request and its reply stay in the sheet, and follow-up messages carry
+the conversation. The model proposes changes to exercises, sets, reps and RIR, never loads. The
+sheet shows the proposed changes and a preview of the plan; nothing changes until you tap
+**Accept**. Accept issues a replacement plan, and the next refresh shows it on the phone;
+**Discard** leaves the plan as it was. The feature needs the server, so it is unavailable offline.
+A plan that has already started cannot be changed. Loads, sets and constraint checks remain the
+server's.
+
 ### Set controls
 
 - **Start set** records when you began the set.

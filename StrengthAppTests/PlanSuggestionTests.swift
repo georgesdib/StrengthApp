@@ -1,0 +1,315 @@
+import XCTest
+
+@testable import StrengthApp
+import StrengthCore
+
+/// Captures whether the sheet's refresh closure ran.
+@MainActor
+private final class RefreshFlag {
+    var value = false
+}
+
+private func planFixture() throws -> [String: Any] {
+    let object = try XCTUnwrap(
+        JSONSerialization.jsonObject(with: Data(Fixtures.plansReady.utf8)) as? [String: Any]
+    )
+    return try XCTUnwrap(object["plan"] as? [String: Any])
+}
+
+private func bodyJSON(_ request: URLRequest) -> [String: Any] {
+    guard let data = request.httpBody,
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        return [:]
+    }
+    return object
+}
+
+private func suggestionPayload(
+    reply: String,
+    operations: [[String: Any]],
+    proposal: [String: Any]? = nil,
+    warnings: [String] = []
+) throws -> Data {
+    var payload: [String: Any] = [
+        "reply": reply,
+        "operations": operations,
+        "warnings": warnings,
+        "model": "test-model",
+        "tokens": 12,
+    ]
+    if let proposal { payload["proposal"] = proposal }
+    return try JSONSerialization.data(withJSONObject: payload)
+}
+
+private func proposalPayload(plan: [String: Any]) -> [String: Any] {
+    [
+        "issued_plan_id": "plan-1",
+        "changes": [[
+            "kind": "edit",
+            "plan_item_index": 0,
+            "exercise_id": "competition_squat",
+        ]],
+        "warnings": ["One warning"],
+        "plan": plan,
+    ]
+}
+
+@MainActor
+final class PlanSuggestionTests: XCTestCase {
+    private let session = IOSSession(
+        baseURL: URL(string: "http://127.0.0.1:8000")!,
+        token: "token-abc",
+        deviceID: "phone-1"
+    )
+
+    private let operations: [[String: Any]] = [[
+        "op": "edit",
+        "plan_item_index": 0,
+        "sets": 2,
+    ]]
+
+    func testSuggestPlanUsesLongTransportDecodesProposalAndDoesNotJournal() async throws {
+        let plan = try planFixture()
+        let responseData = try suggestionPayload(
+            reply: "Fewer sets it is.",
+            operations: operations,
+            proposal: proposalPayload(plan: plan),
+            warnings: ["One warning"]
+        )
+        let short = StubTransport { _ in
+            XCTFail("The suggestion must use the long transport")
+            return (500, Data())
+        }
+        let long = StubTransport { request in
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/plans/suggest")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(
+                request.value(forHTTPHeaderField: "Authorization"),
+                "Bearer token-abc"
+            )
+            let json = bodyJSON(request)
+            XCTAssertEqual(json["issued_plan_id"] as? String, "plan-1")
+            XCTAssertEqual(json["health_consent"] as? Bool, true)
+            let messages = json["messages"] as? [[String: Any]]
+            XCTAssertEqual(messages?.count, 2)
+            XCTAssertEqual(messages?.first?["role"] as? String, "user")
+            XCTAssertEqual(messages?.last?["role"] as? String, "assistant")
+            return (200, responseData)
+        }
+        let journal = MutationJournal(
+            fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("plan-suggestion-\(UUID().uuidString).json")
+        )
+        let client = IOSAPIClient(transport: short, journal: journal, longTransport: long)
+
+        let response = try await client.suggestPlan(
+            issuedPlanId: "plan-1",
+            messages: [
+                PlanSuggestionMessage(role: "user", content: "Fewer sets"),
+                PlanSuggestionMessage(role: "assistant", content: "Removed one."),
+            ],
+            healthConsent: true,
+            session: session
+        )
+
+        XCTAssertEqual(response.reply, "Fewer sets it is.")
+        XCTAssertEqual(response.operations.count, 1)
+        XCTAssertEqual(response.proposal?.changes.first?.kind, "edit")
+        XCTAssertEqual(response.proposal?.changes.first?.exerciseId, "competition_squat")
+        XCTAssertEqual(response.proposal?.plan.items.first?.exerciseId, "competition_squat")
+        XCTAssertEqual(response.warnings, ["One warning"])
+        XCTAssertEqual(response.model, "test-model")
+        XCTAssertEqual(response.tokens, 12)
+        XCTAssertEqual(long.requests.count, 1)
+        XCTAssertTrue(short.requests.isEmpty)
+        XCTAssertTrue(journal.all(for: "phone-1", serverURL: session.baseURL.absoluteString).isEmpty)
+    }
+
+    func testAmendPlanPostsOperationsWithTheKeyAndDoesNotJournal() async throws {
+        let transport = StubTransport { request in
+            XCTAssertEqual(request.url?.path, "/api/ios/v1/plans/amend")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Idempotency-Key"), "amend-key")
+            XCTAssertEqual(request.timeoutInterval, 60)
+            let json = bodyJSON(request)
+            XCTAssertEqual(json["issued_plan_id"] as? String, "plan-1")
+            let items = json["items"] as? [[String: Any]]
+            XCTAssertEqual(items?.count, 1)
+            XCTAssertEqual(items?.first?["op"] as? String, "edit")
+            XCTAssertEqual(items?.first?["sets"] as? Int, 2)
+            return (200, Data("""
+            {"issued_plan_id":"plan-2","execution_id":"execution-2",
+             "amended_from_issued_plan_id":"plan-1",
+             "plan_expires_at":"2026-11-07T17:00:00+00:00","changes":[]}
+            """.utf8))
+        }
+        let journal = MutationJournal(
+            fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("plan-amend-\(UUID().uuidString).json")
+        )
+        let client = IOSAPIClient(transport: transport, journal: journal)
+        let operations: [JSONValue] = [.object([
+            "op": .string("edit"),
+            "plan_item_index": .number(0),
+            "sets": .number(2),
+        ])]
+
+        let response = try await client.amendPlan(
+            issuedPlanId: "plan-1",
+            operations: operations,
+            session: session,
+            idempotencyKey: "amend-key"
+        )
+
+        XCTAssertEqual(response.issuedPlanId, "plan-2")
+        XCTAssertEqual(response.amendedFromIssuedPlanId, "plan-1")
+        XCTAssertTrue(journal.all(for: "phone-1", serverURL: session.baseURL.absoluteString).isEmpty)
+    }
+
+    func testConversationCarriesFollowUpsAndAcceptRefreshesThePlan() async throws {
+        let plan = try planFixture()
+        let responseData = try suggestionPayload(
+            reply: "Fewer sets it is.",
+            operations: operations,
+            proposal: proposalPayload(plan: plan)
+        )
+        let amendData = Data("""
+        {"issued_plan_id":"plan-2","execution_id":"execution-2",
+         "amended_from_issued_plan_id":"plan-1",
+         "plan_expires_at":"2026-11-07T17:00:00+00:00","changes":[]}
+        """.utf8)
+        let transport = StubTransport { request in
+            switch request.url?.path {
+            case "/api/ios/v1/plans/suggest":
+                return (200, responseData)
+            case "/api/ios/v1/plans/amend":
+                return (200, amendData)
+            default:
+                XCTFail("Unexpected path \(request.url?.path ?? "")")
+                return (500, Data())
+            }
+        }
+        let client = IOSAPIClient(transport: transport)
+        let refreshFlag = RefreshFlag()
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: { refreshFlag.value = true }
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        XCTAssertEqual(model.turns.map(\.role), [.user, .assistant])
+        XCTAssertEqual(model.turns.map(\.content), ["Use fewer sets.", "Fewer sets it is."])
+        XCTAssertNotNil(model.proposal)
+        XCTAssertTrue(model.canAccept)
+
+        model.prompt = "Make it one set fewer still."
+        await model.ask()
+        XCTAssertEqual(model.turns.count, 4)
+        let suggestions = transport.requests.filter {
+            $0.url?.path == "/api/ios/v1/plans/suggest"
+        }
+        XCTAssertEqual(suggestions.count, 2)
+        let followUp = bodyJSON(suggestions[1])
+        let messages = followUp["messages"] as? [[String: Any]]
+        XCTAssertEqual(messages?.count, 3)
+        XCTAssertEqual(messages?[0]["role"] as? String, "user")
+        XCTAssertEqual(messages?[1]["role"] as? String, "assistant")
+        XCTAssertEqual(messages?[1]["content"] as? String, "Fewer sets it is.")
+        XCTAssertEqual(messages?[2]["role"] as? String, "user")
+        XCTAssertEqual(messages?[2]["content"] as? String, "Make it one set fewer still.")
+
+        let accepted = await model.accept()
+        XCTAssertTrue(accepted)
+        XCTAssertTrue(refreshFlag.value)
+        let amend = try XCTUnwrap(transport.requests.last)
+        XCTAssertEqual(amend.url?.path, "/api/ios/v1/plans/amend")
+        XCTAssertFalse(amend.value(forHTTPHeaderField: "Idempotency-Key")?.isEmpty ?? true)
+        XCTAssertEqual(bodyJSON(amend)["issued_plan_id"] as? String, "plan-1")
+    }
+
+    func testAskNeedsConsentAndANonEmptyPrompt() async throws {
+        let transport = StubTransport { _ in
+            XCTFail("No request should be sent without consent")
+            return (500, Data())
+        }
+        let client = IOSAPIClient(transport: transport)
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: {}
+        )
+
+        model.prompt = "Use fewer sets."
+        XCTAssertFalse(model.canAsk)
+        await model.ask()
+        XCTAssertTrue(transport.requests.isEmpty)
+
+        model.consent = true
+        model.prompt = "   "
+        XCTAssertFalse(model.canAsk)
+    }
+
+    func testDiscardClearsTheProposalButKeepsTheConversation() async throws {
+        let plan = try planFixture()
+        let responseData = try suggestionPayload(
+            reply: "Fewer sets it is.",
+            operations: operations,
+            proposal: proposalPayload(plan: plan)
+        )
+        let transport = StubTransport { _ in (200, responseData) }
+        let client = IOSAPIClient(transport: transport)
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: {}
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        XCTAssertNotNil(model.proposal)
+        model.discard()
+        XCTAssertNil(model.proposal)
+        XCTAssertEqual(model.turns.count, 2)
+    }
+
+    func testAnAmendRefusalRefreshesThePlanAndStaysOpen() async throws {
+        let plan = try planFixture()
+        let responseData = try suggestionPayload(
+            reply: "Fewer sets it is.",
+            operations: operations,
+            proposal: proposalPayload(plan: plan)
+        )
+        let refusal = Data("""
+        {"error":"a newer issued plan replaced this one","code":"plan_superseded"}
+        """.utf8)
+        let transport = StubTransport { request in
+            if request.url?.path == "/api/ios/v1/plans/amend" {
+                return (410, refusal)
+            }
+            return (200, responseData)
+        }
+        let client = IOSAPIClient(transport: transport)
+        let refreshFlag = RefreshFlag()
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: { refreshFlag.value = true }
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        let accepted = await model.accept()
+        XCTAssertFalse(accepted)
+        XCTAssertTrue(refreshFlag.value)
+        XCTAssertEqual(model.errorMessage, "a newer issued plan replaced this one")
+    }
+}

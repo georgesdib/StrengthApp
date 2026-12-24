@@ -971,6 +971,59 @@ public final class IOSAPIClient {
         try await get(path: "api/ios/v1/plans/current", query: [], session: session)
     }
 
+    /// Asks the server's configured LLM for a plan-suggestion preview.
+    ///
+    /// The server owns the plan, constraints and suitability facts, so the request carries only
+    /// the conversation and the explicit consent flag. The call is not journaled: the feature is
+    /// server-required, and a lost response leaves the plan untouched.
+    public func suggestPlan(
+        issuedPlanId: String,
+        messages: [PlanSuggestionMessage],
+        healthConsent: Bool,
+        session: IOSSession
+    ) async throws -> PlanSuggestionResponse {
+        let body = PlanSuggestionRequest(
+            issuedPlanId: issuedPlanId,
+            messages: messages,
+            healthConsent: healthConsent
+        )
+        return try await post(
+            path: "api/ios/v1/plans/suggest",
+            body: body,
+            kind: .explain,
+            targetId: issuedPlanId,
+            session: session,
+            idempotencyKey: UUID().uuidString.lowercased(),
+            journaling: false,
+            timeout: 60,
+            useLongTransport: true
+        )
+    }
+
+    /// Applies the operations from one accepted suggestion, issuing a replacement plan.
+    ///
+    /// Not journaled: the caller keeps the idempotency key for a retry after an ambiguous
+    /// response, and refreshes `plans/current` to reconcile rather than replaying offline.
+    public func amendPlan(
+        issuedPlanId: String,
+        operations: [JSONValue],
+        session: IOSSession,
+        idempotencyKey: String
+    ) async throws -> PlanAmendmentResponse {
+        let body = PlanAmendmentRequest(issuedPlanId: issuedPlanId, items: operations)
+        return try await post(
+            path: "api/ios/v1/plans/amend",
+            body: body,
+            kind: .prescription,
+            targetId: issuedPlanId,
+            session: session,
+            idempotencyKey: idempotencyKey,
+            journaling: false,
+            timeout: 60,
+            useLongTransport: true
+        )
+    }
+
     public func startWorkout(
         issuedPlanId: String,
         executionId: String? = nil,
@@ -1798,7 +1851,9 @@ public final class IOSAPIClient {
         session: IOSSession,
         idempotencyKey: String,
         journaling: Bool = true,
-        preservedPairingDeviceId: String? = nil
+        preservedPairingDeviceId: String? = nil,
+        timeout: TimeInterval = 10,
+        useLongTransport: Bool = false
     ) async throws -> T {
         let bodyData = try encoder.encode(body)
         return try await send(
@@ -1809,7 +1864,9 @@ public final class IOSAPIClient {
             session: session,
             idempotencyKey: idempotencyKey,
             journaling: journaling,
-            preservedPairingDeviceId: preservedPairingDeviceId
+            preservedPairingDeviceId: preservedPairingDeviceId,
+            timeout: timeout,
+            useLongTransport: useLongTransport
         )
     }
 
@@ -1821,7 +1878,9 @@ public final class IOSAPIClient {
         session: IOSSession,
         idempotencyKey: String,
         journaling: Bool = true,
-        preservedPairingDeviceId: String? = nil
+        preservedPairingDeviceId: String? = nil,
+        timeout: TimeInterval = 10,
+        useLongTransport: Bool = false
     ) async throws -> T {
         let entry = PendingMutation(
             operationId: idempotencyKey,
@@ -1847,9 +1906,12 @@ public final class IOSAPIClient {
                 bodyData: bodyData,
                 session: session,
                 idempotencyKey: idempotencyKey,
-                preservedPairingDeviceId: preservedPairingDeviceId
+                preservedPairingDeviceId: preservedPairingDeviceId,
+                timeout: timeout
             )
-            let (data, response) = try await performNoRetry(request)
+            let (data, response) = try await performNoRetry(
+                request, useLongTransport: useLongTransport
+            )
             try validate(response, data: data)
             // 2xx is definitive success; remove before decoding so a decode failure cannot
             // cause the original mutation to be replayed after it already committed.
@@ -1868,13 +1930,14 @@ public final class IOSAPIClient {
         bodyData: Data,
         session: IOSSession,
         idempotencyKey: String,
-        preservedPairingDeviceId: String? = nil
+        preservedPairingDeviceId: String? = nil,
+        timeout: TimeInterval = 10
     ) throws -> URLRequest {
         var request = URLRequest(
             url: try url(path: path, query: [], baseURL: session.baseURL)
         )
         request.httpMethod = "POST"
-        request.timeoutInterval = 10
+        request.timeoutInterval = timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -1949,9 +2012,12 @@ public final class IOSAPIClient {
         }
     }
 
-    private func performNoRetry(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func performNoRetry(
+        _ request: URLRequest, useLongTransport: Bool = false
+    ) async throws -> (Data, HTTPURLResponse) {
         do {
-            return try await transport.data(for: request)
+            let activeTransport = useLongTransport ? longTransport : transport
+            return try await activeTransport.data(for: request)
         } catch let failure as TransportFailure {
             throw APIError.transport(failure.message)
         } catch let error as URLError {

@@ -19,6 +19,7 @@ struct PrescriptionPreviewView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var startKey = UUID().uuidString.lowercased()
     @State private var localError: String?
+    @State private var suggestionTarget: PlanSuggestionTarget?
 
     private var issued: IssuedPlanResponse? {
         if case .issued(let issued) = model.prescriptionState {
@@ -46,6 +47,9 @@ struct PrescriptionPreviewView: View {
                     Button("Close") { dismiss() }
                 }
             }
+            .sheet(item: $suggestionTarget) { target in
+                PlanSuggestionSheet(model: model, issuedPlanID: target.id)
+            }
         }
     }
 
@@ -61,6 +65,7 @@ struct PrescriptionPreviewView: View {
             constraintsSection(issued)
             modificationSection(issued)
             warningsSection(issued)
+            suggestionSection(issued)
             errorSection
             startSection(issued)
         }
@@ -258,6 +263,29 @@ struct PrescriptionPreviewView: View {
                     Label(warning, systemImage: "exclamationmark.triangle")
                         .font(.footnote)
                 }
+            }
+        }
+    }
+
+    /// Entry to the server-side AI amendment. The server only amends a live, unstarted plan.
+    @ViewBuilder
+    private func suggestionSection(_ issued: IssuedPlanResponse) -> some View {
+        Section("AI") {
+            Button {
+                suggestionTarget = PlanSuggestionTarget(id: issued.issuedPlanId)
+            } label: {
+                Label("Modify with AI…", systemImage: "sparkles")
+            }
+            .accessibilityIdentifier("preview-ai-suggest")
+            .disabled(model.isSaving || offline.isOffline || offline.hasPendingCapture)
+            if offline.isOffline {
+                Text("Changing the plan needs the server.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if offline.hasPendingCapture {
+                Text("Resolve the pending capture before changing the plan.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }

@@ -186,6 +186,36 @@ normal substitution mutation records the choice.
   DeepSeek gets the same message with a `choose_exercise` tool whose `exercise_id` is required;
   a JSON or plain-text reply is accepted only as a fallback.
 
+## 6. Server plan-suggestion conversation
+
+**Review workout** offers **Modify with AI…** for a ready, unstarted plan. The conversation runs
+on the phone; the model runs on the server with the server's configured LLM (not the phone's
+Chat model choice). The server owns the plan, constraints, suitability and every load.
+
+**What the model receives.** The current plan items, minimised constraints and suitability facts,
+the allowed taxonomy exercise ids, and the athlete's messages. The phone sends only the plan id,
+the conversation (the server keeps the last 10 messages, 4,000 characters each) and
+`health_consent: true` after the athlete ticks the consent switch. Prompt and schema validation:
+`strength_coach/intelligence/model/plan_suggestion.py`.
+
+**How it is decided.**
+
+- **Routes:** the paired `POST /api/ios/v1/plans/suggest` returns `reply`, the schema-checked
+  `operations` and a server-validated `proposal` (plan, changes, warnings) without writing;
+  `POST /api/ios/v1/plans/amend` applies accepted operations and issues a replacement plan with
+  an idempotency key. Both are phone-only and scoped to the authenticated pairing's plan; a
+  watch or another pairing gets `403 watch_read_only` / `404 plan_not_found`.
+- **Consent:** the sheet's toggle sends the plan and constraint facts to the configured LLM.
+  Training chat's plan consent is separate; this sheet always asks explicitly.
+- **Conversation:** every Ask appends the athlete's message and the assistant reply, and sends
+  the recent transcript. The latest proposal replaces the earlier one; the server re-reads the
+  current plan on every turn.
+- **Apply:** Accept sends the proposal's operations to `amend`, then the app refreshes
+  `plans/current`. Discard clears the proposal and leaves the plan unchanged. A null proposal or
+  constraint veto shows the server's warnings and cannot be accepted.
+- **Offline:** the feature needs the server; no request is journaled, and the entry is disabled
+  offline. A plan that has started or been consumed cannot be amended.
+
 ## Where the code lives
 
 - Reminder prompt, facts, composer and fallback:
@@ -200,6 +230,11 @@ normal substitution mutation records the choice.
 - Exercise substitution prompt, candidates and choosers:
   [`ExerciseChoice.swift`](../../StrengthCore/Sources/StrengthIntelligence/ExerciseChoice.swift),
   [`ActiveWorkoutView.swift`](../../StrengthApp/Features/Workout/ActiveWorkoutView.swift).
+- Plan-suggestion conversation, sheet and client calls:
+  [`PlanSuggestionModels.swift`](../../StrengthCore/Sources/StrengthCore/Models/PlanSuggestionModels.swift),
+  [`PlanSuggestionModel.swift`](../../StrengthApp/Core/PlanSuggestionModel.swift),
+  [`PlanSuggestionSheet.swift`](../../StrengthApp/Features/Prescription/PlanSuggestionSheet.swift),
+  [`IOSAPIClient.swift`](../../StrengthCore/Sources/StrengthCore/Networking/IOSAPIClient.swift).
 - Consent, model choice, fingerprint and the longevity read:
   [`AppModel.swift`](../../StrengthApp/Core/AppModel.swift).
 - Cardio formatting:

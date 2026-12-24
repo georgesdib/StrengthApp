@@ -2105,6 +2105,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         return try await client.planState(session: session)
     }
 
+    /// Read-only services for the pre-workout plan-suggestion sheet.
+    var planSuggestionClient: IOSAPIClient { client }
+    var planSuggestionSession: IOSSession? { session }
+
     private func runRefreshLoop() async {
         var last = RefreshOutcome.failure("Refresh did not complete.")
         while refreshPending {

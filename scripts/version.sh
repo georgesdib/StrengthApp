@@ -19,7 +19,7 @@ Usage: scripts/version.sh [--print] [repo-root]
        scripts/version.sh --bump X.Y [repo-root]
 
   --print  print the current marketing version (default)
-  --check  validate the three bundle versions, the build-number default and the tag at HEAD
+  --check  validate the four bundle versions, the build-number default and the tag at HEAD
   --bump   raise MARKETING_VERSION to X.Y on the four bundle targets; needs a clean
            development tree and no tag at HEAD
 EOF

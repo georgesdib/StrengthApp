@@ -94,10 +94,26 @@ final class PlanSuggestionModel: ObservableObject {
             prompt = ""
             operations = response.operations
             proposal = response.proposal
-            warnings = response.warnings
+            // Warnings can arrive top-level, inside the proposal, or both; show each once.
+            var mergedWarnings: [String] = []
+            for warning in response.warnings + (response.proposal?.warnings ?? [])
+            where !mergedWarnings.contains(warning) {
+                mergedWarnings.append(warning)
+            }
+            warnings = mergedWarnings
             modelLabel = response.model
             amendKey = nil
-            if response.proposal == nil, response.warnings.isEmpty {
+            if let errorCode = response.errorCode {
+                // The server validated the model's operations and refused them; the
+                // refusal message arrives as the sole warning. Surface it as the error
+                // it is, drop the unusable operations, and refresh when the plan itself
+                // has moved on so the preview stops showing a superseded plan.
+                errorMessage = mergedWarnings.first
+                    ?? "The server could not apply that suggestion."
+                warnings = Array(mergedWarnings.dropFirst())
+                operations = []
+                if Self.isPlanChangedCode(errorCode) { await refresh() }
+            } else if response.proposal == nil, mergedWarnings.isEmpty {
                 errorMessage = "The model proposed no change. Try asking a different way."
             }
         } catch {
@@ -155,14 +171,17 @@ final class PlanSuggestionModel: ObservableObject {
         return error.localizedDescription
     }
 
+    private static func isPlanChangedCode(_ code: String) -> Bool {
+        ["plan_not_found", "plan_not_ready", "plan_invalidated",
+         "plan_superseded", "plan_consumed", "plan_expired",
+         "plan_changed"].contains(code)
+    }
+
     private static func isPlanChanged(_ error: Error) -> Bool {
         guard let api = error as? APIError else { return false }
         switch api {
         case .server(let status, let code, _, _, _):
-            return [404, 409, 410].contains(status)
-                || ["plan_not_found", "plan_not_ready", "plan_invalidated",
-                    "plan_superseded", "plan_consumed", "plan_expired",
-                    "plan_changed"].contains(code)
+            return [404, 409, 410].contains(status) || isPlanChangedCode(code)
         case .http(let status, _, _):
             return [404, 409, 410].contains(status)
         default:

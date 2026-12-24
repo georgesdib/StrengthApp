@@ -144,20 +144,36 @@ final class PlanSuggestionModel: ObservableObject {
             prompt = ""
             operations = response.operations
             proposal = response.proposal
-            warnings = response.warnings
+            // Warnings can arrive top-level, inside the proposal, or both; show each once.
+            var mergedWarnings: [String] = []
+            for warning in response.warnings + (response.proposal?.warnings ?? [])
+            where !mergedWarnings.contains(warning) {
+                mergedWarnings.append(warning)
+            }
+            warnings = mergedWarnings
             modelLabel = response.model
             // A successful suggest against this plan proves any earlier ambiguous amend
             // did not commit (a committed amend would have superseded this plan and the
             // suggest would have been refused), so its key can be dropped.
             clearAmendKey()
-            if response.proposal == nil, response.warnings.isEmpty {
+            if let errorCode = response.errorCode {
+                // The server validated the model's operations and refused them; the
+                // refusal message arrives as the sole warning. Surface it as the error
+                // it is, drop the unusable operations, and refresh when the plan itself
+                // has moved on so the preview stops showing a superseded plan.
+                errorMessage = mergedWarnings.first
+                    ?? "The server could not apply that suggestion."
+                warnings = Array(mergedWarnings.dropFirst())
+                operations = []
+                if Self.isPlanChangedCode(errorCode) { _ = await refresh() }
+            } else if response.proposal == nil, mergedWarnings.isEmpty {
                 errorMessage = "The model proposed no change. Try asking a different way."
             }
         } catch {
             errorMessage = Self.message(for: error)
             if Self.isPlanChanged(error) {
                 clearAmendKey()
-                await refresh()
+                _ = await refresh()
             }
         }
     }
@@ -216,7 +232,7 @@ final class PlanSuggestionModel: ObservableObject {
             if Self.isPlanChanged(error) {
                 clearAmendKey()
                 errorMessage = Self.message(for: error)
-                await refresh()
+                _ = await refresh()
             } else if Self.isAmbiguous(error) {
                 // The server may have committed before the response was lost. Refresh
                 // to reconcile the preview, and keep the persisted key so a retry
@@ -255,14 +271,17 @@ final class PlanSuggestionModel: ObservableObject {
         }
     }
 
+    private static func isPlanChangedCode(_ code: String) -> Bool {
+        ["plan_not_found", "plan_not_ready", "plan_invalidated",
+         "plan_superseded", "plan_consumed", "plan_expired",
+         "plan_changed"].contains(code)
+    }
+
     private static func isPlanChanged(_ error: Error) -> Bool {
         guard let api = error as? APIError else { return false }
         switch api {
         case .server(let status, let code, _, _, _):
-            return [404, 409, 410].contains(status)
-                || ["plan_not_found", "plan_not_ready", "plan_invalidated",
-                    "plan_superseded", "plan_consumed", "plan_expired",
-                    "plan_changed"].contains(code)
+            return [404, 409, 410].contains(status) || isPlanChangedCode(code)
         case .http(let status, _, _):
             return [404, 409, 410].contains(status)
         default:

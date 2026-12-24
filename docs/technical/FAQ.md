@@ -1,8 +1,9 @@
-# FAQ — model-written text in Today and reminders
+# FAQ — model-written text in Today, reminders and exercise suggestions
 
 This is the client repository's reference for questions about which model is called, what
-prompt it receives, and how the app chooses the message. The server remains authoritative for
-training decisions; the models below only narrate server facts. A question of this kind is
+prompt it receives, and how the app chooses a message or suggestion. The server remains
+authoritative for training decisions; the models below narrate server facts, and the
+substitution chooser only proposes an exercise the athlete confirms. A question of this kind is
 answered here and kept current when the client changes (see `AGENTS.md`).
 
 ## Which nudge is which
@@ -152,6 +153,39 @@ deload safety check, a session in progress, an applied top set, under-target vol
 week's attendance shortfall. It is always bounded to 50 characters for the title and 300 for
 the body, and carries `valid_until` so a later day cannot quote stale wording.
 
+## 5. Exercise substitution suggestions
+
+The **Describe the replacement** field in the substitution sheet asks the configured model to
+pick one exercise from a list the phone builds. The server remains authoritative for the slot's
+sets, loads and progression: the model proposes only an id, the athlete confirms it, and the
+normal substitution mutation records the choice.
+
+**What the model receives.**
+
+- The exercise being replaced (id, display name, movement pattern), the athlete's request
+  (trimmed to 500 characters), and every candidate (id, display name, pattern). The candidates
+  exclude the exercise being replaced and, when the plan ships a load catalogue, every exercise
+  the catalogue cannot price.
+- No other training facts. The model is told to reason about equipment and muscles from its own
+  knowledge, because the exercise taxonomy has no equipment field.
+
+**How it is decided.**
+
+- **Model:** the Chat model picker, exactly as for chat and the Today summary. There is no
+  silent fallback: a missing DeepSeek key or an unavailable on-device model shows the reason and
+  leaves the manual list usable.
+- **Consent:** DeepSeek receives the request and candidate list only when the athlete asks; the
+  sheet says so in its footer. The on-device path sends nothing off the phone and needs no server
+  connection.
+- **Validation:** both paths accept only an id that was in the candidate list. DeepSeek is asked
+  once more when no offered id comes back, then the sheet shows the failure. The confirmed
+  exercise goes through the normal substitution mutation, including the shipped load catalogue
+  and the offline journal; the phone still never computes a load.
+- **Prompt:** `ExerciseChoicePrompt.instructions` plus the replaced exercise, the request and the
+  candidate list. The on-device model returns the guided `GeneratedExerciseChoice.exerciseId`.
+  DeepSeek gets the same message with a `choose_exercise` tool whose `exercise_id` is required;
+  a JSON or plain-text reply is accepted only as a fallback.
+
 ## Where the code lives
 
 - Reminder prompt, facts, composer and fallback:
@@ -163,6 +197,9 @@ the body, and carries `valid_until` so a later day cannot quote stale wording.
   [`TodaySummaryGenerators.swift`](../../StrengthCore/Sources/StrengthIntelligence/TodaySummaryGenerators.swift),
   [`TodaySummaryModel.swift`](../../StrengthApp/Core/TodaySummaryModel.swift),
   [`TodaySummarySection.swift`](../../StrengthApp/Features/Today/TodaySummarySection.swift).
+- Exercise substitution prompt, candidates and choosers:
+  [`ExerciseChoice.swift`](../../StrengthCore/Sources/StrengthIntelligence/ExerciseChoice.swift),
+  [`ActiveWorkoutView.swift`](../../StrengthApp/Features/Workout/ActiveWorkoutView.swift).
 - Consent, model choice, fingerprint and the longevity read:
   [`AppModel.swift`](../../StrengthApp/Core/AppModel.swift).
 - Cardio formatting:

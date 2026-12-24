@@ -193,6 +193,16 @@ and is never replaced by the original exercise's load. The change is applied loc
 server answers; if the phone is offline it stays **Saved on this iPhone** and syncs later. If the
 server rejects it, the row stays visible as **Unresolved** rather than silently reverting.
 
+In the substitute sheet, the **Describe the replacement** field asks the model selected in the
+Chat model picker (on-device or DeepSeek) to choose one exercise for you — for example “a cable
+based alternative” or “something that targets the lower back”. The model picks only from the
+same library the sheet offers, using its own knowledge of each exercise's equipment and muscles;
+the exercise being replaced is passed with the request. You see the suggested exercise and confirm
+it with **Use** before it replaces the slot. The suggestion needs no server connection: the
+library is cached and the on-device model runs on the phone. DeepSeek needs a network and a saved
+key, and the request and exercise list are sent to it. Only exercises the plan's load catalogue
+can price are offered when that catalogue is present.
+
 ![Frozen plan with per-exercise options](docs/images/workout-plan.png)
 
 ![Extra work after the plan](docs/images/extra-work.png)

@@ -527,4 +527,62 @@ final class PlanSuggestionTests: XCTestCase {
         XCTAssertEqual(model.errorMessage, "a newer issued plan replaced this one")
         XCTAssertTrue(refreshFlag.value)
     }
+
+    func testPlanSupersededSuggestKeepsAmendKeyUntilRefreshReconciles() async throws {
+        let responseData = try suggestionPayload(
+            reply: "Fewer sets it is.",
+            operations: operations,
+            warnings: ["a newer issued plan replaced this one"],
+            errorCode: "plan_superseded"
+        )
+        let transport = StubTransport { _ in (200, responseData) }
+        let client = IOSAPIClient(transport: transport)
+        let defaults = isolatedDefaults()
+        defaults.set("persisted-key", forKey: "planSuggestion.amendKey.plan-1")
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: { .failure("offline") },
+            defaults: defaults
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        // The superseded response is the signature of the earlier amend having
+        // committed, and the refresh failed, so the key must survive.
+        XCTAssertTrue(model.amendOutcomeUnknown)
+        XCTAssertEqual(
+            defaults.string(forKey: "planSuggestion.amendKey.plan-1"),
+            "persisted-key"
+        )
+    }
+
+    func testCleanProposalSuggestClearsPersistedAmendKey() async throws {
+        let plan = try planFixture()
+        let responseData = try suggestionPayload(
+            reply: "Fewer sets it is.",
+            operations: operations,
+            proposal: proposalPayload(plan: plan)
+        )
+        let transport = StubTransport { _ in (200, responseData) }
+        let client = IOSAPIClient(transport: transport)
+        let defaults = isolatedDefaults()
+        defaults.set("persisted-key", forKey: "planSuggestion.amendKey.plan-1")
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: { .success },
+            defaults: defaults
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        XCTAssertNotNil(model.proposal)
+        XCTAssertFalse(model.amendOutcomeUnknown)
+        XCTAssertNil(defaults.string(forKey: "planSuggestion.amendKey.plan-1"))
+    }
 }

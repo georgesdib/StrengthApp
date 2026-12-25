@@ -152,28 +152,48 @@ final class PlanSuggestionModel: ObservableObject {
             }
             warnings = mergedWarnings
             modelLabel = response.model
-            // A successful suggest against this plan proves any earlier ambiguous amend
-            // did not commit (a committed amend would have superseded this plan and the
-            // suggest would have been refused), so its key can be dropped.
-            clearAmendKey()
             if let errorCode = response.errorCode {
                 // The server validated the model's operations and refused them; the
                 // refusal message arrives as the sole warning. Surface it as the error
-                // it is, drop the unusable operations, and refresh when the plan itself
-                // has moved on so the preview stops showing a superseded plan.
+                // it is and drop the unusable operations.
                 errorMessage = mergedWarnings.first
                     ?? "The server could not apply that suggestion."
                 warnings = Array(mergedWarnings.dropFirst())
                 operations = []
-                if Self.isPlanChangedCode(errorCode) { _ = await refresh() }
-            } else if response.proposal == nil, mergedWarnings.isEmpty {
-                errorMessage = "The model proposed no change. Try asking a different way."
+                if Self.isPlanChangedCode(errorCode) {
+                    // The plan itself has moved on — exactly the signature of an
+                    // earlier ambiguous amend having committed — so this response
+                    // proves nothing about that amend. Keep its key until a refresh
+                    // reconciles the preview with the server's current plan; only
+                    // then is the key safe to drop.
+                    if amendKey != nil { amendOutcomeUnknown = true }
+                    let outcome = await refresh()
+                    if outcome.succeeded { clearAmendKey() }
+                } else {
+                    // A refusal that is not about the plan changing means the server
+                    // still holds this plan as current, so any earlier ambiguous
+                    // amend did not commit and its key can be dropped.
+                    clearAmendKey()
+                }
+            } else {
+                // A clean suggest against this plan proves any earlier ambiguous
+                // amend did not commit (a committed amend would have superseded
+                // this plan and the suggest would have been refused), so its key
+                // can be dropped.
+                clearAmendKey()
+                if response.proposal == nil, mergedWarnings.isEmpty {
+                    errorMessage = "The model proposed no change. Try asking a different way."
+                }
             }
         } catch {
             errorMessage = Self.message(for: error)
             if Self.isPlanChanged(error) {
-                clearAmendKey()
-                _ = await refresh()
+                // Same reasoning as the errorCode path: the plan moved on, which
+                // may be the earlier ambiguous amend committing. Keep its key
+                // until the refresh reconciles the preview.
+                if amendKey != nil { amendOutcomeUnknown = true }
+                let outcome = await refresh()
+                if outcome.succeeded { clearAmendKey() }
             }
         }
     }

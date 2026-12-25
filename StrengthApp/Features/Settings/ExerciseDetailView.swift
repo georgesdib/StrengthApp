@@ -130,7 +130,7 @@ struct ExerciseDetailView: View {
             LabeledContent("Recent median", value: "\(format(median)) kg")
         }
         LabeledContent("Eligible observations", value: "\(e1rm.summary.n) · \(e1rm.summary.status)")
-        Text("\(e1rm.from) to \(e1rm.to) · \(basisLabel(e1rm.basis)) · decay \(e1rm.decay), calibration \(e1rm.calibration).")
+        Text("\(e1rm.from) to \(e1rm.to) · \(basisLabel(e1rm.basis)) · decay \(e1rm.decay).")
             .font(.footnote)
             .foregroundStyle(.secondary)
     }

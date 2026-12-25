@@ -528,7 +528,7 @@ final class PlanSuggestionTests: XCTestCase {
         XCTAssertTrue(refreshFlag.value)
     }
 
-    func testPlanSupersededSuggestKeepsAmendKeyUntilRefreshReconciles() async throws {
+    func testPlanSupersededSuggestClearsPersistedAmendKeyWhenRefreshFails() async throws {
         let responseData = try suggestionPayload(
             reply: "Fewer sets it is.",
             operations: operations,
@@ -537,26 +537,118 @@ final class PlanSuggestionTests: XCTestCase {
         )
         let transport = StubTransport { _ in (200, responseData) }
         let client = IOSAPIClient(transport: transport)
+        let refreshFlag = RefreshFlag()
         let defaults = isolatedDefaults()
         defaults.set("persisted-key", forKey: "planSuggestion.amendKey.plan-1")
         let model = PlanSuggestionModel(
             issuedPlanID: "plan-1",
             client: client,
             session: { self.session },
-            refresh: { .failure("offline") },
+            refresh: { refreshFlag.value = true; return .failure("offline") },
             defaults: defaults
         )
 
         model.consent = true
         model.prompt = "Use fewer sets."
         await model.ask()
-        // The superseded response is the signature of the earlier amend having
-        // committed, and the refresh failed, so the key must survive.
+        // The plan target is definitively gone, so there is nothing left to replay.
+        // A failed preview refresh must not preserve the old amend key.
+        XCTAssertFalse(model.amendOutcomeUnknown)
+        XCTAssertNil(defaults.string(forKey: "planSuggestion.amendKey.plan-1"))
+        XCTAssertTrue(refreshFlag.value)
+    }
+
+    func testNoChangeSuggestKeepsPersistedAmendKeyWhenRefreshFails() async throws {
+        let responseData = try suggestionPayload(
+            reply: "Nothing to change.",
+            operations: []
+        )
+        let transport = StubTransport { _ in (200, responseData) }
+        let client = IOSAPIClient(transport: transport)
+        let refreshFlag = RefreshFlag()
+        let defaults = isolatedDefaults()
+        defaults.set("persisted-key", forKey: "planSuggestion.amendKey.plan-1")
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: { refreshFlag.value = true; return .failure("offline") },
+            defaults: defaults
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        // The server does not revalidate the plan when the model proposes nothing,
+        // so this response cannot clear an unreconciled amend key.
         XCTAssertTrue(model.amendOutcomeUnknown)
         XCTAssertEqual(
             defaults.string(forKey: "planSuggestion.amendKey.plan-1"),
             "persisted-key"
         )
+        XCTAssertTrue(refreshFlag.value)
+        XCTAssertEqual(
+            model.errorMessage,
+            "The model proposed no change, but a previous plan change may have been "
+                + "applied and refreshing failed: offline"
+        )
+    }
+
+    func testNoChangeSuggestClearsPersistedAmendKeyAfterRefresh() async throws {
+        let responseData = try suggestionPayload(
+            reply: "Nothing to change.",
+            operations: []
+        )
+        let transport = StubTransport { _ in (200, responseData) }
+        let client = IOSAPIClient(transport: transport)
+        let refreshFlag = RefreshFlag()
+        let defaults = isolatedDefaults()
+        defaults.set("persisted-key", forKey: "planSuggestion.amendKey.plan-1")
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: { refreshFlag.value = true; return .success },
+            defaults: defaults
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        XCTAssertFalse(model.amendOutcomeUnknown)
+        XCTAssertNil(defaults.string(forKey: "planSuggestion.amendKey.plan-1"))
+        XCTAssertTrue(refreshFlag.value)
+        XCTAssertEqual(
+            model.errorMessage,
+            "The model proposed no change. A previous plan change may have been applied; "
+                + "the plan has been refreshed."
+        )
+    }
+
+    func testPlanChangedSuggestErrorClearsPersistedAmendKeyWhenRefreshFails() async throws {
+        let refusal = Data("""
+        {"error":"a newer issued plan replaced this one","code":"plan_superseded"}
+        """.utf8)
+        let transport = StubTransport { _ in (410, refusal) }
+        let client = IOSAPIClient(transport: transport)
+        let refreshFlag = RefreshFlag()
+        let defaults = isolatedDefaults()
+        defaults.set("persisted-key", forKey: "planSuggestion.amendKey.plan-1")
+        let model = PlanSuggestionModel(
+            issuedPlanID: "plan-1",
+            client: client,
+            session: { self.session },
+            refresh: { refreshFlag.value = true; return .failure("offline") },
+            defaults: defaults
+        )
+
+        model.consent = true
+        model.prompt = "Use fewer sets."
+        await model.ask()
+        XCTAssertFalse(model.amendOutcomeUnknown)
+        XCTAssertNil(defaults.string(forKey: "planSuggestion.amendKey.plan-1"))
+        XCTAssertTrue(refreshFlag.value)
+        XCTAssertEqual(model.errorMessage, "a newer issued plan replaced this one")
     }
 
     func testCleanProposalSuggestClearsPersistedAmendKey() async throws {

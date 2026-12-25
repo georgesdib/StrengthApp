@@ -193,9 +193,32 @@ and is never replaced by the original exercise's load. The change is applied loc
 server answers; if the phone is offline it stays **Saved on this iPhone** and syncs later. If the
 server rejects it, the row stays visible as **Unresolved** rather than silently reverting.
 
+In the substitute sheet, the **Describe the replacement** field asks the model selected in the
+Chat model picker (on-device or DeepSeek) to choose one exercise for you — for example “a cable
+based alternative” or “something that targets the lower back”. The model picks only from the
+same library the sheet offers, using its own knowledge of each exercise's equipment and muscles;
+the exercise being replaced is passed with the request. You see the suggested exercise and confirm
+it with **Use** before it replaces the slot. The suggestion needs no server connection: the
+library is cached and the on-device model runs on the phone. DeepSeek needs a network and a saved
+key, and the request and exercise list are sent to it. Only exercises the plan's load catalogue
+can price are offered when that catalogue is present.
+
 ![Frozen plan with per-exercise options](docs/images/workout-plan.png)
 
 ![Extra work after the plan](docs/images/extra-work.png)
+
+### Modifying the plan with AI
+
+Before a workout starts, **Review workout** offers **Modify with AI…**. Ask the server's configured
+model for a change in words, for example “swap the main lift” or “fewer accessory sets”. The
+server sends the current plan, applicable constraints and suitability to that model only after you
+tick the consent switch; the request and its reply stay in the sheet, and follow-up messages carry
+the conversation. The model proposes changes to exercises, sets, reps and RIR, never loads. The
+sheet shows the proposed changes and a preview of the plan; nothing changes until you tap
+**Accept**. Accept issues a replacement plan, and the next refresh shows it on the phone;
+**Discard** leaves the plan as it was. The feature needs the server, so it is unavailable offline.
+A plan that has already started cannot be changed. Loads, sets and constraint checks remain the
+server's.
 
 ### Set controls
 

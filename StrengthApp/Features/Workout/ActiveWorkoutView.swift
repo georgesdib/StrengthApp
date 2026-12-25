@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import StrengthCore
+import StrengthIntelligence
 
 /// Identifies the workout whose report sheet is presented.
 private struct WorkoutReportTarget: Identifiable {
@@ -304,7 +305,10 @@ struct ActiveWorkoutView: View {
                                         }
                                         Menu {
                                             Button("Substitute exercise…") {
-                                                substituteTarget = ExecutionTarget(id: identity)
+                                                substituteTarget = ExecutionTarget(
+                                                    id: identity,
+                                                    exerciseId: row?.exerciseId ?? exercise
+                                                )
                                             }
                                             .disabled(
                                                 model.isSaving || pause.isPaused || exercise.isEmpty
@@ -314,7 +318,10 @@ struct ActiveWorkoutView: View {
                                                     }
                                             )
                                             Button("Add extra work after…") {
-                                                additionTarget = ExecutionTarget(id: identity)
+                                                additionTarget = ExecutionTarget(
+                                                    id: identity,
+                                                    exerciseId: row?.exerciseId ?? exercise
+                                                )
                                             }
                                             .disabled(model.isSaving || pause.isPaused || exercise.isEmpty)
                                         } label: {
@@ -627,7 +634,11 @@ struct ActiveWorkoutView: View {
                 }
             }
             .sheet(item: $substituteTarget) { target in
-                ExercisePickerSheet(model: model, title: "Substitute exercise") { id in
+                ExercisePickerSheet(
+                    model: model,
+                    title: "Substitute exercise",
+                    replacing: target.exerciseId
+                ) { id in
                     substituteTarget = nil
                     Task { await substitute(planItemIndex: target.id, exerciseId: id) }
                 }
@@ -931,15 +942,32 @@ struct ActiveWorkoutView: View {
 /// Identifies the execution row a sheet is presented for.
 struct ExecutionTarget: Identifiable {
     let id: Int
+    /// The exercise the row shows now, which is the one being replaced.
+    let exerciseId: String
+}
+
+/// The state of the substitution picker's model suggestion.
+private enum ExerciseChoicePhase: Equatable {
+    case idle
+    case asking
+    case suggested(ExerciseChoiceCandidate)
+    case failed(String)
 }
 
 /// The searchable picker used to substitute or add an exercise from the server's catalogue.
+///
+/// A substitution can also be described in words. The configured model then picks one id from the
+/// same exercises the list offers, and the athlete confirms the pick. The suggestion runs on the
+/// phone: the exercise list is already cached, so it works without the server.
 private struct ExercisePickerSheet: View {
     @ObservedObject var model: AppModel
     let title: String
+    var replacing: String? = nil
     let onSelect: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
+    @State private var aiPrompt = ""
+    @State private var aiPhase: ExerciseChoicePhase = .idle
 
     private var filtered: [ExerciseOption] {
         guard !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -953,9 +981,56 @@ private struct ExercisePickerSheet: View {
         }
     }
 
+    private var replacingCandidate: ExerciseChoiceCandidate {
+        let id = replacing ?? ""
+        let option = model.exerciseCatalogue.first { $0.id == id }
+        return ExerciseChoiceCandidate(
+            id: id,
+            display: option?.display ?? id.replacingOccurrences(of: "_", with: " ").capitalized,
+            pattern: option?.pattern
+        )
+    }
+
+    private var replacementCandidates: [ExerciseChoiceCandidate] {
+        guard let replacing else { return [] }
+        return ExerciseChoiceCandidates.build(
+            exercises: model.exerciseCatalogue,
+            replacing: replacing,
+            loadCatalogue: model.loadCatalogue
+        )
+    }
+
+    private var chooserLabel: String {
+        ExerciseChooserFactory.label(for: model.chatModelChoice)
+    }
+
+    private var aiAvailability: NarrativeAvailability {
+        ExerciseChooserFactory.availability(
+            for: model.chatModelChoice,
+            deepSeekKeyPresent: model.deepSeekKeyPresent
+        )
+    }
+
+    private var aiButtonTitle: String {
+        if case .suggested = aiPhase { return "Ask again" }
+        return "Ask AI"
+    }
+
+    private var aiFooter: String {
+        if ExerciseChooserFactory.sendsOffDevice(for: model.chatModelChoice) {
+            return "Your request and the exercise list are sent to "
+                + "\(chooserLabel). You confirm the pick before it replaces the slot."
+        }
+        return "The on-device model picks from the list. No request or exercise name leaves the "
+            + "phone. You confirm the pick before it replaces the slot."
+    }
+
     var body: some View {
         NavigationStack {
             List {
+                if replacing != nil, !replacementCandidates.isEmpty {
+                    aiSection
+                }
                 if let error = model.exerciseCatalogueError {
                     Section {
                         Text(error).foregroundStyle(.orange)
@@ -1005,6 +1080,94 @@ private struct ExercisePickerSheet: View {
             }
             .task { await model.loadExerciseCatalogue() }
             .refreshable { await model.loadExerciseCatalogue(force: true) }
+        }
+    }
+
+    @ViewBuilder private var aiSection: some View {
+        Section {
+            TextField("Describe the replacement you want", text: $aiPrompt, axis: .vertical)
+                .lineLimit(1...3)
+                .accessibilityIdentifier("exercise-ai-prompt")
+            if aiPhase == .asking {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Asking the model…")
+                }
+            }
+            if case .suggested(let match) = aiPhase {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Suggested exercise")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(match.display)
+                        .font(.headline)
+                    if let pattern = match.pattern, !pattern.isEmpty {
+                        Text(pattern.replacingOccurrences(of: "_", with: " "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button {
+                        onSelect(match.id)
+                        dismiss()
+                    } label: {
+                        Label("Use \(match.display)", systemImage: "checkmark")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("exercise-ai-use")
+                }
+            }
+            if case .failed(let message) = aiPhase {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("exercise-ai-error")
+            }
+            Button {
+                Task { await askAI() }
+            } label: {
+                Label(aiButtonTitle, systemImage: "sparkles")
+            }
+            .disabled(
+                !aiAvailability.isAvailable || aiPhase == .asking
+                    || aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    || replacementCandidates.isEmpty
+            )
+            .accessibilityIdentifier("exercise-ai-ask")
+            if !aiAvailability.isAvailable {
+                Text(aiAvailability.reasonText)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Describe the replacement")
+        } footer: {
+            Text(aiFooter)
+        }
+    }
+
+    /// Asks the configured model to choose from the same candidates the list offers.
+    private func askAI() async {
+        guard replacing != nil else { return }
+        let request = aiPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let candidates = replacementCandidates
+        guard !request.isEmpty, !candidates.isEmpty else { return }
+        aiPhase = .asking
+        do {
+            let chooser = ExerciseChooserFactory.chooser(for: model.chatModelChoice)
+            let chosen = try await chooser.choose(
+                replacing: replacingCandidate,
+                request: request,
+                candidates: candidates
+            )
+            guard let match = candidates.first(where: { $0.id == chosen }) else {
+                throw ExerciseChoiceError.invalidSelection
+            }
+            aiPhase = .suggested(match)
+        } catch {
+            aiPhase = .failed(
+                (error as? LocalizedError)?.errorDescription
+                    ?? "The model could not pick an exercise. Search the list instead."
+            )
         }
     }
 }

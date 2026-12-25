@@ -44,9 +44,10 @@ final class PlanSuggestionModel: ObservableObject {
     private var operations: [JSONValue] = []
     private var amendKey: String?
     /// True when an amend attempt's outcome is unknown (transport failure) or a previous
-    /// sheet/app launch left a persisted key behind. The key is kept until a refresh
-    /// reconciles the plan, so a retry replays the same amendment instead of applying
-    /// the change twice.
+    /// sheet/app launch left a persisted key behind. While the plan target still exists,
+    /// the key is kept until a refresh reconciles the plan, so a retry replays the same
+    /// amendment instead of applying the change twice. A definitive plan-changed response
+    /// drops it because there is no target left to retry.
     private(set) var amendOutcomeUnknown = false
 
     init(
@@ -152,28 +153,54 @@ final class PlanSuggestionModel: ObservableObject {
             }
             warnings = mergedWarnings
             modelLabel = response.model
-            // A successful suggest against this plan proves any earlier ambiguous amend
-            // did not commit (a committed amend would have superseded this plan and the
-            // suggest would have been refused), so its key can be dropped.
-            clearAmendKey()
             if let errorCode = response.errorCode {
                 // The server validated the model's operations and refused them; the
                 // refusal message arrives as the sole warning. Surface it as the error
-                // it is, drop the unusable operations, and refresh when the plan itself
-                // has moved on so the preview stops showing a superseded plan.
+                // it is and drop the unusable operations.
                 errorMessage = mergedWarnings.first
                     ?? "The server could not apply that suggestion."
                 warnings = Array(mergedWarnings.dropFirst())
                 operations = []
-                if Self.isPlanChangedCode(errorCode) { _ = await refresh() }
-            } else if response.proposal == nil, mergedWarnings.isEmpty {
+                if Self.isPlanChangedCode(errorCode) {
+                    // The plan target is definitively gone, so the old proposal cannot
+                    // be retried. Refresh the preview; the amend key is dropped below
+                    // because there is nothing left to replay it against.
+                    _ = await refresh()
+                }
+                // A preview-time refusal proves the plan was still current when the
+                // server checked it, unless it was plan-changed (refreshed above).
+                // In either case no earlier amend key is needed any longer.
+                clearAmendKey()
+            } else if response.proposal != nil {
+                // A proposal is only returned after the server validated it against
+                // the live plan, so any earlier ambiguous amend did not commit and
+                // its key can be dropped.
+                clearAmendKey()
+            } else if amendOutcomeUnknown {
+                // With no proposal and no error code the server did not revalidate
+                // the plan after the model ran, so this response does not prove the
+                // plan stayed current. Refresh while keeping the key until reconciled.
+                let outcome = await refresh()
+                if outcome.succeeded {
+                    clearAmendKey()
+                    errorMessage = "The model proposed no change. A previous plan change "
+                        + "may have been applied; the plan has been refreshed."
+                } else {
+                    errorMessage = "The model proposed no change, but a previous plan change "
+                        + "may have been applied and refreshing failed: "
+                        + "\(outcome.message ?? "unknown error")"
+                }
+            } else if mergedWarnings.isEmpty {
                 errorMessage = "The model proposed no change. Try asking a different way."
             }
         } catch {
             errorMessage = Self.message(for: error)
             if Self.isPlanChanged(error) {
-                clearAmendKey()
+                // The server has definitively moved on from this plan target, so no
+                // retry can apply against it. Refresh the preview, then drop the old
+                // amend key; replay is no longer useful once the target is gone.
                 _ = await refresh()
+                clearAmendKey()
             }
         }
     }

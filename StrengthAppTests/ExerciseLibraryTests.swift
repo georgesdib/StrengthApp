@@ -32,7 +32,6 @@ final class ExerciseLibraryTests: XCTestCase {
             "to": "2026-11-08",
             "basis": "raw_formula_epley_rir",
             "decay": "not_applied",
-            "calibration": "not_applied",
             "points": [
               {"date": "2026-11-08", "kg": 163.3, "rolling_median_kg": 163.3, "n_window": 1}
             ],

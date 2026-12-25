@@ -56,15 +56,14 @@ public struct ExerciseDetailSummary: Codable, Equatable {
     public let source: String?
 }
 
-/// The server's e1RM series for one exercise, with the basis, decay and calibration it was
-/// computed under, plus its points, degraded points and breaks.
+/// The server's e1RM series for one exercise, with the basis and decay it was computed
+/// under, plus its points, degraded points and breaks.
 public struct ExerciseE1RMResponse: Codable {
     public let exerciseId: String
     public let from: String
     public let to: String
     public let basis: String
     public let decay: String
-    public let calibration: String
     public let points: [ExerciseE1RMPoint]
     public let degraded: [ExerciseE1RMDegraded]
     public let breaks: [ExerciseE1RMBreak]

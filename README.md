@@ -64,9 +64,11 @@ Swift symbols use DocC-compatible `///` comments. The shared package catalogs ar
 - `StrengthCore/Sources/StrengthIntents/StrengthIntents.docc/StrengthIntents.md`
 
 The catalogs describe shared networking, server models, execution, watch relay,
-intelligence, and App Intents boundaries. Build these through Xcode's
-**Build Documentation** action or the Swift Package documentation plugin when
-available.
+intelligence, and App Intents boundaries. Build the static DocC reference with
+`scripts/build-docs.sh` (Xcode 27.3 required; writes `build/docs/swift-api/`),
+which the portfolio's combined documentation site links at `dist/swift-api/`.
+Xcode's **Build Documentation** action or the Swift Package documentation plugin
+can also preview the catalogs.
 
 ## Agent documentation
 

@@ -97,6 +97,53 @@ final class ExecutionChangeModelTests: XCTestCase {
         XCTAssertEqual(row.change?.resolvedBy, "catalogue")
     }
 
+    func testSyncedExecutionDisplaysTheCatalogueEffectiveRir() {
+        let json = """
+        {"workout_id": "w-1", "watermark": 9,
+         "substitutions": [
+           {"event_id": 9, "kind": "substitution", "plan_item_index": 0,
+            "exercise_id": "front_squat", "reps_low": 3, "reps_high": 5,
+            "rir_target": 2, "effective_rir": 3, "prefill_load_kg": 90,
+            "prefill_reason": "client_applied"}
+         ],
+         "additions": [
+           {"event_id": 10, "kind": "addition", "after_item_index": 1,
+            "exercise_id": "lateral_raise", "reps_low": 10, "reps_high": 12,
+            "rir_target": 2, "effective_rir": 4, "prefill_load_kg": 12,
+            "prefill_reason": "client_applied"}
+         ]}
+        """
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let view = try! decoder.decode(ExecutionView.self, from: Data(json.utf8))
+        let rows = view.rows(plan: plan())
+        XCTAssertEqual(rows[0].change?.rirTarget, 2)
+        XCTAssertEqual(rows[0].change?.effectiveRir, 3)
+        XCTAssertEqual(rows[0].rirTarget, 3)
+        XCTAssertEqual(rows[0].effortLabel, "RIR 3")
+        XCTAssertEqual(rows[2].rirTarget, 4)
+        XCTAssertEqual(rows[2].effortLabel, "RIR 4")
+    }
+
+    func testWithLocalStatePreservesThePrescription() {
+        let change = ExecutionChange(
+            eventId: 1,
+            kind: "substitution",
+            exerciseId: "front_squat",
+            rirTarget: 2,
+            effectiveRir: 3,
+            prefillLoadKg: 90,
+            localState: "pending",
+            localOperationId: "op-1"
+        )
+        let rejected = change.withLocalState("rejected")
+        XCTAssertEqual(rejected.localState, "rejected")
+        XCTAssertEqual(rejected.effectiveRir, 3)
+        XCTAssertEqual(rejected.rirTarget, 2)
+        XCTAssertEqual(rejected.prefillLoadKg, 90)
+        XCTAssertEqual(rejected.localOperationId, "op-1")
+    }
+
     func testSubstitutionReplacesTheSlotAndAdditionFollowsItsAnchor() {
         let rows = view().rows(plan: plan())
         XCTAssertEqual(rows.count, 3)

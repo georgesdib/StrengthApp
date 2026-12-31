@@ -4475,7 +4475,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             exerciseId: exerciseId,
             repsLow: repsLow ?? item?.repsLow,
             repsHigh: repsHigh ?? item?.repsHigh,
+            // Keep the slot/replacement RIR as the request target; the catalogue's
+            // effective RIR travels separately and is rendered when present.
             rirTarget: rir,
+            effectiveRir: prescription?.effectiveRir,
             prefillLoadKg: prescription?.loadKg,
             prefillReason: prescription?.reason,
             resolvedBy: prescription?.resolvedBy ?? "pending",
@@ -4503,31 +4506,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         guard let index = changes.firstIndex(where: { $0.localOperationId == operationId }) else {
             return
         }
-        let old = changes[index]
-        changes[index] = ExecutionChange(
-            eventId: old.eventId,
-            kind: old.kind,
-            planItemIndex: old.planItemIndex,
-            afterItemIndex: old.afterItemIndex,
-            exerciseId: old.exerciseId,
-            repsLow: old.repsLow,
-            repsHigh: old.repsHigh,
-            rirTarget: old.rirTarget,
-            prefillLoadKg: old.prefillLoadKg,
-            prefillReason: old.prefillReason,
-            prefillVerified: old.prefillVerified,
-            prefillExpectedLoadKg: old.prefillExpectedLoadKg,
-            prefillMismatchReason: old.prefillMismatchReason,
-            resolvedBy: old.resolvedBy,
-            sets: old.sets,
-            setGroups: old.setGroups,
-            topSet: old.topSet,
-            vbtTarget: old.vbtTarget,
-            vbt: old.vbt,
-            createdAt: old.createdAt,
-            localState: state,
-            localOperationId: old.localOperationId
-        )
+        changes[index] = changes[index].withLocalState(state)
         persistLocalExecutionChanges(changes)
     }
 
@@ -4559,7 +4538,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         }
     }
 
-    /// The only arithmetic the client may do: the documented D9 tail over the shipped catalogue.
+    /// The shipped catalogue's answer: exact-table lookup for v2, the documented D9 tail for v1.
     private func cataloguePrefill(
         exerciseId: String,
         planItemIndex: Int?,

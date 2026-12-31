@@ -349,8 +349,14 @@ catalogue picker); it consumes them once the phone pushes the server-accepted vi
    event id / idempotency key, the change kind, the target slot, the exercise id,
    and — when a load catalogue is held — a catalogue prefill:
    `prefill_load_kg`, `prefill_catalogue_version` and `prefill_as_of`.
-   The prefill is deterministic client-side arithmetic over the server-shipped
-   catalogue: an essential slot uses
+   The prefill reads the server-shipped catalogue. A `load-catalogue/v2`
+   catalogue (flag-on issuance, server issue #137) is the exact precomputed
+   table: the phone looks up load and effective RIR by exercise,
+   essential/accessory, reps and RIR, applies the stated set delta/cap and
+   dose, reads the VBT target at the exact rep count, and never offers a load
+   for an exercise the catalogue refuses or a shape outside the stated grid.
+   A `load-catalogue/v1` catalogue (flag-off issuance, older plans) keeps the
+   deterministic tail: an essential slot uses
    `round_down(base / (1 + (reps + rir) / 30), increment)` (missing RIR uses plain
    Epley, i.e. RIR 0); an addition or non-essential slot uses the accessory working
    load; bodyweight/power and a live erector dose have their own rules; rounding is
@@ -466,7 +472,7 @@ if one ever arrives. Instead:
 | `StrengthCore/Offline/OfflineCapture.swift` | Capture schema, operation kinds, durable store, `recordMutation`, coalescing, handoff append and local id minting. |
 | `StrengthCore/Offline/OfflineMutation.swift` | The phone's single mutation request and the shared optimistic workout projection. |
 | `StrengthCore/Execution/ExecutionChangeModels.swift` | Execution view, its merge with local optimistic changes, display rows, request prefill fields. |
-| `StrengthCore/Models/LoadCatalogue.swift` | The shipped load catalogue, deterministic prefill rules, `CachedIssuedPlan` and `WatchPlanCache`. |
+| `StrengthCore/Models/LoadCatalogue.swift` | The shipped load catalogue (v2 exact-table lookup, v1 deterministic tail), `CachedIssuedPlan` and `WatchPlanCache`. |
 | `StrengthCore/Execution/WatchExecutionEngine.swift` | Watch capture, local-first start, handoff selection/send, acknowledgement handling and live relay fallback. |
 | `StrengthCore/Execution/WatchHandoff.swift` | Versioned handoff wire protocol, operation support sets and envelopes. |
 | `StrengthApp/Core/WatchHandoffInbox.swift` | Cold background receive: pairing validation, durable append, held acknowledgement. |

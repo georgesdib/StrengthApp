@@ -56,6 +56,33 @@ final class ExerciseChoiceTests: XCTestCase {
         XCTAssertEqual(candidates.map(\.id), ["cable_row"])
     }
 
+    func testCandidatesExcludeCatalogueRefusedExercises() {
+        // V2 availability (issue #137): a refused entry is never offered a load.
+        let exercises = [
+            ExerciseOption(id: "competition_squat", display: "Competition Squat", pattern: "squat"),
+            ExerciseOption(id: "cable_row", display: "Cable Row", pattern: "horizontal_pull"),
+            ExerciseOption(id: "bench_press", display: "Bench Press", pattern: "horizontal_push"),
+        ]
+        let catalogue = LoadCatalogue(
+            catalogueVersion: "load-catalogue/v2",
+            exercises: [
+                "competition_squat": LoadCatalogueEntry(available: true),
+                "cable_row": LoadCatalogueEntry(
+                    available: false, unavailableReason: "cannot_do"
+                ),
+                "bench_press": LoadCatalogueEntry(available: true),
+            ]
+        )
+
+        let candidates = ExerciseChoiceCandidates.build(
+            exercises: exercises,
+            replacing: "competition_squat",
+            loadCatalogue: catalogue
+        )
+
+        XCTAssertEqual(candidates.map(\.id), ["bench_press"])
+    }
+
     func testCandidatesOfferEverythingWhenNoLoadCatalogueIsShipped() {
         let exercises = [
             ExerciseOption(id: "competition_squat", display: "Competition Squat", pattern: "squat"),

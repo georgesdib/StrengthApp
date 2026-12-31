@@ -125,6 +125,25 @@ final class ExecutionChangeModelTests: XCTestCase {
         XCTAssertEqual(rows[2].effortLabel, "RIR 4")
     }
 
+    func testWithLocalStatePreservesThePrescription() {
+        let change = ExecutionChange(
+            eventId: 1,
+            kind: "substitution",
+            exerciseId: "front_squat",
+            rirTarget: 2,
+            effectiveRir: 3,
+            prefillLoadKg: 90,
+            localState: "pending",
+            localOperationId: "op-1"
+        )
+        let rejected = change.withLocalState("rejected")
+        XCTAssertEqual(rejected.localState, "rejected")
+        XCTAssertEqual(rejected.effectiveRir, 3)
+        XCTAssertEqual(rejected.rirTarget, 2)
+        XCTAssertEqual(rejected.prefillLoadKg, 90)
+        XCTAssertEqual(rejected.localOperationId, "op-1")
+    }
+
     func testSubstitutionReplacesTheSlotAndAdditionFollowsItsAnchor() {
         let rows = view().rows(plan: plan())
         XCTAssertEqual(rows.count, 3)

@@ -4506,32 +4506,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         guard let index = changes.firstIndex(where: { $0.localOperationId == operationId }) else {
             return
         }
-        let old = changes[index]
-        changes[index] = ExecutionChange(
-            eventId: old.eventId,
-            kind: old.kind,
-            planItemIndex: old.planItemIndex,
-            afterItemIndex: old.afterItemIndex,
-            exerciseId: old.exerciseId,
-            repsLow: old.repsLow,
-            repsHigh: old.repsHigh,
-            rirTarget: old.rirTarget,
-            effectiveRir: old.effectiveRir,
-            prefillLoadKg: old.prefillLoadKg,
-            prefillReason: old.prefillReason,
-            prefillVerified: old.prefillVerified,
-            prefillExpectedLoadKg: old.prefillExpectedLoadKg,
-            prefillMismatchReason: old.prefillMismatchReason,
-            resolvedBy: old.resolvedBy,
-            sets: old.sets,
-            setGroups: old.setGroups,
-            topSet: old.topSet,
-            vbtTarget: old.vbtTarget,
-            vbt: old.vbt,
-            createdAt: old.createdAt,
-            localState: state,
-            localOperationId: old.localOperationId
-        )
+        changes[index] = changes[index].withLocalState(state)
         persistLocalExecutionChanges(changes)
     }
 

@@ -19,8 +19,9 @@
 set -euo pipefail
 
 # Pinned 2026-12-19 after #23; lowered after #27, #28, #29, #30, #31 (both slices), the item #34
-# loader guards, the #42 poll-cadence extraction, and the #54 deep-link extraction. Lower only.
-CODE_LINE_BUDGET=4326
+# loader guards, the #42 poll-cadence extraction, the #54 deep-link extraction, and the #73
+# local-state copy helper extraction. Lower only.
+CODE_LINE_BUDGET=4303
 PUBLISHED_BUDGET=85
 FUNC_BUDGET=229
 

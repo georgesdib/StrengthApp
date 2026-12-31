@@ -89,6 +89,36 @@ public struct ExecutionChange: Codable, Sendable, Equatable, Identifiable {
         self.localOperationId = localOperationId
     }
 
+    /// Returns the same change with its client-side state replaced, keeping every other
+    /// field so an optimistic pending row can settle without dropping its prescription.
+    public func withLocalState(_ localState: String?) -> ExecutionChange {
+        ExecutionChange(
+            eventId: eventId,
+            kind: kind,
+            planItemIndex: planItemIndex,
+            afterItemIndex: afterItemIndex,
+            exerciseId: exerciseId,
+            repsLow: repsLow,
+            repsHigh: repsHigh,
+            rirTarget: rirTarget,
+            effectiveRir: effectiveRir,
+            prefillLoadKg: prefillLoadKg,
+            prefillReason: prefillReason,
+            prefillVerified: prefillVerified,
+            prefillExpectedLoadKg: prefillExpectedLoadKg,
+            prefillMismatchReason: prefillMismatchReason,
+            resolvedBy: resolvedBy,
+            sets: sets,
+            setGroups: setGroups,
+            topSet: topSet,
+            vbtTarget: vbtTarget,
+            vbt: vbt,
+            createdAt: createdAt,
+            localState: localState,
+            localOperationId: localOperationId
+        )
+    }
+
     public var id: String {
         "\(eventId ?? 0)-\(kind ?? "")-\(planItemIndex ?? afterItemIndex ?? -1)"
     }

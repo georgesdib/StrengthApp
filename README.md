@@ -122,7 +122,8 @@ notifications, offline behaviour, History execution timing, HealthKit and troubl
   not represented locally, a local workout ended elsewhere, or a prescription is no longer usable;
   pull to refresh. HealthKit lives in Settings, not here.
 - **Workout ready** — once the server finishes building, Today shows a ready card with the
-  session type, date, exercise count and warnings. **Review workout** opens the full plan, and
+  session type, date, exercise count, warnings and, when this screen watched the request build,
+  how long generation took. **Review workout** opens the full plan, and
   **Start workout** on that screen starts by issued-plan id and opens the active workout directly;
   start is never offered before the exercises are visible. Request workout
   can ask for server-decided, top-set/back-off or straight-set main-lift structure and chooses

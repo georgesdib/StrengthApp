@@ -31,6 +31,9 @@ struct TodayView: View {
     /// Starting an episode changes the plan flow until the athlete ends it, so a stray tap must
     /// not do it. The confirmation lives on the button, next to the action it guards.
     @State private var confirmingIllnessStart = false
+    /// The last in-flight plan progress, kept so the ready card can show how long this screen
+    /// watched the plan build. View-only; it is never part of the plan or its cache.
+    @State private var lastPlanGeneration: PlanProgress?
 
     init(model: AppModel) {
         _model = ObservedObject(wrappedValue: model)
@@ -740,6 +743,9 @@ struct TodayView: View {
                 if model.canPrescribe {
                     if case .generating(let progress) = model.prescriptionState {
                         generatingCard(progress)
+                            .onChange(of: progress, initial: true) { _, latest in
+                                lastPlanGeneration = latest
+                            }
                     } else if case .issued(let issued) = model.prescriptionState {
                         readyCard(issued)
                     } else {
@@ -810,6 +816,13 @@ struct TodayView: View {
     private func readyCard(_ issued: IssuedPlanResponse) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             readyHeading(issued)
+            if let generation = lastPlanGeneration,
+               generation.issuedPlanId == issued.issuedPlanId {
+                Text("Generated in \(generation.elapsedSeconds)s")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("plan-generation-time")
+            }
             if !issued.warnings.isEmpty {
                 Text(issued.warnings.joined(separator: " · "))
                     .font(.caption)

@@ -12,6 +12,9 @@ public struct ExecutionChange: Codable, Sendable, Equatable, Identifiable {
     public let repsLow: Int?
     public let repsHigh: Int?
     public let rirTarget: Int?
+    /// The effective RIR the server/catalogue actually prescribed. Nil when not
+    /// stated (v1/older payloads); the slot RIR is used then.
+    public let effectiveRir: Int?
     public let prefillLoadKg: Double?
     public let prefillReason: String?
     /// The server's verification of the number the athlete saw. A false value is a log
@@ -45,6 +48,7 @@ public struct ExecutionChange: Codable, Sendable, Equatable, Identifiable {
         repsLow: Int? = nil,
         repsHigh: Int? = nil,
         rirTarget: Int? = nil,
+        effectiveRir: Int? = nil,
         prefillLoadKg: Double? = nil,
         prefillReason: String? = nil,
         prefillVerified: Bool? = nil,
@@ -68,6 +72,7 @@ public struct ExecutionChange: Codable, Sendable, Equatable, Identifiable {
         self.repsLow = repsLow
         self.repsHigh = repsHigh
         self.rirTarget = rirTarget
+        self.effectiveRir = effectiveRir
         self.prefillLoadKg = prefillLoadKg
         self.prefillReason = prefillReason
         self.prefillVerified = prefillVerified
@@ -250,7 +255,7 @@ public struct ExecutionView: Codable, Sendable, Equatable {
                     loadKg: change.prefillLoadKg,
                     repsLow: change.repsLow ?? item.repsLow,
                     repsHigh: change.repsHigh ?? item.repsHigh,
-                    rirTarget: change.rirTarget,
+                    rirTarget: change.effectiveRir ?? change.rirTarget,
                     groups: change.setGroups ?? [],
                     change: change
                 ))
@@ -304,7 +309,7 @@ public struct ExecutionView: Codable, Sendable, Equatable {
             loadKg: addition.prefillLoadKg,
             repsLow: addition.repsLow,
             repsHigh: addition.repsHigh,
-            rirTarget: addition.rirTarget,
+            rirTarget: addition.effectiveRir ?? addition.rirTarget,
             groups: addition.setGroups ?? [],
             change: addition
         )

@@ -4475,9 +4475,10 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             exerciseId: exerciseId,
             repsLow: repsLow ?? item?.repsLow,
             repsHigh: repsHigh ?? item?.repsHigh,
-            // The catalogue's effective RIR (v2 table cell) is the effort the substitution
-            // actually prescribes; the slot RIR stands when the catalogue states none.
-            rirTarget: prescription?.effectiveRir ?? rir,
+            // Keep the slot/replacement RIR as the request target; the catalogue's
+            // effective RIR travels separately and is rendered when present.
+            rirTarget: rir,
+            effectiveRir: prescription?.effectiveRir,
             prefillLoadKg: prescription?.loadKg,
             prefillReason: prescription?.reason,
             resolvedBy: prescription?.resolvedBy ?? "pending",
@@ -4515,6 +4516,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             repsLow: old.repsLow,
             repsHigh: old.repsHigh,
             rirTarget: old.rirTarget,
+            effectiveRir: old.effectiveRir,
             prefillLoadKg: old.prefillLoadKg,
             prefillReason: old.prefillReason,
             prefillVerified: old.prefillVerified,

@@ -4475,7 +4475,9 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
             exerciseId: exerciseId,
             repsLow: repsLow ?? item?.repsLow,
             repsHigh: repsHigh ?? item?.repsHigh,
-            rirTarget: rir,
+            // The catalogue's effective RIR (v2 table cell) is the effort the substitution
+            // actually prescribes; the slot RIR stands when the catalogue states none.
+            rirTarget: prescription?.effectiveRir ?? rir,
             prefillLoadKg: prescription?.loadKg,
             prefillReason: prescription?.reason,
             resolvedBy: prescription?.resolvedBy ?? "pending",
@@ -4559,7 +4561,7 @@ final class AppModel: ObservableObject, CredentialCoordinatorHosting, OfflineCap
         }
     }
 
-    /// The only arithmetic the client may do: the documented D9 tail over the shipped catalogue.
+    /// The shipped catalogue's answer: exact-table lookup for v2, the documented D9 tail for v1.
     private func cataloguePrefill(
         exerciseId: String,
         planItemIndex: Int?,

@@ -63,7 +63,14 @@ public enum ExerciseChoiceCandidates {
     ) -> [ExerciseChoiceCandidate] {
         let priced: Set<String>?
         if let loadCatalogue, !loadCatalogue.exercises.isEmpty {
-            priced = Set(loadCatalogue.exercises.keys)
+            // A v2 entry the catalogue refuses (available == false) is never offered: the
+            // forced-substitution path would refuse it online too (issue #137). V1 entries
+            // carry no availability and stay priced as before.
+            priced = Set(
+                loadCatalogue.exercises
+                    .filter { $0.value.available != false }
+                    .keys
+            )
         } else {
             priced = nil
         }
